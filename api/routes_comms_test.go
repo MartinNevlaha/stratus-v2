@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -161,40 +160,6 @@ func TestHandleRenamePeer(t *testing.T) {
 	}
 }
 
-func TestHandleSharedTasks_Lifecycle(t *testing.T) {
-	s := commsTestServer(t)
-	registerTestPeer(t, s, "s1", "claude-code")
-	c := registerTestPeer(t, s, "codex:1", "codex")
-
-	w := commsDo(t, s.handleCreateSharedTask, "POST", "/api/shared-tasks", `{"created_by":"s1","title":"Add index","assignee":"`+c.Handle+`"}`, nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("create: %d %s", w.Code, w.Body)
-	}
-	var task db.SharedTask
-	json.Unmarshal(w.Body.Bytes(), &task)
-
-	id := func(n int64) map[string]string { return map[string]string{"id": strconv.FormatInt(n, 10)} }
-	if w := commsDo(t, s.handleUpdateSharedTask, "PATCH", "/api/shared-tasks/x", `{"actor":"codex:1","status":"bogus"}`, id(task.ID)); w.Code != http.StatusBadRequest {
-		t.Fatalf("bad status: %d", w.Code)
-	}
-	if w := commsDo(t, s.handleUpdateSharedTask, "PATCH", "/api/shared-tasks/x", `{"actor":"codex:1","status":"done","result":"ok"}`, id(task.ID)); w.Code != http.StatusOK {
-		t.Fatalf("done: %d %s", w.Code, w.Body)
-	}
-	if w := commsDo(t, s.handleUpdateSharedTask, "PATCH", "/api/shared-tasks/x", `{"actor":"codex:1","status":"done"}`, id(999)); w.Code != http.StatusNotFound {
-		t.Fatalf("missing: %d", w.Code)
-	}
-	if w := commsDo(t, s.handleCreateSharedTask, "POST", "/api/shared-tasks", `{"created_by":"s1","title":""}`, nil); w.Code != http.StatusBadRequest {
-		t.Fatalf("empty title: %d", w.Code)
-	}
-	w = commsDo(t, s.handleListSharedTasks, "GET", "/api/shared-tasks?status=done", "", nil)
-	if !strings.Contains(w.Body.String(), "Add index") {
-		t.Fatalf("list: %s", w.Body)
-	}
-	if w := commsDo(t, s.handleListSharedTasks, "GET", "/api/shared-tasks?status=nope", "", nil); w.Code != http.StatusBadRequest {
-		t.Fatalf("list bad status: %d", w.Code)
-	}
-}
-
 func TestHandleListAndEndPeers(t *testing.T) {
 	s := commsTestServer(t)
 	registerTestPeer(t, s, "s1", "claude-code")
@@ -256,20 +221,6 @@ func TestHandleSendMessage_LimitsUnknownSenderAndEndedRecipient(t *testing.T) {
 	w := commsDo(t, s.handleSendMessage, "POST", "/api/messages", `{"from":"s1","to":"`+c.Handle+`","body":"x"}`, nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "has ended") {
 		t.Fatalf("ended recipient note: %d %s", w.Code, w.Body)
-	}
-}
-
-func TestHandleUpdateSharedTask_ClaimTakenConflicts(t *testing.T) {
-	s := commsTestServer(t)
-	registerTestPeer(t, s, "s1", "claude-code")
-	c := registerTestPeer(t, s, "codex:1", "codex")
-	registerTestPeer(t, s, "opencode:1", "opencode")
-	w := commsDo(t, s.handleCreateSharedTask, "POST", "/api/shared-tasks", `{"created_by":"s1","title":"T","assignee":"`+c.Handle+`"}`, nil)
-	var task db.SharedTask
-	json.Unmarshal(w.Body.Bytes(), &task)
-	w = commsDo(t, s.handleUpdateSharedTask, "PATCH", "/", `{"actor":"opencode:1","status":"claimed"}`, map[string]string{"id": strconv.FormatInt(task.ID, 10)})
-	if w.Code != http.StatusConflict {
-		t.Fatalf("taken: %d %s", w.Code, w.Body)
 	}
 }
 

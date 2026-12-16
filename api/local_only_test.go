@@ -12,7 +12,6 @@ import (
 	"nhooyr.io/websocket"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
-	"github.com/MartinNevlaha/stratus-v2/terminal"
 )
 
 // serveLocal runs the real server on a loopback port and returns host:port.
@@ -23,7 +22,7 @@ func serveLocal(t *testing.T) string {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
-	s := &Server{hub: NewHub(), terminal: terminal.NewManager(), staticFiles: fstest.MapFS{}, cfg: &cfg}
+	s := &Server{hub: NewHub(), terminal: newTestTerminal(t), staticFiles: fstest.MapFS{}, cfg: &cfg}
 	go func() { _ = s.Serve(ln) }()
 	t.Cleanup(func() { ln.Close() })
 	return ln.Addr().String()
@@ -110,7 +109,7 @@ func TestListenAndServe_NotReachableFromNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
-	s := &Server{hub: NewHub(), terminal: terminal.NewManager(), staticFiles: fstest.MapFS{}, cfg: &cfg}
+	s := &Server{hub: NewHub(), terminal: newTestTerminal(t), staticFiles: fstest.MapFS{}, cfg: &cfg}
 	go func() { _ = s.ListenAndServe(port) }()
 
 	deadline := time.Now().Add(5 * time.Second)

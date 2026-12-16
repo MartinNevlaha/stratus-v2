@@ -29,7 +29,6 @@ type InboxMessage struct {
 	FromRuntime string `json:"from_runtime"`
 	Kind        string `json:"kind"`
 	Body        string `json:"body"`
-	TaskID      *int64 `json:"task_id,omitempty"`
 	CreatedAt   string `json:"created_at"`
 }
 
@@ -153,11 +152,7 @@ func FormatInbox(msgs []InboxMessage) string {
 				from += " (" + m.FromRuntime + ")"
 			}
 		}
-		label := m.Kind
-		if m.TaskID != nil {
-			label += fmt.Sprintf(", task #%d", *m.TaskID)
-		}
-		fmt.Fprintf(&b, "- from %s · %s:\n", from, label)
+		fmt.Fprintf(&b, "- from %s · %s:\n", from, m.Kind)
 		for _, line := range strings.Split(lineBreaks.Replace(m.Body), "\n") {
 			b.WriteString("  | " + line + "\n")
 		}
@@ -181,6 +176,6 @@ func CommsIntro(self *PeerInfo, peers []PeerInfo, sessionID string) string {
 	if len(others) > 0 {
 		online = strings.Join(others, ", ")
 	}
-	return fmt.Sprintf("Stratus comms: you are %q (%s). Pass session_id %q to the message_*, peer_* and shared_task_* tools. Other active sessions: %s.",
+	return fmt.Sprintf("Stratus comms: you are %q (%s). Pass session_id %q to the message_* and peer_* tools. Other active sessions: %s.",
 		self.Handle, self.Runtime, sessionID, online)
 }

@@ -110,8 +110,7 @@ func TestToolsList_SortedAndReadOnlyAnnotated(t *testing.T) {
 			t.Errorf("%s should carry readOnlyHint", name)
 		}
 	}
-	// swarm_signals marks the signals it returns as read, so a retried poll would lose them.
-	for _, name := range []string{"transition_phase", "register_workflow", "save_memory", "wiki_query", "swarm_heartbeat", "swarm_signals"} {
+	for _, name := range []string{"transition_phase", "register_workflow", "save_memory", "wiki_query"} {
 		if readOnly[name] {
 			t.Errorf("%s changes state and must not carry readOnlyHint", name)
 		}

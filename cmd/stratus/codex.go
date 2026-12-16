@@ -2,32 +2,25 @@ package main
 
 import (
 	"bytes"
-	"embed"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 )
 
-//go:embed codex-assets
-var codexAssetsFS embed.FS
-
+// codexHooksJSON registers the hooks that carry messages between Codex and the other
+// sessions: the comms notice at SessionStart, waiting messages at UserPromptSubmit and
+// PostToolUse, and the end of the peer at SessionEnd.
 func codexHooksJSON() []byte {
 	events := map[string]any{}
-	for _, event := range []string{"SessionStart", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "PermissionRequest", "Stop", "Interrupt", "SessionEnd", "UserPromptSubmit"} {
-		handler := "activity"
-		if event == "SessionStart" {
-			handler = "context"
-		}
-		if event == "PreToolUse" {
-			handler = "guard"
-		}
-		if event == "UserPromptSubmit" {
-			handler = "inbox"
-		}
+	for event, handler := range map[string]string{
+		"SessionStart":     "context",
+		"UserPromptSubmit": "inbox",
+		"PostToolUse":      "activity",
+		"SessionEnd":       "activity",
+	} {
 		h := map[string]any{"type": "command", "command": "stratus codex-hook " + handler, "timeout": 3}
 		if handler == "context" {
 			h["additionalContextLimit"] = 4000
@@ -100,7 +93,7 @@ func atomicCodexWrite(path string, b []byte) error {
 	}
 	return os.Rename(f.Name(), path)
 }
-func writeCodexSyncState(src []byte, hashes map[string]string, skipped []string) ([]byte, error) {
+func writeCodexSyncState(src []byte) ([]byte, error) {
 	root := map[string]json.RawMessage{}
 	if len(src) > 0 {
 		if e := json.Unmarshal(src, &root); e != nil {
@@ -128,9 +121,6 @@ func writeCodexSyncState(src []byte, hashes map[string]string, skipped []string)
 	if all == nil {
 		all = map[string]string{}
 	}
-	for k, v := range hashes {
-		all[k] = v
-	}
 	b, _ := json.Marshal(all)
 	sync["asset_hashes"] = b
 	var previous []string
@@ -145,7 +135,6 @@ func writeCodexSyncState(src []byte, hashes map[string]string, skipped []string)
 			kept = append(kept, v)
 		}
 	}
-	kept = append(kept, skipped...)
 	sort.Strings(kept)
 	b, _ = json.Marshal(kept)
 	sync["skipped_files"] = b
@@ -166,15 +155,6 @@ func installCodex(root string, refresh bool) error {
 		return e
 	}
 	_ = refresh // Both entry points preserve customizations.
-	legacyPath := filepath.Join(root, ".opencode/plugin/stratus.ts")
-	if b, e := readOptional(legacyPath); e != nil {
-		return e
-	} else if b != nil {
-		compatible, _ := pluginsOpenCodeFS.ReadFile("plugins-opencode/stratus.ts")
-		if !bytes.Equal(b, compatible) {
-			return fmt.Errorf("existing OpenCode Stratus plugin needs stratus refresh --target opencode; customized files must be reviewed through sync-stratus before installing Codex")
-		}
-	}
 	configPath := filepath.Join(root, ".codex/config.toml")
 	hookPath := filepath.Join(root, ".codex/hooks.json")
 	sharedPath := filepath.Join(root, ".stratus.json")
@@ -206,67 +186,9 @@ func installCodex(root string, refresh bool) error {
 	if shared == nil {
 		shared = []byte(`{"port":41777}`)
 	}
-	var old struct {
-		SyncState struct {
-			AssetHashes map[string]string `json:"asset_hashes"`
-		} `json:"sync_state"`
-	}
-	if e = json.Unmarshal(shared, &old); e != nil {
+	mergedShared, e := writeCodexSyncState(shared)
+	if e != nil {
 		return fmt.Errorf(".stratus.json: %w", e)
-	}
-	stored := old.SyncState.AssetHashes
-	if stored == nil {
-		stored = map[string]string{}
-	}
-	stage, e := os.MkdirTemp("", "stratus-codex-assets-")
-	if e != nil {
-		return e
-	}
-	defer os.RemoveAll(stage)
-	dest := filepath.Join(root, ".codex/stratus")
-	e = fs.WalkDir(codexAssetsFS, "codex-assets", func(path string, d fs.DirEntry, e error) error {
-		if e != nil {
-			return e
-		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel("codex-assets", path)
-		target := filepath.Join(dest, rel)
-		if e = safeCodexDestination(root, target); e != nil {
-			return e
-		}
-		if b, e := readOptional(target); e != nil {
-			return e
-		} else if b != nil {
-			p := filepath.Join(stage, rel)
-			if e = os.MkdirAll(filepath.Dir(p), 0755); e != nil {
-				return e
-			}
-			return os.WriteFile(p, b, 0600)
-		}
-		return nil
-	})
-	if e != nil {
-		return e
-	}
-	result, e := writeAssetsTo(codexAssetsFS, "codex-assets", stage, stored)
-	if e != nil {
-		return e
-	}
-	mergedShared, e := writeCodexSyncState(shared, result.hashes, result.skipped)
-	if e != nil {
-		return e
-	}
-	for embedded := range result.hashes {
-		rel, _ := filepath.Rel("codex-assets", embedded)
-		b, e := os.ReadFile(filepath.Join(stage, rel))
-		if e != nil {
-			return e
-		}
-		if e = atomicCodexWrite(filepath.Join(dest, rel), b); e != nil {
-			return fmt.Errorf("write Codex asset %s: %w", rel, e)
-		}
 	}
 	for _, item := range []struct {
 		path string
@@ -275,9 +197,6 @@ func installCodex(root string, refresh bool) error {
 		if e = atomicCodexWrite(item.path, item.b); e != nil {
 			return fmt.Errorf("write %s: %w", item.path, e)
 		}
-	}
-	for _, p := range result.skipped {
-		fmt.Printf("Preserved customized Codex asset: %s\n", p)
 	}
 	fmt.Println("Codex project files installed. Start a fresh trusted Codex session and review/activate its MCP and hooks; active capabilities have not been verified.")
 	return nil

@@ -13,9 +13,9 @@ import (
 	"time"
 )
 
-// Comms: messages and shared tasks between agent sessions of different runtimes
-// (Claude Code, OpenCode, Codex). A peer is one session, keyed by its session key:
-// the raw Claude Code session id, "codex:<native>" or "opencode:<id>".
+// Comms: messages between agent sessions of different runtimes
+// (Claude Code, Codex). A peer is one session, keyed by its session key:
+// the raw Claude Code session id or "codex:<native>".
 
 // UserKey is the sender/recipient key of the human using the dashboard.
 const UserKey = "user"
@@ -27,9 +27,7 @@ const commsTSLayout = "2006-01-02T15:04:05.000Z"
 
 // Size limits: messages are injected verbatim into other sessions' model context.
 const (
-	MaxMessageBody     = 8000
-	MaxTaskTitle       = 200
-	MaxTaskDescription = 4000
+	MaxMessageBody = 8000
 )
 
 // heartbeatInterval throttles last_seen writes from the inbox hot path.
@@ -43,27 +41,20 @@ var (
 	ErrNoRecipients       = errors.New("no active recipients")
 	ErrInvalidKind        = errors.New("invalid message kind")
 	ErrEmptyBody          = errors.New("message body is empty")
-	ErrTaskNotFound       = errors.New("shared task not found")
-	ErrInvalidTaskStatus  = errors.New("invalid shared task status")
-	ErrEmptyTitle         = errors.New("shared task title is empty")
 	ErrTooLong            = errors.New("text too long")
-	ErrTaskTaken          = errors.New("shared task is already assigned to another session")
 	ErrProjectScope       = errors.New("session and target must belong to the same verified project")
 	ErrInvalidProjectRoot = errors.New("invalid project root")
 )
 
 // MessageKinds lists the accepted message kinds.
-var MessageKinds = []string{"text", "done", "question", "task_assigned", "task_update", "task_done"}
-
-// SharedTaskStatuses lists the accepted shared task statuses.
-var SharedTaskStatuses = []string{"open", "claimed", "done", "cancelled"}
+var MessageKinds = []string{"text", "done", "question"}
 
 var runtimeAliases = map[string]string{
 	"claude-code": "claude-code", "claude": "claude-code",
-	"opencode": "opencode", "codex": "codex",
+	"codex": "codex",
 }
 
-var handlePrefix = map[string]string{"claude-code": "claude", "opencode": "opencode", "codex": "codex"}
+var handlePrefix = map[string]string{"claude-code": "claude", "codex": "codex"}
 
 var handleRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,31}$`)
 
@@ -89,37 +80,14 @@ type Message struct {
 	ToSpec      string   `json:"to"`
 	Kind        string   `json:"kind"`
 	Body        string   `json:"body"`
-	TaskID      *int64   `json:"task_id,omitempty"`
 	CreatedAt   string   `json:"created_at"`
 	Recipients  []string `json:"recipients,omitempty"`
-}
-
-type SharedTask struct {
-	ProjectID       string `json:"project_id"`
-	ID              int64  `json:"id"`
-	Title           string `json:"title"`
-	Description     string `json:"description"`
-	Status          string `json:"status"`
-	CreatedBy       string `json:"created_by"`
-	CreatedByHandle string `json:"created_by_handle"`
-	Assignee        string `json:"assignee,omitempty"`
-	AssigneeHandle  string `json:"assignee_handle,omitempty"`
-	Result          string `json:"result"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
 }
 
 // InboxFilter narrows ClaimInbox; From matches a sender handle, session key or runtime.
 type InboxFilter struct {
 	From string
 	Kind string
-}
-
-// SharedTaskUpdate holds the fields to change; nil fields are left as they are.
-type SharedTaskUpdate struct {
-	Status   *string
-	Result   *string
-	Assignee *string
 }
 
 type querier interface {
@@ -137,8 +105,6 @@ func RuntimeForKey(key string) string {
 	switch {
 	case strings.HasPrefix(key, "codex:"):
 		return "codex"
-	case strings.HasPrefix(key, "opencode:"):
-		return "opencode"
 	default:
 		return "claude-code"
 	}
@@ -375,7 +341,7 @@ func resolveRecipients(q querier, fromKey, to string) ([]string, error) {
 	return []string{p.SessionKey}, nil
 }
 
-func sendMessage(q querier, fromKey, to, kind, body string, taskID *int64) (*Message, []string, error) {
+func sendMessage(q querier, fromKey, to, kind, body string) (*Message, []string, error) {
 	if kind == "" {
 		kind = "text"
 	}
@@ -390,11 +356,6 @@ func sendMessage(q querier, fromKey, to, kind, body string, taskID *int64) (*Mes
 	}
 	if err := requireSender(q, fromKey); err != nil {
 		return nil, nil, err
-	}
-	if taskID != nil {
-		if err := checkTaskProject(q, fromKey, *taskID); err != nil {
-			return nil, nil, err
-		}
 	}
 	recipients, err := resolveRecipients(q, fromKey, to)
 	if err != nil {
@@ -415,8 +376,8 @@ func sendMessage(q querier, fromKey, to, kind, body string, taskID *int64) (*Mes
 		}
 		projectID = p.ProjectID
 	}
-	res, err := q.Exec(`INSERT INTO messages (from_key, to_spec, kind, body, task_id, created_at, project_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		fromKey, strings.TrimSpace(to), kind, body, taskID, now, projectID)
+	res, err := q.Exec(`INSERT INTO messages (from_key, to_spec, kind, body, created_at, project_id) VALUES (?, ?, ?, ?, ?, ?)`,
+		fromKey, strings.TrimSpace(to), kind, body, now, projectID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("insert message: %w", err)
 	}
@@ -435,13 +396,13 @@ func sendMessage(q querier, fromKey, to, kind, body string, taskID *int64) (*Mes
 
 // SendMessage stores a message and fans it out to its recipients' inboxes. It
 // returns the recipients' session keys; an unregistered sender is registered.
-func (d *DB) SendMessage(fromKey, to, kind, body string, taskID *int64) (*Message, []string, error) {
+func (d *DB) SendMessage(fromKey, to, kind, body string) (*Message, []string, error) {
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
-	m, recips, err := sendMessage(tx, fromKey, to, kind, body, taskID)
+	m, recips, err := sendMessage(tx, fromKey, to, kind, body)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -451,7 +412,7 @@ func (d *DB) SendMessage(fromKey, to, kind, body string, taskID *int64) (*Messag
 	return m, recips, nil
 }
 
-const messageSelect = `SELECT m.id, m.from_key, COALESCE(p.handle, m.from_key), COALESCE(p.runtime, ''), COALESCE((SELECT handle FROM peers WHERE session_key = m.to_spec), m.to_spec), m.kind, m.body, m.task_id, m.created_at,
+const messageSelect = `SELECT m.id, m.from_key, COALESCE(p.handle, m.from_key), COALESCE(p.runtime, ''), COALESCE((SELECT handle FROM peers WHERE session_key = m.to_spec), m.to_spec), m.kind, m.body, m.created_at,
 	(SELECT group_concat(COALESCE(rp.handle, r.session_key), ',') FROM message_recipients r LEFT JOIN peers rp ON rp.session_key = r.session_key WHERE r.message_id = m.id), m.project_id
 	FROM messages m LEFT JOIN peers p ON p.session_key = m.from_key `
 
@@ -464,13 +425,9 @@ func queryMessages(q querier, where string, args []any, limit int) ([]Message, e
 	msgs := []Message{}
 	for rows.Next() {
 		var m Message
-		var task sql.NullInt64
 		var recips sql.NullString
-		if err := rows.Scan(&m.ID, &m.FromKey, &m.FromHandle, &m.FromRuntime, &m.ToSpec, &m.Kind, &m.Body, &task, &m.CreatedAt, &recips, &m.ProjectID); err != nil {
+		if err := rows.Scan(&m.ID, &m.FromKey, &m.FromHandle, &m.FromRuntime, &m.ToSpec, &m.Kind, &m.Body, &m.CreatedAt, &recips, &m.ProjectID); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
-		}
-		if task.Valid {
-			m.TaskID = &task.Int64
 		}
 		if recips.String != "" {
 			m.Recipients = strings.Split(recips.String, ",")
@@ -586,250 +543,4 @@ func (d *DB) ListMessages(peer string, limit int) ([]Message, error) {
 		key = p.SessionKey
 	}
 	return queryMessages(d.sql, `WHERE m.from_key = ? OR m.id IN (SELECT message_id FROM message_recipients WHERE session_key = ?)`, []any{key, key}, limit)
-}
-
-const taskSelect = `SELECT t.id, t.title, t.description, t.status, t.created_by, COALESCE(c.handle, t.created_by), COALESCE(t.assignee, ''), COALESCE(a.handle, t.assignee, ''), t.result, t.created_at, t.updated_at, t.project_id
-	FROM shared_tasks t LEFT JOIN peers c ON c.session_key = t.created_by LEFT JOIN peers a ON a.session_key = t.assignee `
-
-func scanTask(row interface{ Scan(...any) error }) (*SharedTask, error) {
-	var t SharedTask
-	if err := row.Scan(&t.ID, &t.Title, &t.Description, &t.Status, &t.CreatedBy, &t.CreatedByHandle, &t.Assignee, &t.AssigneeHandle, &t.Result, &t.CreatedAt, &t.UpdatedAt, &t.ProjectID); err != nil {
-		return nil, err
-	}
-	return &t, nil
-}
-
-func getTask(q querier, id int64) (*SharedTask, error) {
-	t, err := scanTask(q.QueryRow(taskSelect+`WHERE t.id = ?`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrTaskNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get shared task: %w", err)
-	}
-	return t, nil
-}
-
-// resolveAssignee maps a handle or key to a session key; "" stays unassigned.
-func resolveAssignee(q querier, ref string) (string, error) {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return "", nil
-	}
-	p, err := findPeer(q, ref)
-	if errors.Is(err, ErrPeerNotFound) {
-		return "", fmt.Errorf("%w %q", ErrUnknownRecipient, ref)
-	}
-	if err != nil {
-		return "", err
-	}
-	return p.SessionKey, nil
-}
-
-// CreateSharedTask adds a task to the shared board; an assignee gets a task_assigned message.
-func (d *DB) CreateSharedTask(createdBy, title, description, assignee string) (*SharedTask, error) {
-	return d.createSharedTask(createdBy, title, description, assignee, "")
-}
-
-func (d *DB) createSharedTask(createdBy, title, description, assignee, requiredProject string) (*SharedTask, error) {
-	if strings.TrimSpace(title) == "" {
-		return nil, ErrEmptyTitle
-	}
-	if len(title) > MaxTaskTitle || len(description) > MaxTaskDescription {
-		return nil, fmt.Errorf("%w: title max %d, description max %d bytes", ErrTooLong, MaxTaskTitle, MaxTaskDescription)
-	}
-	tx, err := d.sql.Begin()
-	if err != nil {
-		return nil, fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-	if err := requireSender(tx, createdBy); err != nil {
-		return nil, err
-	}
-	assigneeKey, err := resolveAssignee(tx, assignee)
-	if err != nil {
-		return nil, err
-	}
-	projectID, err := senderProject(tx, createdBy)
-	if err != nil {
-		return nil, err
-	}
-	if requiredProject != "" {
-		if createdBy != UserKey && requiredProject != projectID {
-			return nil, ErrProjectScope
-		}
-		projectID = requiredProject
-	}
-	if assigneeKey != "" {
-		p, e := findPeerByKey(tx, assigneeKey)
-		if e != nil {
-			return nil, e
-		}
-		if createdBy == UserKey && projectID == "" {
-			projectID = p.ProjectID
-		}
-		if projectID == "" || p.ProjectID != projectID {
-			return nil, ErrProjectScope
-		}
-	}
-	now := commsNow()
-	res, err := tx.Exec(`INSERT INTO shared_tasks (title, description, status, created_by, assignee, created_at, updated_at, project_id) VALUES (?, ?, 'open', ?, NULLIF(?, ''), ?, ?, ?)`,
-		strings.TrimSpace(title), description, createdBy, assigneeKey, now, now, projectID)
-	if err != nil {
-		return nil, fmt.Errorf("insert shared task: %w", err)
-	}
-	id, _ := res.LastInsertId()
-	if assigneeKey != "" && assigneeKey != createdBy {
-		body := fmt.Sprintf("Task #%d assigned to you: %s", id, strings.TrimSpace(title))
-		if description != "" {
-			body += "\n" + description
-		}
-		if _, _, err := sendMessage(tx, createdBy, assigneeKey, "task_assigned", body, &id); err != nil {
-			return nil, fmt.Errorf("notify assignee: %w", err)
-		}
-	}
-	t, err := getTask(tx, id)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit shared task: %w", err)
-	}
-	return t, nil
-}
-
-// ListSharedTasks returns tasks, newest first, optionally filtered by status.
-func (d *DB) ListSharedTasks(status string) ([]SharedTask, error) {
-	where, args := ``, []any{}
-	if status != "" {
-		where, args = `WHERE t.status = ? `, []any{status}
-	}
-	rows, err := d.sql.Query(taskSelect+where+`ORDER BY t.id DESC LIMIT 500`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list shared tasks: %w", err)
-	}
-	defer rows.Close()
-	tasks := []SharedTask{}
-	for rows.Next() {
-		t, err := scanTask(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan shared task: %w", err)
-		}
-		tasks = append(tasks, *t)
-	}
-	return tasks, rows.Err()
-}
-
-// UpdateSharedTask changes a task on behalf of actor. Claiming without an assignee
-// assigns the actor. A new assignee gets task_assigned; the creator is told about
-// status changes (task_done for done/cancelled, task_update otherwise).
-func (d *DB) UpdateSharedTask(id int64, actor string, u SharedTaskUpdate) (*SharedTask, error) {
-	if u.Status != nil && !slices.Contains(SharedTaskStatuses, *u.Status) {
-		return nil, fmt.Errorf("%w %q (allowed: %s)", ErrInvalidTaskStatus, *u.Status, strings.Join(SharedTaskStatuses, ", "))
-	}
-	tx, err := d.sql.Begin()
-	if err != nil {
-		return nil, fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-	// Acquire the SQLite writer before reading ownership so simultaneous claims
-	// serialize instead of both observing an unassigned task.
-	if _, err := tx.Exec(`UPDATE shared_tasks SET updated_at = updated_at WHERE id = ?`, id); err != nil {
-		return nil, fmt.Errorf("lock shared task: %w", err)
-	}
-	t, err := getTask(tx, id)
-	if err != nil {
-		return nil, err
-	}
-	if err := requireSender(tx, actor); err != nil {
-		return nil, err
-	}
-	if err := checkTaskProject(tx, actor, id); err != nil {
-		return nil, err
-	}
-	if u.Result != nil && len(*u.Result) > MaxTaskDescription {
-		return nil, fmt.Errorf("%w: result exceeds %d bytes", ErrTooLong, MaxTaskDescription)
-	}
-	assignee := t.Assignee
-	if u.Assignee != nil {
-		if assignee, err = resolveAssignee(tx, *u.Assignee); err != nil {
-			return nil, err
-		}
-		if assignee != "" {
-			p, e := findPeerByKey(tx, assignee)
-			if e != nil {
-				return nil, e
-			}
-			if p.ProjectID == "" || p.ProjectID != t.ProjectID {
-				return nil, ErrProjectScope
-			}
-		}
-	} else if u.Status != nil && *u.Status == "claimed" && actor != UserKey {
-		if assignee != "" && assignee != actor {
-			return nil, fmt.Errorf("%w (task #%d belongs to %s)", ErrTaskTaken, id, t.AssigneeHandle)
-		}
-		assignee = actor
-	}
-	if actor != UserKey && actor != t.CreatedBy && actor != t.Assignee {
-		claimingOpen := t.Status == "open" && t.Assignee == "" && u.Status != nil && *u.Status == "claimed" && assignee == actor
-		if !claimingOpen {
-			return nil, ErrTaskTaken
-		}
-	}
-	status, result := t.Status, t.Result
-	if u.Status != nil {
-		status = *u.Status
-	}
-	if u.Result != nil {
-		result = *u.Result
-	}
-	if _, err := tx.Exec(`UPDATE shared_tasks SET status = ?, result = ?, assignee = NULLIF(?, ''), updated_at = ? WHERE id = ?`,
-		status, result, assignee, commsNow(), id); err != nil {
-		return nil, fmt.Errorf("update shared task: %w", err)
-	}
-
-	notify := func(to, kind, body string) error {
-		if to == "" || to == actor {
-			return nil
-		}
-		if _, _, err := sendMessage(tx, actor, to, kind, body, &id); err != nil && !errors.Is(err, ErrUnknownRecipient) {
-			return fmt.Errorf("notify %s: %w", to, err)
-		}
-		return nil
-	}
-	if assignee != t.Assignee {
-		if err := notify(t.Assignee, "task_update", fmt.Sprintf("Task #%d %q was reassigned away from you", id, t.Title)); err != nil {
-			return nil, err
-		}
-		if err := notify(assignee, "task_assigned", fmt.Sprintf("Task #%d assigned to you: %s", id, t.Title)); err != nil {
-			return nil, err
-		}
-	}
-	if status != t.Status {
-		body := fmt.Sprintf("Task #%d %q is now %s", id, t.Title, status)
-		if result != "" {
-			body += ": " + result
-		}
-		kind := "task_update"
-		if status == "done" || status == "cancelled" {
-			kind = "task_done"
-		}
-		if err := notify(t.CreatedBy, kind, body); err != nil {
-			return nil, err
-		}
-		// The assignee keeps working unless told; a new assignee already got task_assigned.
-		if assignee == t.Assignee && assignee != t.CreatedBy {
-			if err := notify(assignee, "task_update", body); err != nil {
-				return nil, err
-			}
-		}
-	}
-	updated, err := getTask(tx, id)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit shared task: %w", err)
-	}
-	return updated, nil
 }

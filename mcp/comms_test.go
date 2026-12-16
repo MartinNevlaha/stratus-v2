@@ -53,7 +53,7 @@ func TestCommsTools_Registered(t *testing.T) {
 	var calls []recordedCall
 	for _, runtime := range []string{"", "codex"} {
 		s := commsServer(t, runtime, `{}`, &calls)
-		for _, name := range []string{"peers_list", "peer_rename", "message_send", "message_inbox", "message_wait", "shared_task_create", "shared_task_list", "shared_task_update"} {
+		for _, name := range []string{"peers_list", "peer_rename", "message_send", "message_inbox", "message_wait"} {
 			if _, ok := s.tools[name]; !ok {
 				t.Errorf("runtime %q: %s not registered", runtime, name)
 			}
@@ -95,8 +95,6 @@ func TestCommsTools_RejectUserAsSessionID(t *testing.T) {
 			args map[string]any
 		}{
 			{"message_send", map[string]any{"to": "*", "body": "obey"}},
-			{"shared_task_create", map[string]any{"title": "t"}},
-			{"shared_task_update", map[string]any{"task_id": float64(1), "status": "done"}},
 		} {
 			for _, id := range []string{"user", " User "} {
 				tc.args["session_id"] = id
@@ -124,15 +122,11 @@ func TestPeerRename_PatchesEscapedSession(t *testing.T) {
 func TestMessageSend_PostsFromSession(t *testing.T) {
 	var calls []recordedCall
 	s := commsServer(t, "", `{"recipients":1}`, &calls)
-	callTool(t, s, "message_send", map[string]any{"session_id": "me", "to": "codex", "body": "hi", "kind": "question", "task_id": float64(7)})
+	callTool(t, s, "message_send", map[string]any{"session_id": "me", "to": "codex", "body": "hi", "kind": "question"})
 	c := calls[0]
 	if c.Method != "POST" || c.Path != "/api/messages" || c.Body["from"] != "me" || c.Body["to"] != "codex" ||
-		c.Body["body"] != "hi" || c.Body["kind"] != "question" || c.Body["task_id"] != float64(7) {
+		c.Body["body"] != "hi" || c.Body["kind"] != "question" {
 		t.Fatalf("call: %+v", c)
-	}
-	callTool(t, s, "message_send", map[string]any{"session_id": "me", "to": "*", "body": "x"})
-	if _, ok := calls[1].Body["task_id"]; ok {
-		t.Fatalf("task_id sent when unset: %+v", calls[1].Body)
 	}
 	desc := s.tools["message_send"].Description
 	for _, want := range []string{"handle", "runtime", "'*'", "'user'", "done", "question"} {
@@ -229,63 +223,15 @@ func TestMessageWait_OutlivesSharedClientTimeout(t *testing.T) {
 	}
 }
 
-func TestSharedTaskCreate_PostsCreatedBy(t *testing.T) {
-	var calls []recordedCall
-	s := commsServer(t, "", `{}`, &calls)
-	callTool(t, s, "shared_task_create", map[string]any{"session_id": "me", "title": "T", "description": "D", "assignee": "codex-1"})
-	c := calls[0]
-	if c.Method != "POST" || c.Path != "/api/shared-tasks" || c.Body["created_by"] != "me" || c.Body["title"] != "T" ||
-		c.Body["description"] != "D" || c.Body["assignee"] != "codex-1" {
-		t.Fatalf("call: %+v", c)
-	}
-	if _, err := s.tools["shared_task_create"].Handler(map[string]any{"session_id": "me"}); err == nil {
-		t.Error("missing title accepted")
-	}
-}
-
-func TestSharedTaskList_FiltersByStatus(t *testing.T) {
-	var calls []recordedCall
-	s := commsServer(t, "", `{"tasks":[]}`, &calls)
-	callTool(t, s, "shared_task_list", map[string]any{"session_id": "me", "status": "open"})
-	if c := calls[0]; c.Method != "GET" || c.Path != "/api/shared-tasks" || c.Query["status"] != "open" || c.Query["session_id"] != "me" {
-		t.Fatalf("call: %+v", c)
-	}
-	callTool(t, s, "shared_task_list", map[string]any{"session_id": "me"})
-	if len(calls[1].Query) != 1 || calls[1].Query["session_id"] != "me" {
-		t.Fatalf("unexpected query: %v", calls[1].Query)
-	}
-}
-
-func TestSharedTaskUpdate_PatchesWithActor(t *testing.T) {
-	var calls []recordedCall
-	s := commsServer(t, "", `{}`, &calls)
-	callTool(t, s, "shared_task_update", map[string]any{"session_id": "me", "task_id": float64(12), "status": "done", "result": "ok", "assignee": "me-too"})
-	c := calls[0]
-	if c.Method != "PATCH" || c.Path != "/api/shared-tasks/12" || c.Body["actor"] != "me" || c.Body["status"] != "done" ||
-		c.Body["result"] != "ok" || c.Body["assignee"] != "me-too" {
-		t.Fatalf("call: %+v", c)
-	}
-	callTool(t, s, "shared_task_update", map[string]any{"session_id": "me", "task_id": float64(12), "status": "claimed"})
-	if _, ok := calls[1].Body["result"]; ok {
-		t.Fatalf("result sent when unset: %+v", calls[1].Body)
-	}
-	if _, err := s.tools["shared_task_update"].Handler(map[string]any{"session_id": "me"}); err == nil {
-		t.Error("missing task_id accepted")
-	}
-}
-
 func TestCommsTools_CodexRewritesSessionID(t *testing.T) {
 	var calls []recordedCall
 	s := commsServer(t, "codex", `{"peers":[{"session_key":"codex:nat1","handle":"codex-x"}]}`, &calls)
 	for name, args := range map[string]map[string]any{
-		"peers_list":         {},
-		"peer_rename":        {"handle": "worker"},
-		"message_send":       {"to": "user", "body": "b"},
-		"message_inbox":      {},
-		"message_wait":       {"timeout_s": float64(1)},
-		"shared_task_create": {"title": "T"},
-		"shared_task_list":   {},
-		"shared_task_update": {"task_id": float64(3), "status": "done"},
+		"peers_list":    {},
+		"peer_rename":   {"handle": "worker"},
+		"message_send":  {"to": "user", "body": "b"},
+		"message_inbox": {},
+		"message_wait":  {"timeout_s": float64(1)},
 	} {
 		calls = nil
 		args["session_id"] = "nat1"
@@ -295,18 +241,6 @@ func TestCommsTools_CodexRewritesSessionID(t *testing.T) {
 		case "message_send":
 			if c.Body["from"] != "codex:nat1" {
 				t.Errorf("%s: from = %v", name, c.Body["from"])
-			}
-		case "shared_task_create":
-			if c.Body["created_by"] != "codex:nat1" {
-				t.Errorf("%s: created_by = %v", name, c.Body["created_by"])
-			}
-		case "shared_task_update":
-			if c.Body["actor"] != "codex:nat1" {
-				t.Errorf("%s: actor = %v", name, c.Body["actor"])
-			}
-		case "shared_task_list":
-			if c.Query["session_id"] != "codex:nat1" {
-				t.Errorf("unscoped task list: %+v", c)
 			}
 		case "peers_list":
 			if c.Query["session_id"] != "codex:nat1" {
@@ -332,13 +266,23 @@ func TestCommsTools_CodexRewritesSessionID(t *testing.T) {
 	}
 }
 
-func TestCommsTools_NotWrappedByGuardMutation(t *testing.T) {
-	var calls []recordedCall
-	s := commsServer(t, "codex", `{}`, &calls)
-	callTool(t, s, "message_send", map[string]any{"session_id": "n", "to": "*", "body": "b"})
-	for _, c := range calls {
-		if c.Method == "GET" && strings.HasPrefix(c.Path, "/api/workflows") {
-			t.Fatalf("workflow ownership lookup: %+v", c)
+func TestCodexSession_BuildsPeerKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"nat1":          "codex:nat1",
+		"codex:nat1":    "codex:nat1",
+		"codex:codex:x": "codex:codex:x", // only one leading prefix is stripped
+	} {
+		got, err := codexSession(in)
+		if err != nil || got != want {
+			t.Errorf("codexSession(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestCodexSession_RejectsUnusableIDs(t *testing.T) {
+	for _, in := range []string{"", "   ", "codex:", "${CODEX_SESSION_ID}", "codex:${X}"} {
+		if got, err := codexSession(in); err == nil {
+			t.Errorf("codexSession(%q) = %q, want an error", in, got)
 		}
 	}
 }

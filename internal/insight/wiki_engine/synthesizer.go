@@ -127,16 +127,8 @@ func rankPages(pages []db.WikiPage) []db.WikiPage {
 	ranked := make([]db.WikiPage, len(pages))
 	copy(ranked, pages)
 	sort.SliceStable(ranked, func(i, j int) bool {
-		si := ranked[i].StalenessScore
-		sj := ranked[j].StalenessScore
-		if ranked[i].GeneratedBy == "evolution" {
-			si -= 0.1
-		}
-		if ranked[j].GeneratedBy == "evolution" {
-			sj -= 0.1
-		}
-		if si != sj {
-			return si < sj
+		if ranked[i].StalenessScore != ranked[j].StalenessScore {
+			return ranked[i].StalenessScore < ranked[j].StalenessScore
 		}
 		pi, oki := pageTypePriority[ranked[i].PageType]
 		pj, okj := pageTypePriority[ranked[j].PageType]

@@ -1,134 +1,301 @@
 package terminal
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"log"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
-
-	"github.com/creack/pty"
 )
 
 const (
-	// scrollbackCap is how much recent PTY output is kept for replay on reattach.
-	scrollbackCap = 256 << 10
-	// detachedTTL is how long a session without a client survives before it is killed.
-	detachedTTL = 24 * time.Hour
+	// maxSocketPath keeps holder socket paths below the Unix socket path limit
+	// (107 bytes on Linux, 103 on macOS).
+	maxSocketPath = 100
+	// probeTimeout bounds the dial and the hello of a socket found in the
+	// folder, so a stuck holder cannot hold up the server.
+	probeTimeout = time.Second
+	// startTimeout is how long Create waits for a new holder's socket.
+	startTimeout = 3 * time.Second
+	// dialInterval is how often Create dials a holder that is starting.
+	dialInterval = 20 * time.Millisecond
+	// lockName is the file in the folder that the manager holds a flock on.
+	lockName = "server.lock"
 )
 
-// scrollback keeps the newest scrollbackCap bytes of PTY output.
-type scrollback struct {
-	data []byte
-}
-
-func (sb *scrollback) write(p []byte) {
-	sb.data = append(sb.data, p...)
-	if over := len(sb.data) - scrollbackCap; over > 0 {
-		sb.data = append(sb.data[:0], sb.data[over:]...)
-	}
-}
-
-func (sb *scrollback) bytes() []byte {
-	return append([]byte(nil), sb.data...)
-}
-
-// Session represents an active PTY session.
-type Session struct {
-	id   string
-	ptmx *os.File
-	cmd  *exec.Cmd
-	mu   sync.Mutex // serializes writes to the PTY
-	done chan struct{}
-
-	outMu        sync.Mutex // guards the fields below
-	buf          scrollback
-	sub          func([]byte)
-	subGen       uint64
-	lastDetached time.Time
-	readDone     chan struct{} // closed when the PTY output has been fully read
-}
-
-// Manager manages PTY sessions.
+// Manager runs the terminals of one project. Each terminal is a holder process
+// (`stratus pty-host`, see RunHost) with its socket in the manager's folder, so
+// its shell outlives the server, and the next server attaches to it again.
 type Manager struct {
+	dir  string
+	lock *os.File // holds the folder's flock until Disconnect
+	// hostCmd returns the command that runs the holder of id on socket.
+	hostCmd func(socket, id string) *exec.Cmd
+
 	mu       sync.RWMutex
 	sessions map[string]*Session
+	createMu sync.Mutex // one Create at a time, so a socket path has one starter
 	claimMu  sync.Mutex // makes "pick a detached session + attach" atomic in Adopt
+	// disconnecting is set by Disconnect: a connection that ends from then on
+	// ends no session.
+	disconnecting atomic.Bool
 }
 
-// NewManager creates a new terminal manager and starts reaping sessions that
-// have had no client for detachedTTL.
-func NewManager() *Manager {
-	m := &Manager{sessions: make(map[string]*Session)}
-	go func() {
-		for range time.Tick(time.Minute) {
-			m.reapStale(time.Now(), detachedTTL)
+// NewManager returns the manager of the terminals whose holder sockets are in
+// dir. It makes dir a private folder and takes its lock, which fails while
+// another manager holds it, so a second server for the project cannot take the
+// terminals over. It then removes sockets nobody listens on, and registers
+// every live holder that speaks protocol v1 as a detached session. It never
+// ends a holder.
+func NewManager(dir string) (*Manager, error) {
+	if n := len(SocketPath(dir, "x")); n > maxSocketPath {
+		return nil, fmt.Errorf("terminal folder %s: socket paths of %d bytes, the limit is %d", dir, n, maxSocketPath)
+	}
+	if err := privateDir(dir); err != nil {
+		return nil, err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("terminal manager: locate the stratus binary: %w", err)
+	}
+	lock, err := lockDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	m := &Manager{
+		dir:  dir,
+		lock: lock,
+		hostCmd: func(socket, id string) *exec.Cmd {
+			return exec.Command(exe, "pty-host", "--socket", socket, "--id", id)
+		},
+		sessions: make(map[string]*Session),
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		_ = lock.Close() // closing releases the lock
+		return nil, fmt.Errorf("read terminal folder: %w", err)
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".sock") {
+			continue
+		}
+		sock := filepath.Join(dir, e.Name())
+		s, err := probe(sock)
+		if err != nil {
+			log.Printf("terminal: leaving %s alone: %v", sock, err)
+			continue
+		}
+		if s != nil {
+			m.add(s)
+		}
+	}
+	return m, nil
+}
+
+// privateDir creates dir with mode 0700, or accepts an existing dir only if it
+// is a folder of this user, and then makes it 0700.
+func privateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create terminal folder: %w", err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("check terminal folder: %w", err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || !ok || int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("terminal folder %s must be a folder owned by user %d", dir, os.Getuid())
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("make terminal folder private: %w", err)
+		}
+	}
+	return nil
+}
+
+// lockDir takes an exclusive flock on the lock file in dir and returns the open
+// file, which holds the lock until it is closed. Holders do not inherit it: Go
+// opens files close-on-exec, and start passes a holder no other file.
+func lockDir(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open terminal folder lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close() // the lock was not taken
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("another Stratus server is already running for this project: terminal folder %s is in use", dir)
+		}
+		return nil, fmt.Errorf("lock terminal folder %s: %w", dir, err)
+	}
+	return f, nil
+}
+
+// probe checks the holder socket sock. A socket nobody listens on is removed
+// with its log, and probe returns nil, nil. A holder that speaks protocol v1
+// comes back as a detached session. On an error the socket and its holder are
+// left as they are; probe never sends a kill.
+func probe(sock string) (*Session, error) {
+	conn, err := net.DialTimeout("unix", sock, probeTimeout)
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) {
+		for _, p := range []string{sock, holderFile(sock, ".log")} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("remove stale %s: %w", p, err)
+			}
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("dial holder: %w", err)
+	}
+	s, err := openSession(conn, sock, probeTimeout)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// holderFile is the path of the holder file with extension ext next to sock.
+func holderFile(sock, ext string) string {
+	return strings.TrimSuffix(sock, ".sock") + ext
+}
+
+// add registers s and reads its connection until it ends.
+func (m *Manager) add(s *Session) {
+	m.mu.Lock()
+	m.sessions[s.id] = s
+	m.mu.Unlock()
+	go s.read(m.disconnecting.Load, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.sessions[s.id] == s {
+			delete(m.sessions, s.id)
+		}
+	})
+}
+
+// Create starts a terminal with the user's shell: a new holder process for id.
+// A socket left at id's path is probed first, as NewManager does: a dead one
+// is removed, and a live holder that speaks protocol v1 is taken over instead.
+func (m *Manager) Create(id string) (*Session, error) {
+	if !ValidSessionID(id) {
+		return nil, fmt.Errorf("create terminal: invalid id %q", id)
+	}
+	m.createMu.Lock()
+	defer m.createMu.Unlock()
+	if _, ok := m.Get(id); ok {
+		return nil, fmt.Errorf("create terminal %s: it already exists", id)
+	}
+	sock := SocketPath(m.dir, id)
+	s, err := probe(sock)
+	if err != nil {
+		return nil, fmt.Errorf("create terminal %s: %w", id, err)
+	}
+	if s == nil {
+		if s, err = m.start(sock, id); err != nil {
+			return nil, fmt.Errorf("create terminal %s: %w", id, err)
+		}
+	}
+	m.add(s)
+	return s, nil
+}
+
+// start runs a new holder for id on sock and says hello to it. The holder gets
+// a session of its own and no stdin or stdout, so it outlives the server; its
+// stderr goes to a private file, which explains a holder that does not come up.
+func (m *Manager) start(sock, id string) (*Session, error) {
+	errPath := holderFile(sock, ".err")
+	errFile, err := os.OpenFile(errPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create the holder's stderr file: %w", err)
+	}
+	// The holder keeps its own descriptor; the name is only needed until then.
+	defer func() {
+		if err := os.Remove(errPath); err != nil {
+			log.Printf("terminal %s: remove %s: %v", id, errPath, err)
 		}
 	}()
-	return m
+	cmd := m.hostCmd(sock, id)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, errFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	err = cmd.Start()
+	_ = errFile.Close() // the holder has its own copy; this one was never written
+	if err != nil {
+		return nil, fmt.Errorf("start holder: %w", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		// The holder's end shows on its socket; Wait only reaps it.
+		_ = cmd.Wait()
+		close(exited)
+	}()
+
+	conn, err := dialHolder(sock, exited)
+	if err == nil {
+		var s *Session
+		if s, err = openSession(conn, sock, startTimeout); err == nil {
+			return s, nil
+		}
+		conn.Close()
+	}
+	// The holder did not come up: end it, so no shell is left that nobody reaches.
+	_ = cmd.Process.Kill()
+	if stderr, _ := os.ReadFile(errPath); len(bytes.TrimSpace(stderr)) > 0 {
+		return nil, fmt.Errorf("%w; holder stderr: %s", err, bytes.TrimSpace(stderr))
+	}
+	return nil, err
 }
 
-// reapStale kills sessions that have had no attached client since before now-ttl.
-func (m *Manager) reapStale(now time.Time, ttl time.Duration) {
-	m.mu.RLock()
-	var stale []*Session
-	for _, s := range m.sessions {
-		s.outMu.Lock()
-		if s.sub == nil && now.Sub(s.lastDetached) > ttl {
-			stale = append(stale, s)
+// dialHolder dials the socket of a holder that is starting, every dialInterval
+// for up to startTimeout, until it answers or the holder exits.
+func dialHolder(sock string, exited <-chan struct{}) (net.Conn, error) {
+	timeout := time.After(startTimeout)
+	for {
+		conn, err := net.Dial("unix", sock)
+		if err == nil {
+			return conn, nil
 		}
-		s.outMu.Unlock()
+		select {
+		case <-exited:
+			return nil, errors.New("the holder exited before its socket answered")
+		case <-timeout:
+			return nil, fmt.Errorf("no holder socket after %v: %w", startTimeout, err)
+		case <-time.After(dialInterval):
+		}
+	}
+}
+
+// Disconnect closes the connection to every holder without a kill frame, so
+// the terminals keep running for the next server, and then releases the
+// folder's lock for that server. The sessions do not end: their shells live
+// on, so Exited stays open and no browser is told that its terminal ended.
+func (m *Manager) Disconnect() {
+	m.disconnecting.Store(true) // before any connection closes
+	m.mu.RLock()
+	sessions := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
 	}
 	m.mu.RUnlock()
-	for _, s := range stale {
-		_ = s.Close()
+	for _, s := range sessions {
+		s.disconnect()
 	}
-}
-
-// Create starts a new PTY session with the user's shell.
-func (m *Manager) Create(id string) (*Session, error) {
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/bash"
-	}
-
-	cmd := exec.Command(shell)
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-
-	ptmx, err := pty.Start(cmd)
-	if err != nil {
-		return nil, fmt.Errorf("start pty: %w", err)
-	}
-
-	sess := &Session{
-		id:   id,
-		ptmx: ptmx,
-		cmd:  cmd,
-		done: make(chan struct{}),
-
-		lastDetached: time.Now(),
-		readDone:     make(chan struct{}),
-	}
-	go sess.pump()
-
-	m.mu.Lock()
-	m.sessions[id] = sess
-	m.mu.Unlock()
-
-	// Watch for process exit
-	go func() {
-		_ = cmd.Wait()
-		close(sess.done)
-		m.mu.Lock()
-		delete(m.sessions, id)
-		m.mu.Unlock()
-	}()
-
-	return sess, nil
+	_ = m.lock.Close() // closing releases the lock; a second Disconnect finds it closed
 }
 
 // Adopt hands the most recently detached live session to attach, which must
-// attach to it before returning so no other Adopt can claim it. It reports
+// attach to it before returning so no other Adopt can claim it. A terminal that
+// was never attached counts with the time its shell started. It reports
 // whether a session was found.
 func (m *Manager) Adopt(attach func(*Session)) bool {
 	m.claimMu.Lock()
@@ -138,11 +305,9 @@ func (m *Manager) Adopt(attach func(*Session)) bool {
 	var best *Session
 	var bestAt time.Time
 	for _, s := range m.sessions {
-		s.outMu.Lock()
-		if s.sub == nil && (best == nil || s.lastDetached.After(bestAt)) {
-			best, bestAt = s, s.lastDetached
+		if at, ok := s.detachedSince(); ok && (best == nil || at.After(bestAt)) {
+			best, bestAt = s, at
 		}
-		s.outMu.Unlock()
 	}
 	m.mu.RUnlock()
 	if best == nil {
@@ -158,76 +323,4 @@ func (m *Manager) Get(id string) (*Session, bool) {
 	defer m.mu.RUnlock()
 	s, ok := m.sessions[id]
 	return s, ok
-}
-
-// Write sends input to the PTY.
-func (s *Session) Write(data []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.ptmx.Write(data)
-	return err
-}
-
-// pump is the only reader of the PTY: it records output in the scrollback and
-// forwards it to the attached subscriber, so output produced while no client
-// is connected is not lost.
-func (s *Session) pump() {
-	defer close(s.readDone)
-	buf := make([]byte, 4096)
-	for {
-		n, err := s.ptmx.Read(buf)
-		if n > 0 {
-			s.outMu.Lock()
-			s.buf.write(buf[:n])
-			if s.sub != nil {
-				s.sub(buf[:n])
-			}
-			s.outMu.Unlock()
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// Attach registers sub for live output and returns the scrollback so far. The
-// replay and the subscription are atomic: no output is lost or duplicated. A new
-// Attach replaces the previous subscriber. Call detach when the client goes away.
-func (s *Session) Attach(sub func([]byte)) (replay []byte, detach func()) {
-	s.outMu.Lock()
-	defer s.outMu.Unlock()
-	s.subGen++
-	gen := s.subGen
-	s.sub = sub
-	return s.buf.bytes(), func() {
-		s.outMu.Lock()
-		defer s.outMu.Unlock()
-		if s.subGen == gen {
-			s.sub = nil
-			s.lastDetached = time.Now()
-		}
-	}
-}
-
-// Exited returns a channel closed once the PTY output has been fully read.
-func (s *Session) Exited() <-chan struct{} {
-	return s.readDone
-}
-
-// Resize resizes the PTY window.
-func (s *Session) Resize(rows, cols uint16) error {
-	return pty.Setsize(s.ptmx, &pty.Winsize{Rows: rows, Cols: cols})
-}
-
-// Done returns a channel closed when the session exits.
-func (s *Session) Done() <-chan struct{} {
-	return s.done
-}
-
-// Close kills the session.
-func (s *Session) Close() error {
-	if s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-	}
-	return s.ptmx.Close()
 }

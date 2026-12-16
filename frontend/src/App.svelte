@@ -4,10 +4,7 @@
   const dashboardOnly = isDashboardOnly(window.location.search)
   import { appState, initStore, startUpdate, dismissUpdate, setActiveTab } from '$lib/store'
   import Overview from './routes/Overview.svelte'
-  import Memory from './routes/Memory.svelte'
-  import Retrieval from './routes/Retrieval.svelte'
   import Agents from './routes/Agents.svelte'
-  import Comms from './routes/Comms.svelte'
   import Team from './routes/Team.svelte'
   import Settings from './routes/Settings.svelte'
   import Wiki from './routes/Wiki.svelte'
@@ -22,11 +19,8 @@
   const tabs = [
     { id: 'overview' as const, label: 'Overview' },
     { id: 'agents' as const, label: 'Agents' },
-    { id: 'comms' as const, label: 'Comms' },
     { id: 'team' as const, label: 'Tím' },
     { id: 'wiki' as const, label: 'Wiki' },
-    { id: 'memory' as const, label: 'Memory' },
-    { id: 'retrieval' as const, label: 'Retrieve' },
     { id: 'settings' as const, label: 'Settings' },
   ]
 
@@ -135,18 +129,12 @@
         {/if}
       </div>
 
-      {#if appState.activeTab === 'memory'}
-        <Memory />
-      {:else if appState.activeTab === 'agents'}
+      {#if appState.activeTab === 'agents'}
         <Agents />
       {:else if appState.activeTab === 'team'}
         <Team />
-      {:else if appState.activeTab === 'comms'}
-        <Comms />
       {:else if appState.activeTab === 'wiki'}
         <Wiki />
-      {:else if appState.activeTab === 'retrieval'}
-        <Retrieval />
       {:else if appState.activeTab === 'settings'}
         <Settings />
       {/if}

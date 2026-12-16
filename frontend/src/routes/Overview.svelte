@@ -1,37 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { wsClient } from '$lib/ws'
-  import { debounce } from '$lib/comms'
-  import { teamRequest, teamsByWorkflow } from '$lib/teams'
-  import type { ManagedTeam } from '$lib/teams'
   import { continuationText } from '$lib/runtime'
   import { appState, dismissUpdate } from '$lib/store'
-  import { listWorkflows, deleteWorkflow, listMissions, listPastItems } from '$lib/api'
+  import { listWorkflows, deleteWorkflow, listPastItems } from '$lib/api'
   import PhaseTimeline from '../components/PhaseTimeline.svelte'
-  import SwarmDetail from '../components/SwarmDetail.svelte'
   import WorkflowActivity from '../components/WorkflowActivity.svelte'
   import WorkflowDetail from '../components/WorkflowDetail.svelte'
-  import WorkflowTeamLink from '../components/WorkflowTeamLink.svelte'
   import MissionControl from '../components/MissionControl.svelte'
-  import CiFailurePanel from '../components/CiFailurePanel.svelte'
-  import type { WorkflowState, SwarmMission, PastItem } from '$lib/types'
+  import type { WorkflowState, PastItem } from '$lib/types'
 
   let allWorkflows = $state<WorkflowState[]>([])
-  // Teams are optional context: a failing request just leaves the workflows without a team link.
-  let teamForWorkflow = $state<Map<string, ManagedTeam>>(new Map())
-
-  async function loadTeams() {
-    try {
-      teamForWorkflow = teamsByWorkflow((await teamRequest<{ teams?: ManagedTeam[] }>('teams')).teams ?? [])
-    } catch (e) {
-      console.error('[overview] load teams failed', e)
-      teamForWorkflow = new Map()
-    }
-  }
-  let missions = $state<SwarmMission[]>([])
   let confirmDelete = $state<string | null>(null)
   let copiedId = $state<string | null>(null)
-  let expandedTasks = $state<Set<string>>(new Set())
   let expandedPlans = $state<Set<string>>(new Set())
   let expandedDesigns = $state<Set<string>>(new Set())
   let confirmTimer: ReturnType<typeof setTimeout> | null = null
@@ -57,13 +37,9 @@
   const PAST_LIMIT = 20
 
   function displayType(wf: WorkflowState): string {
-    if (wf.title?.startsWith('[SWARM]')) return 'swarm'
     if (wf.type === 'spec' && wf.complexity === 'complex') return 'spec-complex'
     return wf.type
   }
-
-  // Map workflow_id → active mission (for swarm workflows)
-  let swarmMissionByWfId = $derived(new Map(missions.map(m => [m.workflow_id, m])))
 
   let recentEvents = $derived(appState.dashboard?.recent_events ?? [])
   let vexorOk = $derived(appState.dashboard?.vexor_available ?? false)
@@ -73,9 +49,6 @@
   async function loadWorkflows() {
     try {
       allWorkflows = await listWorkflows()
-    } catch { /* ignore */ }
-    try {
-      missions = await listMissions()
     } catch { /* ignore */ }
   }
 
@@ -139,36 +112,14 @@
   onMount(() => {
     loadWorkflows()
     loadPastItems()
-    loadTeams()
     const onHash = () => { focusId = readFocusId() }
     window.addEventListener('hashchange', onHash)
-    const teamsReload = debounce(loadTeams, 150)
-    const offTeams = wsClient.on('team_updated', teamsReload.call)
-    return () => { window.removeEventListener('hashchange', onHash); offTeams(); teamsReload.cancel() }
+    return () => window.removeEventListener('hashchange', onHash)
   })
 
   $effect(() => {
     const _ = appState.dashboard
     loadWorkflows()
-  })
-
-  // Swarm real-time refresh on WS events
-  $effect(() => {
-    const _ = appState.swarmUpdateCounter
-    if (_ === 0) return
-    listMissions().then(m => { missions = m }).catch(() => {})
-    loadPastItems()
-  })
-
-  // Keep the mission list fresh while a swarm workflow is active
-  onMount(() => {
-    const pollInterval = setInterval(() => {
-      const hasSwarm = allWorkflows.some(wf => !wf.aborted && wf.phase !== 'complete' && displayType(wf) === 'swarm')
-      if (hasSwarm) {
-        listMissions().then(m => { missions = m }).catch(() => {})
-      }
-    }, 5000)
-    return () => clearInterval(pollInterval)
   })
 </script>
 
@@ -212,25 +163,23 @@
   <!-- Active workflows -->
   {#if !focusId}
     {#if activeWfs.length > 0}<MissionControl />{/if}
-    <CiFailurePanel />
   {/if}
   {#if focusId}
     <a class="focus-back" href="#/" onclick={() => { focusId = null }}>← All workflows</a>
   {/if}
   {#if focusId && visibleWfs.length === 1}
-    <WorkflowDetail wf={visibleWfs[0]} {missions} team={teamForWorkflow.get(visibleWfs[0].id)} isSwarm={displayType(visibleWfs[0]) === 'swarm'} />
+    <WorkflowDetail wf={visibleWfs[0]} />
   {:else if visibleWfs.length === 0}
     <div class="empty">
-      {#if focusId}Workflow <code>{focusId}</code> was not found.{:else}No active workflows. Use <code>/spec</code>, <code>/bug</code>, or <code>/swarm</code> to start one.{/if}
+      {#if focusId}Workflow <code>{focusId}</code> was not found.{:else}No active workflows. Use <code>/spec</code> or <code>/bug</code> to start one.{/if}
     </div>
   {:else}
     {#each visibleWfs as wf (wf.id)}
       <div class="workflow-card">
         <div class="workflow-header">
-          <span class="wf-type" class:swarm={displayType(wf) === 'swarm'} class:bug={wf.type === 'bug'} class:e2e={wf.type === 'e2e'}>{displayType(wf)}</span>
+          <span class="wf-type" class:bug={wf.type === 'bug'}>{displayType(wf)}</span>
           <a class="wf-id" href="{WF_HASH}{encodeURIComponent(wf.id)}" onclick={() => { focusId = wf.id }} title="Open this workflow only">{wf.id}</a>
           <span class="wf-phase">{wf.phase}</span>
-          {#if teamForWorkflow.get(wf.id)}<WorkflowTeamLink team={teamForWorkflow.get(wf.id)!} workflowId={wf.id} />{/if}
           <div class="wf-actions">
             {#if confirmDelete === wf.id}
               <span class="confirm-label">Delete?</span>
@@ -336,11 +285,6 @@
           <div class="cs-pending">Analyzing changes…</div>
         {/if}
 
-        <!-- Swarm mission detail (inline for [SWARM] workflows) -->
-        {#if displayType(wf) === 'swarm'}
-          <SwarmDetail {wf} {missions} />
-        {/if}
-
         <!-- Resume buttons -->
         <div class="resume-row">
           <button
@@ -350,9 +294,7 @@
           >
             {copiedId === `skill-${wf.id}` ? 'Copied!' : continuationText(wf)}
           </button>
-          {#if wf.runtime === 'codex'}
-            <span class="phase">Codex</span>
-          {:else if wf.session_id}
+          {#if wf.session_id}
             <button
               class="btn-resume session"
               onclick={() => copyToClipboard(`claude --resume ${wf.session_id}`, `sess-${wf.id}`)}
@@ -365,109 +307,43 @@
           {/if}
         </div>
 
-        {#if displayType(wf) === 'swarm'}
-          <!-- Tasks -->
-          {#if wf.tasks.length > 0}
-            <div class="tasks">
-              <div class="tasks-header">
-                Tasks ({wf.tasks.filter(t => t.status === 'done').length}/{wf.total_tasks})
-                <div class="progress-bar">
-                  <div
-                    class="progress-fill"
-                    style="width: {wf.total_tasks > 0 ? (wf.tasks.filter(t => t.status === 'done').length / wf.total_tasks) * 100 : 0}%"
-                  ></div>
-                </div>
-              </div>
-              {#each expandedTasks.has(wf.id) ? wf.tasks : wf.tasks.slice(0, 5) as task}
-                <div class="task" class:done={task.status === 'done'} class:active={task.status === 'in_progress'}>
-                  <span class="task-status">
-                    {task.status === 'done' ? '✓' : task.status === 'in_progress' ? '▶' : '○'}
-                  </span>
-                  {task.title}
-                </div>
-              {/each}
-              {#if wf.tasks.length > 5}
-                <button
-                  class="task-toggle"
-                  onclick={() => {
-                    const next = new Set(expandedTasks)
-                    if (next.has(wf.id)) next.delete(wf.id)
-                    else next.add(wf.id)
-                    expandedTasks = next
-                  }}
-                >
-                  {expandedTasks.has(wf.id) ? 'Show less' : `+${wf.tasks.length - 5} more`}
-                </button>
-              {/if}
-            </div>
-          {/if}
-
-          <!-- Delegated agents -->
-          {#if Object.keys(wf.delegated_agents).length > 0}
-            <div class="delegated">
-              {#each Object.entries(wf.delegated_agents) as [phase, agents]}
-                {#if agents.length > 0}
-                  <div class="phase-agents">
-                    <span class="phase-label">{phase}:</span>
-                    {#each agents as agent}
-                      <span class="agent-chip">{agent}</span>
-                    {/each}
-                  </div>
-                {/if}
-              {/each}
-            </div>
-          {/if}
-        {:else}
-          <WorkflowActivity {wf} />
-        {/if}
+        <WorkflowActivity {wf} />
       </div>
     {/each}
   {/if}
 
-  <!-- Past workflows + missions (paginated) -->
+  <!-- Past workflows (paginated) -->
   {#if pastItems.length > 0 && !focusId}
     <div class="section-title">Past ({pastTotal})</div>
     {#each pastItems as item}
-      {#if item.kind === 'mission'}
-        {@const mission = item.data}
-        <div class="mission-card past">
-          <div class="mission-header-static">
-            <span class="mission-title">{mission.title}</span>
-            <span class="mission-phase" class:failed={mission.status === 'failed'}>{mission.status}</span>
-            <span class="wf-ts">{new Date(mission.updated_at).toLocaleDateString()}</span>
+      {@const wf = item.data}
+      <div class="workflow-card past">
+        <div class="workflow-header">
+          <span class="wf-type" class:bug={wf.type === 'bug'}>{displayType(wf)}</span>
+          <a class="wf-id" href="{WF_HASH}{encodeURIComponent(wf.id)}" onclick={() => { focusId = wf.id }} title="Open agents and tasks of this run">{wf.id}</a>
+          <span class="wf-phase" class:aborted={wf.aborted}>{wf.aborted ? 'aborted' : wf.phase}</span>
+          <span class="wf-ts">{new Date(wf.updated_at).toLocaleDateString()}</span>
+          <div class="wf-actions">
+            {#if confirmDelete === wf.id}
+              <span class="confirm-label">Delete?</span>
+              <button class="btn-confirm" onclick={() => handleDelete(wf.id)}>Yes</button>
+              <button class="btn-cancel" onclick={cancelDelete}>No</button>
+            {:else}
+              <button class="btn-delete" onclick={() => handleDelete(wf.id)} title="Delete workflow">✕</button>
+            {/if}
           </div>
         </div>
-      {:else}
-        {@const wf = item.data}
-        <div class="workflow-card past">
-          <div class="workflow-header">
-            <span class="wf-type" class:swarm={displayType(wf) === 'swarm'} class:bug={wf.type === 'bug'} class:e2e={wf.type === 'e2e'}>{displayType(wf)}</span>
-            <a class="wf-id" href="{WF_HASH}{encodeURIComponent(wf.id)}" onclick={() => { focusId = wf.id }} title="Open agents and tasks of this run">{wf.id}</a>
-            <span class="wf-phase" class:aborted={wf.aborted}>{wf.aborted ? 'aborted' : wf.phase}</span>
-            {#if teamForWorkflow.get(wf.id)}<WorkflowTeamLink team={teamForWorkflow.get(wf.id)!} workflowId={wf.id} />{/if}
-            <span class="wf-ts">{new Date(wf.updated_at).toLocaleDateString()}</span>
-            <div class="wf-actions">
-              {#if confirmDelete === wf.id}
-                <span class="confirm-label">Delete?</span>
-                <button class="btn-confirm" onclick={() => handleDelete(wf.id)}>Yes</button>
-                <button class="btn-cancel" onclick={cancelDelete}>No</button>
-              {:else}
-                <button class="btn-delete" onclick={() => handleDelete(wf.id)} title="Delete workflow">✕</button>
-              {/if}
-            </div>
+        {#if wf.title}
+          <div class="wf-title">{wf.title}</div>
+        {/if}
+        {#if wf.change_summary}
+          <div class="cs-stats">
+            <span class="cs-stat">{wf.change_summary.files_changed} files</span>
+            <span class="cs-stat added">+{wf.change_summary.lines_added}</span>
+            <span class="cs-stat removed">-{wf.change_summary.lines_removed}</span>
           </div>
-          {#if wf.title}
-            <div class="wf-title">{wf.title}</div>
-          {/if}
-          {#if wf.change_summary}
-            <div class="cs-stats">
-              <span class="cs-stat">{wf.change_summary.files_changed} files</span>
-              <span class="cs-stat added">+{wf.change_summary.lines_added}</span>
-              <span class="cs-stat removed">-{wf.change_summary.lines_removed}</span>
-            </div>
-          {/if}
-        </div>
-      {/if}
+        {/if}
+      </div>
     {/each}
     {#if pastOffset < pastTotal}
       <button class="load-more-btn" onclick={loadMorePast} disabled={pastLoading}>
@@ -507,9 +383,7 @@
   .workflow-card.past:hover { opacity: 1; }
   .workflow-header { display: flex; align-items: center; gap: 8px; }
   .wf-type { font-size: 11px; text-transform: uppercase; font-weight: 700; color: #58a6ff; background: #1f3056; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
-  .wf-type.swarm { color: #a371f7; background: #2d1f56; }
   .wf-type.bug { color: #f0883e; background: #3d2200; }
-  .wf-type.e2e { color: #3fb950; background: #0d3226; }
   .wf-id { font-size: 13px; font-weight: 600; color: #c9d1d9; flex: 1; text-decoration: none; }
   a.wf-id:hover { color: #58a6ff; text-decoration: underline; }
   .focus-back { font-size: 12px; color: #58a6ff; text-decoration: none; align-self: flex-start; }
@@ -535,26 +409,6 @@
   .btn-confirm:hover { background: #da3633; }
   .btn-cancel { background: #21262d; border: none; color: #c9d1d9; cursor: pointer; font-size: 11px; padding: 2px 8px; border-radius: 4px; }
   .btn-cancel:hover { background: #30363d; }
-
-  .tasks { display: flex; flex-direction: column; gap: 4px; }
-  .tasks-header { font-size: 12px; color: #8b949e; display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-  .progress-bar { flex: 1; height: 4px; background: #30363d; border-radius: 2px; }
-  .progress-fill { height: 100%; background: #58a6ff; border-radius: 2px; transition: width 0.3s; }
-
-  .task { display: flex; gap: 8px; align-items: center; font-size: 13px; color: #8b949e; padding: 2px 0; }
-  .task.done { color: #3fb950; }
-  .task.active { color: #58a6ff; }
-  .task-status { width: 16px; text-align: center; }
-  .task-toggle {
-    font-size: 12px; color: #58a6ff; padding-left: 24px;
-    background: none; border: none; cursor: pointer; text-align: left;
-  }
-  .task-toggle:hover { color: #79c0ff; text-decoration: underline; }
-
-  .delegated { display: flex; flex-direction: column; gap: 4px; }
-  .phase-agents { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .phase-label { font-size: 12px; color: #8b949e; }
-  .agent-chip { font-size: 11px; background: #21262d; color: #c9d1d9; padding: 2px 8px; border-radius: 12px; }
 
   .update-panel {
     background: #1c1700;
@@ -594,23 +448,6 @@
   .event-type { font-size: 11px; background: #21262d; color: #8b949e; padding: 1px 6px; border-radius: 4px; min-width: 80px; text-align: center; }
   .event-title { flex: 1; color: #c9d1d9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .event-ts { font-size: 11px; color: #8b949e; }
-
-  /* Mission cards */
-  .mission-card {
-    background: #161b22; border: 1px solid #30363d; border-radius: 8px;
-    overflow: hidden;
-  }
-  .mission-card.past { opacity: 0.6; }
-  .mission-card.past:hover { opacity: 1; }
-
-  .mission-header-static {
-    display: flex; align-items: center; gap: 8px; padding: 12px 16px;
-    font-size: 14px; color: #c9d1d9;
-  }
-
-  .mission-title { flex: 1; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mission-phase { font-size: 12px; color: #8b949e; }
-  .mission-phase.failed { color: #f85149; }
 
   /* === Change summary === */
   .change-summary { display: flex; flex-direction: column; gap: 6px; }

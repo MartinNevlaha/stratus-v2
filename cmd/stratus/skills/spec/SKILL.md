@@ -100,8 +100,6 @@ workflow_id: "<slug>"
 phase: "implement"
 ```
 
-If the team has design review enabled, the transition from `plan` to `implement` (and the legacy `plan` to `accept`) returns 409 `design_review_required` until the reviewer chosen for the team passes the current plan (`docs/plans/<slug>-plan.md`). Stratus starts the review itself and sends FAIL feedback to the author automatically; do not work around it and do not edit the plan while a review or rework is running. On a 409, wait for the team results and call the transition again. After a FAIL rework the plan has changed: re-present the revised plan to the user and get approval again before you transition. If the 409 says the author is unknown, revise the plan yourself (the FAIL report was returned to you), re-present it to the user, and retry. If the 409 says the review cannot continue (`stuck`), `design_review_exhausted`, or a document problem, ask the user: they can override or transition the phase from the dashboard.
-
 **Autopilot (Claude Code, optional):** once the transition succeeds, offer the user a goal that keeps this workflow running to completion without a prompt per step. Print it exactly, with the workflow id filled in:
 
 ```
@@ -199,12 +197,9 @@ For `type: "decision"`, also pass a `title`, tags `["decision", "approved"|"reje
 
 **Step 2 — Automatic learn pipeline (runs on learn→complete transition):**
 
-When you transition to complete, the coordinator runs (async, fail-open):
-1. **Artifact build** — extracts engineering knowledge from this workflow (agents used, problem class, solution pattern, cycle time). Runs only if insight is enabled in config.
-2. **Knowledge update** — updates problem statistics and mines solution patterns for future recommendations. Runs only if step 1 produced an artifact.
-3. **Wiki autodoc** — generates a wiki summary page. Always runs when the wiki store is configured.
+When you transition to complete, the coordinator runs (async, fail-open) the **wiki autodoc** step: it generates a wiki summary page. It runs whenever the wiki store is configured.
 
-The coordinator records a `learn_pipeline` memory event with the per-step outcome (`ok` / `skipped` / `failed` / `disabled`) so it shows up in the workflow timeline. Pipeline timeout defaults to 180s and is configurable via `learn.pipeline_timeout_sec`.
+The coordinator records a `learn_pipeline` memory event with the step outcome (`ok` / `failed` / `disabled`) so it shows up in the workflow timeline. Pipeline timeout defaults to 180s and is configurable via `learn.pipeline_timeout_sec`.
 
 You don't need to call these manually.
 

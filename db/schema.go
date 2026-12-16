@@ -5,8 +5,6 @@ PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 PRAGMA synchronous = NORMAL;
 
-CREATE TABLE IF NOT EXISTS integration_event_receipts (runtime TEXT NOT NULL,event_key TEXT NOT NULL,PRIMARY KEY(runtime,event_key));
-
 CREATE TABLE IF NOT EXISTS schema_versions (
     version INTEGER PRIMARY KEY,
     applied TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -101,157 +99,45 @@ CREATE TABLE IF NOT EXISTS workflows (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- Swarm: Missions (groups of coordinated tickets)
-CREATE TABLE IF NOT EXISTS missions (
-    id               TEXT PRIMARY KEY,
-    workflow_id      TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-    title            TEXT NOT NULL,
-    status           TEXT NOT NULL DEFAULT 'planning',
-    base_branch      TEXT NOT NULL DEFAULT 'main',
-    merge_branch     TEXT NOT NULL DEFAULT '',
-    strategy         TEXT NOT NULL DEFAULT '',
-    strategy_outcome TEXT NOT NULL DEFAULT '{}',
-    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
+-- Codex no longer runs workflows: close the ones it left open. Their history stays.
+UPDATE workflows SET state_json = json_set(state_json, '$.aborted', json('true'))
+ WHERE json_extract(state_json, '$.runtime') = 'codex'
+   AND COALESCE(json_extract(state_json, '$.aborted'), 0) = 0
+   AND phase <> 'complete';
 
--- Swarm: Workers (agent processes with git worktrees)
-CREATE TABLE IF NOT EXISTS workers (
-    id             TEXT PRIMARY KEY,
-    mission_id     TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    agent_type     TEXT NOT NULL,
-    worktree_path  TEXT NOT NULL DEFAULT '',
-    branch_name    TEXT NOT NULL DEFAULT '',
-    status         TEXT NOT NULL DEFAULT 'pending',
-    session_id     TEXT,
-    last_heartbeat TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
+-- The Codex adapter logged its hook activity as memory events; nothing reads them now.
+DELETE FROM events WHERE type = 'codex_activity';
 
-CREATE INDEX IF NOT EXISTS idx_workers_mission ON workers(mission_id);
+-- Removed features: swarm and managed teams. Their data goes with them.
+DROP TABLE IF EXISTS forge_entries;
+DROP TABLE IF EXISTS file_reservations;
+DROP TABLE IF EXISTS swarm_evidence;
+DROP TABLE IF EXISTS swarm_guardrails;
+DROP TABLE IF EXISTS swarm_checkpoints;
+DROP TABLE IF EXISTS signals;
+DROP TABLE IF EXISTS tickets;
+DROP TABLE IF EXISTS workers;
+DROP TABLE IF EXISTS missions;
+DROP TABLE IF EXISTS team_workflow_evidence;
+DROP TABLE IF EXISTS managed_teams;
 
--- Swarm: Tickets (atomic work units)
-CREATE TABLE IF NOT EXISTS tickets (
-    id              TEXT PRIMARY KEY,
-    mission_id      TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    title           TEXT NOT NULL,
-    description     TEXT NOT NULL DEFAULT '',
-    domain          TEXT NOT NULL DEFAULT 'general',
-    priority        INTEGER NOT NULL DEFAULT 100,
-    status          TEXT NOT NULL DEFAULT 'pending',
-    worker_id       TEXT REFERENCES workers(id),
-    depends_on      TEXT NOT NULL DEFAULT '[]',
-    result          TEXT NOT NULL DEFAULT '',
-    revision_count  INTEGER NOT NULL DEFAULT 0,
-    rejection_count INTEGER NOT NULL DEFAULT 0,
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
+-- The Codex adapter's tables. The role table is the child of workflows, so it goes first.
+DROP TABLE IF EXISTS codex_agent_roles;
+DROP TABLE IF EXISTS integration_event_receipts;
 
-CREATE INDEX IF NOT EXISTS idx_tickets_mission ON tickets(mission_id);
-
--- Swarm: Signals (inter-agent messages)
-CREATE TABLE IF NOT EXISTS signals (
-    id          TEXT PRIMARY KEY,
-    mission_id  TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    from_worker TEXT NOT NULL,
-    to_worker   TEXT NOT NULL DEFAULT '*',
-    type        TEXT NOT NULL,
-    payload     TEXT NOT NULL DEFAULT '{}',
-    read        INTEGER NOT NULL DEFAULT 0,
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_signals_to      ON signals(to_worker, read);
-CREATE INDEX IF NOT EXISTS idx_signals_mission  ON signals(mission_id);
-
--- Swarm: File reservations (prevent edit conflicts)
-CREATE TABLE IF NOT EXISTS file_reservations (
-    id          TEXT PRIMARY KEY,
-    mission_id  TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    worker_id   TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
-    patterns    TEXT NOT NULL DEFAULT '[]',
-    reason      TEXT NOT NULL DEFAULT '',
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_file_reservations_mission ON file_reservations(mission_id);
-
--- Swarm: Checkpoints (coordinator state snapshots)
-CREATE TABLE IF NOT EXISTS swarm_checkpoints (
-    id          TEXT PRIMARY KEY,
-    mission_id  TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    progress    INTEGER NOT NULL DEFAULT 0,
-    state_json  TEXT NOT NULL DEFAULT '{}',
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_swarm_checkpoints_mission ON swarm_checkpoints(mission_id);
-
--- Swarm: Forge (merge queue entries)
-CREATE TABLE IF NOT EXISTS forge_entries (
-    id             TEXT PRIMARY KEY,
-    mission_id     TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    worker_id      TEXT NOT NULL REFERENCES workers(id),
-    branch_name    TEXT NOT NULL,
-    status         TEXT NOT NULL DEFAULT 'pending',
-    conflict_files TEXT NOT NULL DEFAULT '[]',
-    merged_at      TEXT,
-    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
--- Swarm: Evidence (structured audit trail per ticket)
-CREATE TABLE IF NOT EXISTS swarm_evidence (
-    id          TEXT PRIMARY KEY,
-    ticket_id   TEXT NOT NULL,
-    mission_id  TEXT NOT NULL,
-    type        TEXT NOT NULL,
-    content     TEXT NOT NULL DEFAULT '',
-    agent       TEXT NOT NULL DEFAULT '',
-    verdict     TEXT NOT NULL DEFAULT '',
-    revision    TEXT,
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_swarm_evidence_ticket ON swarm_evidence(ticket_id);
-CREATE INDEX IF NOT EXISTS idx_swarm_evidence_mission ON swarm_evidence(mission_id);
-
--- Swarm: Guardrails (worker safety tracking)
-CREATE TABLE IF NOT EXISTS swarm_guardrails (
-    worker_id        TEXT PRIMARY KEY,
-    mission_id       TEXT NOT NULL,
-    tool_calls       INTEGER NOT NULL DEFAULT 0,
-    last_tool        TEXT NOT NULL DEFAULT '',
-    repetition_count INTEGER NOT NULL DEFAULT 0,
-    started_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
+-- The shared task board. messages.task_id stays as a plain column for the history.
+DROP TABLE IF EXISTS shared_tasks;
 
 -- The removed Guardian monitor stored its alerts here.
 DROP TABLE IF EXISTS guardian_alerts;
 
--- Key/value baselines (e.g. the Insight engine's wiki_last_head_sha). The table
+-- Key/value baselines (e.g. the wiki's wiki_last_head_sha). The table
 -- keeps the name the removed Guardian gave it so existing databases keep their rows.
 CREATE TABLE IF NOT EXISTS guardian_baselines (
     key        TEXT PRIMARY KEY,
     value      TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
-
--- Insight: Event log for real-time observability
-CREATE TABLE IF NOT EXISTS insight_events (
-    id         TEXT PRIMARY KEY,
-    type       TEXT NOT NULL,
-    timestamp  TEXT NOT NULL,
-    source     TEXT NOT NULL,
-    payload    TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_insight_events_type ON insight_events(type);
-CREATE INDEX IF NOT EXISTS idx_insight_events_timestamp ON insight_events(timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_insight_events_source ON insight_events(source);
 
 -- Daily aggregated metrics
 CREATE TABLE IF NOT EXISTS daily_metrics (
@@ -272,296 +158,50 @@ CREATE TABLE IF NOT EXISTS daily_metrics (
 CREATE INDEX IF NOT EXISTS idx_daily_metrics_date ON daily_metrics(metric_date);
 CREATE INDEX IF NOT EXISTS idx_daily_metrics_type ON daily_metrics(workflow_type);
 
--- Insight: Improvement proposals
--- type is a free-text soft-enum; known values: workflow_routing, agent_selection,
--- threshold_adjustment, idea (added for evolution-loop dual-write, v0.9.21+).
-CREATE TABLE IF NOT EXISTS insight_proposals (
-    id                TEXT PRIMARY KEY,
-    type              TEXT NOT NULL,
-    status            TEXT NOT NULL DEFAULT 'detected',
-    title             TEXT NOT NULL,
-    description       TEXT NOT NULL,
-    confidence        REAL NOT NULL,
-    risk_level        TEXT NOT NULL DEFAULT 'medium',
-    source_pattern_id TEXT NOT NULL,
-    evidence          TEXT NOT NULL DEFAULT '{}',
-    recommendation    TEXT NOT NULL DEFAULT '{}',
-    decision_reason   TEXT,
-    created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    -- Evolution-loop dual-write columns (additive, nullable for backward compat):
-    wiki_page_id      TEXT NULL REFERENCES wiki_pages(id),
-    idempotency_hash  TEXT NULL,   -- sha256 hex (64 chars): sha256(category+"\n"+normalize(title)+"\n"+sorted signal_refs)
-    last_seen_at      INTEGER NULL, -- unix seconds; updated instead of re-inserting when hash matches
-    signal_refs       TEXT NOT NULL DEFAULT '[]' -- JSON array: file paths, symbol names, commit hashes
-);
-
-CREATE INDEX IF NOT EXISTS idx_insight_proposals_type ON insight_proposals(type);
-CREATE INDEX IF NOT EXISTS idx_insight_proposals_status ON insight_proposals(status);
-CREATE INDEX IF NOT EXISTS idx_insight_proposals_pattern ON insight_proposals(source_pattern_id);
-CREATE INDEX IF NOT EXISTS idx_insight_proposals_created ON insight_proposals(created_at DESC);
--- Indexes on new v4 columns (idempotency_hash, last_seen_at) are created by db.go migrations
--- because existing DBs need ALTER TABLE to run first.
-
--- Insight: Engineering Knowledge Artifacts
-CREATE TABLE IF NOT EXISTS insight_artifacts (
-    id                 TEXT PRIMARY KEY,
-    workflow_id        TEXT NOT NULL,
-    task_type          TEXT NOT NULL DEFAULT '',
-    workflow_type      TEXT NOT NULL DEFAULT '',
-    repo_type          TEXT NOT NULL DEFAULT '',
-    problem_class      TEXT NOT NULL DEFAULT '',
-    agents_used_json   TEXT NOT NULL DEFAULT '[]',
-    root_cause         TEXT NOT NULL DEFAULT '',
-    solution_pattern   TEXT NOT NULL DEFAULT '',
-    files_changed_json TEXT NOT NULL DEFAULT '[]',
-    review_result      TEXT NOT NULL DEFAULT '',
-    cycle_time_minutes INTEGER DEFAULT 0,
-    success            INTEGER DEFAULT 0,
-    metadata_json      TEXT NOT NULL DEFAULT '{}',
-    created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_artifacts_workflow_id ON insight_artifacts(workflow_id);
-CREATE INDEX IF NOT EXISTS idx_artifacts_workflow_type ON insight_artifacts(workflow_type);
-CREATE INDEX IF NOT EXISTS idx_artifacts_problem_class ON insight_artifacts(problem_class);
-CREATE INDEX IF NOT EXISTS idx_artifacts_repo_type ON insight_artifacts(repo_type);
-CREATE INDEX IF NOT EXISTS idx_artifacts_success ON insight_artifacts(success);
-CREATE INDEX IF NOT EXISTS idx_artifacts_created ON insight_artifacts(created_at DESC);
-
--- Insight: Solution Patterns (mined from artifacts)
-CREATE TABLE IF NOT EXISTS insight_solution_patterns (
-    id                      TEXT PRIMARY KEY,
-    problem_class           TEXT NOT NULL,
-    solution_pattern        TEXT NOT NULL,
-    repo_type               TEXT NOT NULL DEFAULT '',
-    success_rate            REAL DEFAULT 0,
-    occurrence_count        INTEGER DEFAULT 0,
-    example_artifacts_json  TEXT NOT NULL DEFAULT '[]',
-    confidence              REAL DEFAULT 0,
-    first_seen              TEXT NOT NULL,
-    last_seen               TEXT NOT NULL,
-    created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    UNIQUE(problem_class, solution_pattern, repo_type)
-);
-
-CREATE INDEX IF NOT EXISTS idx_solution_patterns_problem ON insight_solution_patterns(problem_class);
-CREATE INDEX IF NOT EXISTS idx_solution_patterns_repo ON insight_solution_patterns(repo_type);
-CREATE INDEX IF NOT EXISTS idx_solution_patterns_success ON insight_solution_patterns(success_rate DESC);
-
--- Insight: Problem Statistics (aggregated knowledge)
-CREATE TABLE IF NOT EXISTS insight_problem_stats (
-    id                  TEXT PRIMARY KEY,
-    problem_class       TEXT NOT NULL,
-    repo_type           TEXT NOT NULL DEFAULT '',
-    best_agent          TEXT NOT NULL DEFAULT '',
-    best_workflow       TEXT NOT NULL DEFAULT '',
-    success_rate        REAL DEFAULT 0,
-    occurrence_count    INTEGER DEFAULT 0,
-    avg_cycle_time      INTEGER DEFAULT 0,
-    agents_success_json TEXT NOT NULL DEFAULT '{}',
-    created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    UNIQUE(problem_class, repo_type)
-);
-
-CREATE INDEX IF NOT EXISTS idx_problem_stats_problem ON insight_problem_stats(problem_class);
-CREATE INDEX IF NOT EXISTS idx_problem_stats_repo ON insight_problem_stats(repo_type);
-CREATE INDEX IF NOT EXISTS idx_problem_stats_success ON insight_problem_stats(success_rate DESC);
-
--- Insight: Trajectories (complete workflow execution paths)
-CREATE TABLE IF NOT EXISTS insight_trajectories (
-    id                  TEXT PRIMARY KEY,
-    workflow_id         TEXT NOT NULL,
-    task_type           TEXT NOT NULL DEFAULT '',
-    repo_type           TEXT NOT NULL DEFAULT '',
-    workflow_type       TEXT NOT NULL DEFAULT '',
-    steps_json          TEXT NOT NULL DEFAULT '[]',
-    step_count          INTEGER NOT NULL DEFAULT 0,
-    final_result        TEXT NOT NULL DEFAULT '',
-    cycle_time_minutes  INTEGER DEFAULT 0,
-    started_at          TEXT NOT NULL,
-    completed_at        TEXT,
-    created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_trajectories_workflow ON insight_trajectories(workflow_id);
-CREATE INDEX IF NOT EXISTS idx_trajectories_task_type ON insight_trajectories(task_type);
-CREATE INDEX IF NOT EXISTS idx_trajectories_repo_type ON insight_trajectories(repo_type);
-CREATE INDEX IF NOT EXISTS idx_trajectories_result ON insight_trajectories(final_result);
-CREATE INDEX IF NOT EXISTS idx_trajectories_created ON insight_trajectories(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_trajectories_started ON insight_trajectories(started_at);
-
--- Insight: Trajectory Patterns (mined optimal agent sequences)
-CREATE TABLE IF NOT EXISTS insight_trajectory_patterns (
-    id                       TEXT PRIMARY KEY,
-    problem_type             TEXT NOT NULL,
-    repo_type                TEXT NOT NULL DEFAULT '',
-    optimal_agent_sequence_json TEXT NOT NULL DEFAULT '[]',
-    success_rate             REAL NOT NULL DEFAULT 0,
-    occurrence_count         INTEGER NOT NULL DEFAULT 1,
-    avg_cycle_time_minutes   INTEGER DEFAULT 0,
-    example_trajectory_ids_json TEXT NOT NULL DEFAULT '[]',
-    confidence               REAL NOT NULL DEFAULT 0,
-    created_at               TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at               TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    UNIQUE(problem_type, repo_type)
-);
-
-CREATE INDEX IF NOT EXISTS idx_trajectory_patterns_problem ON insight_trajectory_patterns(problem_type);
-CREATE INDEX IF NOT EXISTS idx_trajectory_patterns_repo ON insight_trajectory_patterns(repo_type);
-CREATE INDEX IF NOT EXISTS idx_trajectory_patterns_success ON insight_trajectory_patterns(success_rate DESC);
-
--- Insight: Workflow Candidates (synthesized from trajectory patterns)
-CREATE TABLE IF NOT EXISTS insight_workflow_candidates (
-    id                      TEXT PRIMARY KEY,
-    workflow_name           TEXT NOT NULL,
-    task_type               TEXT NOT NULL,
-    repo_type               TEXT NOT NULL DEFAULT '',
-    base_workflow           TEXT NOT NULL,
-    steps_json              TEXT NOT NULL DEFAULT '[]',
-    phase_transitions_json  TEXT NOT NULL DEFAULT '{}',
-    confidence              REAL NOT NULL DEFAULT 0,
-    status                  TEXT NOT NULL DEFAULT 'candidate',
-    source_pattern_id       TEXT,
-    created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_workflow_candidates_status ON insight_workflow_candidates(status);
-CREATE INDEX IF NOT EXISTS idx_workflow_candidates_task_repo ON insight_workflow_candidates(task_type, repo_type);
-CREATE INDEX IF NOT EXISTS idx_workflow_candidates_confidence ON insight_workflow_candidates(confidence DESC);
-
--- Insight: Workflow Experiments (A/B testing with bandit)
-CREATE TABLE IF NOT EXISTS insight_workflow_experiments (
-    id                TEXT PRIMARY KEY,
-    candidate_id      TEXT NOT NULL REFERENCES insight_workflow_candidates(id) ON DELETE CASCADE,
-    baseline_workflow TEXT NOT NULL,
-    traffic_percent   REAL NOT NULL DEFAULT 10,
-    status            TEXT NOT NULL DEFAULT 'running',
-    sample_size       INTEGER NOT NULL DEFAULT 100,
-    runs_candidate    INTEGER NOT NULL DEFAULT 0,
-    runs_baseline     INTEGER NOT NULL DEFAULT 0,
-    bandit_state_json TEXT NOT NULL DEFAULT '{}',
-    started_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    completed_at      TEXT,
-    created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_workflow_experiments_status ON insight_workflow_experiments(status);
-CREATE INDEX IF NOT EXISTS idx_workflow_experiments_candidate ON insight_workflow_experiments(candidate_id);
-
--- Insight: Experiment Results (per-run metrics)
-CREATE TABLE IF NOT EXISTS insight_experiment_results (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    experiment_id   TEXT NOT NULL REFERENCES insight_workflow_experiments(id) ON DELETE CASCADE,
-    workflow_id     TEXT NOT NULL,
-    used_candidate  INTEGER NOT NULL DEFAULT 0,
-    success         INTEGER NOT NULL DEFAULT 0,
-    cycle_time_min  INTEGER NOT NULL DEFAULT 0,
-    retry_count     INTEGER NOT NULL DEFAULT 0,
-    review_passes   INTEGER NOT NULL DEFAULT 0,
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_experiment_results_exp ON insight_experiment_results(experiment_id);
-CREATE INDEX IF NOT EXISTS idx_experiment_results_workflow ON insight_experiment_results(workflow_id);
-
--- Product Intelligence: Tracked projects
-CREATE TABLE IF NOT EXISTS pi_projects (
-    id              TEXT PRIMARY KEY,
-    name            TEXT NOT NULL,
-    path            TEXT NOT NULL,
-    domain          TEXT NOT NULL DEFAULT '',
-    domain_confidence REAL DEFAULT 0,
-    readme_hash     TEXT,
-    last_analyzed   TEXT,
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_pi_projects_domain ON pi_projects(domain);
-CREATE INDEX IF NOT EXISTS idx_pi_projects_path ON pi_projects(path);
-
--- Product Intelligence: Features detected in projects
-CREATE TABLE IF NOT EXISTS pi_project_features (
-    id              TEXT PRIMARY KEY,
-    project_id      TEXT NOT NULL REFERENCES pi_projects(id) ON DELETE CASCADE,
-    feature_name    TEXT NOT NULL,
-    feature_type    TEXT NOT NULL DEFAULT 'capability',
-    description     TEXT NOT NULL DEFAULT '',
-    evidence_json   TEXT NOT NULL DEFAULT '{}',
-    confidence      REAL DEFAULT 0.5,
-    source          TEXT NOT NULL DEFAULT 'code_analysis',
-    detected_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    UNIQUE(project_id, feature_name)
-);
-
-CREATE INDEX IF NOT EXISTS idx_pi_features_project ON pi_project_features(project_id);
-CREATE INDEX IF NOT EXISTS idx_pi_features_type ON pi_project_features(feature_type);
-
--- Product Intelligence: Market/competitor features
-CREATE TABLE IF NOT EXISTS pi_market_features (
-    id              TEXT PRIMARY KEY,
-    domain          TEXT NOT NULL,
-    feature_name    TEXT NOT NULL,
-    feature_type    TEXT NOT NULL DEFAULT 'capability',
-    prevalence      REAL DEFAULT 0,
-    importance      REAL DEFAULT 0.5,
-    sources_json    TEXT NOT NULL DEFAULT '[]',
-    discovered_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    UNIQUE(domain, feature_name)
-);
-
-CREATE INDEX IF NOT EXISTS idx_pi_market_domain ON pi_market_features(domain);
-CREATE INDEX IF NOT EXISTS idx_pi_market_prevalence ON pi_market_features(prevalence DESC);
-
--- Product Intelligence: Feature gap analysis results
-CREATE TABLE IF NOT EXISTS pi_feature_gaps (
-    id              TEXT PRIMARY KEY,
-    project_id      TEXT NOT NULL REFERENCES pi_projects(id) ON DELETE CASCADE,
-    feature_name    TEXT NOT NULL,
-    gap_type        TEXT NOT NULL DEFAULT 'missing',
-    impact_score    REAL DEFAULT 0,
-    complexity_score REAL DEFAULT 0,
-    strategic_fit   REAL DEFAULT 0,
-    confidence      REAL DEFAULT 0,
-    reasoning       TEXT NOT NULL DEFAULT '',
-    status          TEXT NOT NULL DEFAULT 'identified',
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_pi_gaps_project ON pi_feature_gaps(project_id);
-CREATE INDEX IF NOT EXISTS idx_pi_gaps_status ON pi_feature_gaps(status);
-CREATE INDEX IF NOT EXISTS idx_pi_gaps_impact ON pi_feature_gaps(impact_score DESC);
-
--- Product Intelligence: Feature proposals
-CREATE TABLE IF NOT EXISTS pi_feature_proposals (
-    id                      TEXT PRIMARY KEY,
-    project_id              TEXT NOT NULL REFERENCES pi_projects(id) ON DELETE CASCADE,
-    gap_id                  TEXT REFERENCES pi_feature_gaps(id),
-    feature_name            TEXT NOT NULL,
-    title                   TEXT NOT NULL,
-    description             TEXT NOT NULL,
-    rationale               TEXT NOT NULL,
-    impact_score            INTEGER NOT NULL DEFAULT 5,
-    complexity_score        INTEGER NOT NULL DEFAULT 5,
-    strategic_fit           REAL DEFAULT 0.5,
-    confidence              REAL DEFAULT 0,
-    evidence_json           TEXT NOT NULL DEFAULT '{}',
-    implementation_hints_json TEXT NOT NULL DEFAULT '[]',
-    status                  TEXT NOT NULL DEFAULT 'proposed',
-    workflow_id             TEXT,
-    created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_pi_proposals_project ON pi_feature_proposals(project_id);
-CREATE INDEX IF NOT EXISTS idx_pi_proposals_status ON pi_feature_proposals(status);
-CREATE INDEX IF NOT EXISTS idx_pi_proposals_gap ON pi_feature_proposals(gap_id);
-CREATE INDEX IF NOT EXISTS idx_pi_proposals_workflow ON pi_feature_proposals(workflow_id);
+-- Removed features: Insight and its family, and tables earlier removals left behind.
+DROP TABLE IF EXISTS insight_experiment_results;
+DROP TABLE IF EXISTS insight_workflow_experiments;
+DROP TABLE IF EXISTS insight_workflow_candidates;
+DROP TABLE IF EXISTS pi_feature_proposals;
+DROP TABLE IF EXISTS pi_feature_gaps;
+DROP TABLE IF EXISTS pi_market_features;
+DROP TABLE IF EXISTS pi_project_features;
+DROP TABLE IF EXISTS pi_projects;
+DROP TABLE IF EXISTS insight_trajectory_patterns;
+DROP TABLE IF EXISTS insight_trajectories;
+DROP TABLE IF EXISTS insight_problem_stats;
+DROP TABLE IF EXISTS insight_solution_patterns;
+DROP TABLE IF EXISTS insight_artifacts;
+DROP TABLE IF EXISTS insight_events;
+DROP TABLE IF EXISTS insight_feedback;
+DROP TABLE IF EXISTS insight_proposals;
+DROP TABLE IF EXISTS insight_agent_experiment_results;
+DROP TABLE IF EXISTS insight_agent_experiments;
+DROP TABLE IF EXISTS insight_agent_candidates;
+DROP TABLE IF EXISTS evolution_hypotheses;
+DROP TABLE IF EXISTS evolution_runs;
+DROP TABLE IF EXISTS insight_state;
+DROP TABLE IF EXISTS insight_patterns;
+DROP TABLE IF EXISTS insight_analyses;
+DROP TABLE IF EXISTS insight_agent_scorecards;
+DROP TABLE IF EXISTS insight_workflow_scorecards;
+DROP TABLE IF EXISTS insight_routing_recommendations;
+DROP TABLE IF EXISTS insight_workflow_metrics;
+DROP TRIGGER IF EXISTS code_findings_ai;
+DROP TRIGGER IF EXISTS code_findings_au;
+DROP TRIGGER IF EXISTS code_findings_ad;
+DROP TABLE IF EXISTS code_findings_fts;
+DROP TABLE IF EXISTS code_findings;
+DROP TABLE IF EXISTS code_analysis_runs;
+DROP TABLE IF EXISTS code_quality_metrics;
+DROP TABLE IF EXISTS code_file_cache;
+DROP TABLE IF EXISTS openclaw_feedback;
+DROP TABLE IF EXISTS openclaw_state;
+DROP TABLE IF EXISTS openclaw_patterns;
+DROP TABLE IF EXISTS openclaw_analyses;
+DROP TABLE IF EXISTS proposals;
+DROP TABLE IF EXISTS candidates;
+DROP TABLE IF EXISTS workflow_metrics;
 
 -- Wiki: Pages (LLM-generated knowledge pages)
 CREATE TABLE IF NOT EXISTS wiki_pages (
@@ -651,16 +291,7 @@ CREATE TABLE IF NOT EXISTS llm_token_usage (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_usage_date_sub
     ON llm_token_usage(date, subsystem);
 
-CREATE TABLE IF NOT EXISTS codex_agent_roles (
- workflow_id TEXT NOT NULL,
- session_id TEXT NOT NULL,
- native_agent_id TEXT NOT NULL,
- delivery_role TEXT NOT NULL,
- PRIMARY KEY(workflow_id,session_id,native_agent_id),
-    FOREIGN KEY(workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
-);
-
--- Workflow agents: subagents observed by hooks inside spec/bug/e2e workflows
+-- Workflow agents: subagents observed by hooks inside spec/bug workflows
 CREATE TABLE IF NOT EXISTS workflow_agents (
  review_generation INTEGER NOT NULL DEFAULT 0,
     native_agent_id TEXT NOT NULL DEFAULT '',
@@ -703,7 +334,7 @@ CREATE TABLE IF NOT EXISTS workflow_logs (
 
 CREATE INDEX IF NOT EXISTS idx_workflow_logs_workflow ON workflow_logs(workflow_id, id);
 CREATE INDEX IF NOT EXISTS idx_workflow_logs_session ON workflow_logs(session_id, id);
--- Comms: cross-runtime agent messaging (Claude Code, OpenCode, Codex)
+-- Comms: cross-runtime agent messaging (Claude Code, Codex)
 CREATE TABLE IF NOT EXISTS peers (
     session_key  TEXT PRIMARY KEY,
     runtime      TEXT NOT NULL,
@@ -713,6 +344,8 @@ CREATE TABLE IF NOT EXISTS peers (
     last_seen_at TEXT NOT NULL,
     ended_at     TEXT
 );
+-- OpenCode support was removed: forget its sessions.
+DELETE FROM peers WHERE session_key LIKE 'opencode:%';
 
 CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -732,16 +365,4 @@ CREATE TABLE IF NOT EXISTS message_recipients (
 );
 
 CREATE INDEX IF NOT EXISTS idx_message_recipients_inbox ON message_recipients(session_key, delivered_at);
-
-CREATE TABLE IF NOT EXISTS shared_tasks (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    title       TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    status      TEXT NOT NULL DEFAULT 'open',
-    created_by  TEXT NOT NULL,
-    assignee    TEXT,
-    result      TEXT NOT NULL DEFAULT '',
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
-);
 `

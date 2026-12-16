@@ -1,5 +1,4 @@
 import type {
-  MissionHandoff,
   DashboardState,
   Event,
   SearchResult,
@@ -12,9 +11,6 @@ import type {
   WorkflowLog,
   ChangeSummary,
   VersionInfo,
-  SwarmMission,
-  SwarmMissionDetail,
-  SwarmFileReservation,
   AgentsResponse,
   AgentDetail,
   SkillsResponse,
@@ -22,14 +18,7 @@ import type {
   RulesResponse,
   RuleDef,
   PastItemsResponse,
-  InsightConfig,
   LLMConfig,
-  SwarmSignal,
-  SwarmEvidence,
-  SolutionPattern,
-  ProblemStats,
-  KBRecommendation,
-  KBStats,
   WikiPage,
   WikiLink,
   WikiPageRef,
@@ -40,10 +29,8 @@ import type {
   OnboardingProgress,
   Peer,
   CommsMessage,
+  VexorIndexStatus,
   SendMessageResult,
-  SharedTask,
-  SharedTaskPatch,
-  CiFailureResponse,
 } from './types'
 
 const BASE = '/api'
@@ -116,9 +103,16 @@ export const retrieve = (q: string, corpus?: string, topK = 10) =>
   })
 
 export const getRetrieveStatus = () =>
-  get<{ vexor_available: boolean; governance_available: boolean; governance_stats: unknown }>('/retrieve/status')
+  get<{
+    vexor_available: boolean
+    vexor_index: VexorIndexStatus
+    governance_available: boolean
+    governance_stats: unknown
+  }>('/retrieve/status')
 
 export const triggerReIndex = () => post<{ status: string }>('/retrieve/index')
+
+export const triggerVexorIndex = () => post<VexorIndexStatus>('/retrieve/vexor-index')
 
 // Workflows
 export const listWorkflows = () => get<WorkflowState[]>('/workflows')
@@ -126,8 +120,6 @@ export const getWorkflowAgents = (id: string) =>
   get<WorkflowAgentsResponse>(`/workflows/${encodeURIComponent(id)}/agents`)
 export const getWorkflowDenials = (id: string) =>
   get<{ denials: WorkflowDenial[] }>(`/workflows/${encodeURIComponent(id)}/denials`)
-export const getCiFailure = (branch?: string) =>
-  get<CiFailureResponse>('/integrations/github/ci/failure', branch ? { branch } : undefined)
 export const getRunSummary = (id: string) =>
   get<{ markdown: string }>(`/workflows/${encodeURIComponent(id)}/run-summary`)
 export const getRunComparison = (id: string) =>
@@ -169,16 +161,6 @@ export const startTask = (id: string, index: number) =>
 
 export const completeTask = (id: string, index: number) =>
   post<WorkflowState>(`/workflows/${id}/tasks/${index}/complete`)
-
-// Swarm
-export const listMissions = () => get<SwarmMission[]>('/swarm/missions')
-export const getMission = (id: string) => get<SwarmMissionDetail>(`/swarm/missions/${id}`)
-export const getMissionHandoff = (id: string) =>
-  get<MissionHandoff>(`/swarm/missions/${encodeURIComponent(id)}/handoff`)
-export const missionScreenshotUrl = (missionId: string, evidenceId: string) =>
-  `${BASE}/swarm/missions/${encodeURIComponent(missionId)}/screenshots/${encodeURIComponent(evidenceId)}`
-export const getMissionFiles = (id: string) => get<SwarmFileReservation[]>(`/swarm/missions/${id}/files`)
-export const deleteMission = (id: string) => del<{ deleted: boolean }>(`/swarm/missions/${id}`)
 
 // System
 export const getVersion = () => get<VersionInfo>('/system/version')
@@ -237,34 +219,6 @@ export const deleteRule = (name: string) => del<{ status: string; name: string }
 export const getLLMConfig = () => get<LLMConfig>('/llm/config')
 export const updateLLMConfig = (cfg: LLMConfig) =>
   put<LLMConfig>('/llm/config', cfg)
-
-export const getInsightConfig = () => get<InsightConfig>('/insight/config')
-export const updateInsightConfig = (cfg: InsightConfig) =>
-  put<InsightConfig>('/insight/config', cfg)
-
-export const getMissionSignals = (missionId: string) =>
-  get<SwarmSignal[]>(`/swarm/missions/${missionId}/signals`)
-export const getTicketEvidence = (ticketId: string) =>
-  get<SwarmEvidence[]>(`/swarm/tickets/${ticketId}/evidence`)
-
-export const listKBSolutions = (params?: { problem_class?: string; repo_type?: string; min_success_rate?: number; limit?: number }) => {
-  const q = new URLSearchParams()
-  if (params?.problem_class) q.set('problem_class', params.problem_class)
-  if (params?.repo_type) q.set('repo_type', params.repo_type)
-  if (params?.min_success_rate != null) q.set('min_success_rate', String(params.min_success_rate))
-  if (params?.limit) q.set('limit', String(params.limit))
-  return get<SolutionPattern[]>(`/kb/solutions${q.toString() ? '?' + q : ''}`)
-}
-export const listKBProblems = (params?: { problem_class?: string; repo_type?: string; limit?: number }) => {
-  const q = new URLSearchParams()
-  if (params?.problem_class) q.set('problem_class', params.problem_class)
-  if (params?.repo_type) q.set('repo_type', params.repo_type)
-  if (params?.limit) q.set('limit', String(params.limit))
-  return get<ProblemStats[]>(`/kb/problems${q.toString() ? '?' + q : ''}`)
-}
-export const getKBRecommendation = (problemClass: string, repoType = '') =>
-  get<KBRecommendation>(`/kb/recommend?problem_class=${encodeURIComponent(problemClass)}&repo_type=${encodeURIComponent(repoType)}`)
-export const getKBStats = () => get<KBStats>('/kb/stats')
 
 // --- Wiki ---
 
@@ -325,7 +279,7 @@ export const getLanguage = () => get<{ language: string }>('/config/language')
 export const setLanguage = (lang: 'sk' | 'en') =>
   put<{ language: string }>('/config/language', { language: lang })
 
-// Comms (agent messaging + shared task board)
+// Comms (agent messaging)
 export class CommsApiError extends Error {
   constructor(
     message: string,
@@ -362,12 +316,3 @@ export const listCommsMessages = async (peer?: string, limit = 200): Promise<Com
 
 export const sendCommsMessage = (to: string, kind: string, body: string) =>
   commsRequest<SendMessageResult>('POST', '/messages', { from: 'user', to, kind, body })
-
-export const listSharedTasks = async (): Promise<SharedTask[]> =>
-  (await commsRequest<{ tasks: SharedTask[] }>('GET', '/shared-tasks')).tasks
-
-export const createSharedTask = (title: string, description: string, assignee?: string) =>
-  commsRequest<SharedTask>('POST', '/shared-tasks', { created_by: 'user', title, description, assignee: assignee || undefined })
-
-export const updateSharedTask = (id: number, patch: Omit<SharedTaskPatch, 'actor'>) =>
-  commsRequest<SharedTask>('PATCH', `/shared-tasks/${id}`, { actor: 'user', ...patch })

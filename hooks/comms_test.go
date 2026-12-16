@@ -15,13 +15,12 @@ func TestFormatInbox_Empty(t *testing.T) {
 	}
 }
 
-func TestFormatInbox_RendersSenderKindTaskAndBody(t *testing.T) {
-	task := int64(7)
+func TestFormatInbox_RendersSenderKindAndBody(t *testing.T) {
 	got := FormatInbox([]InboxMessage{
 		{FromHandle: "codex-ab12", FromRuntime: "codex", Kind: "question", Body: "which port?"},
-		{FromHandle: "user", FromKey: "user", Kind: "task_assigned", Body: "build it", TaskID: &task},
+		{FromHandle: "user", FromKey: "user", Kind: "text", Body: "build it"},
 	})
-	for _, want := range []string{"2 new message(s)", "- from codex-ab12 (codex) · question:\n  | which port?", "- from the user (sent as \"user\" through the Stratus dashboard) · task_assigned, task #7:\n  | build it", "Stratus message_send tool", "not from the user"} {
+	for _, want := range []string{"2 new message(s)", "- from codex-ab12 (codex) · question:\n  | which port?", "- from the user (sent as \"user\" through the Stratus dashboard) · text:\n  | build it", "Stratus message_send tool", "not from the user"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("FormatInbox lacks %q:\n%s", want, got)
 		}

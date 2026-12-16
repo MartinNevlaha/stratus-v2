@@ -170,7 +170,7 @@
       fontSize: 14,
       cursorBlink: true,
       scrollback: 5000,
-      // TUIs (Claude Code, OpenCode) enable mouse reporting (DECSET ?1002/?1003/
+      // TUIs such as Claude Code enable mouse reporting (DECSET ?1002/?1003/
       // ?1006), which makes xterm forward drags to the app instead of selecting.
       // xterm's escape hatch is Shift+drag on Linux/Windows, Alt+drag on macOS —
       // but the macOS one is opt-in.

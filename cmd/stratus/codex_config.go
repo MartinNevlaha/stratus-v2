@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-var managedHookCommand = regexp.MustCompile(`^(stratus|/[^\s"']*/stratus|"/[^"\n]*/stratus"|'[^'\n]*/stratus')\s+codex-hook\s+(context|activity|guard)$`)
+var managedHookCommand = regexp.MustCompile(`^(stratus|/[^\s"']*/stratus|"/[^"\n]*/stratus"|'[^'\n]*/stratus')\s+codex-hook\s+(context|activity|guard|inbox)$`)
 
 func isCodexHook(v any) bool {
 	m, ok := v.(map[string]any)
@@ -42,11 +42,7 @@ func containsCodexHook(v any) bool {
 	return false
 }
 func mergeCodexTOML(src []byte) ([]byte, error) {
-	configured, err := mergeCodexRuntimeTOML(src)
-	if err != nil {
-		return nil, err
-	}
-	return mergeCodexAttachmentEnvironment(configured)
+	return mergeCodexRuntimeTOML(src)
 }
 func mergeCodexRuntimeTOML(src []byte) ([]byte, error) {
 	root := map[string]any{}

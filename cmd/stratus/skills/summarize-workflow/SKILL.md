@@ -92,7 +92,6 @@ Tell the user:
 
 ## Notes
 
-- Works identically for Claude Code and OpenCode
 - The structural fields (files_changed, lines_added/removed, governance_docs_matched, vexor_excerpts) are always populated automatically by the server on workflow completion
 - This skill enriches the semantic interpretation layer on top
 - After `PUT /summary`, the server automatically writes `docs/change-summaries/<id>.md` and triggers Vexor indexing — no manual step needed

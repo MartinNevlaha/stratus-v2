@@ -81,3 +81,37 @@ func TestAbortWorkflowRoute(t *testing.T) {
 		t.Errorf("Aborted = false, want true")
 	}
 }
+
+func TestHandleStartWorkflow_RejectsUnknownType(t *testing.T) {
+	database := setupTestDB(t)
+	defer database.Close()
+	server := &Server{db: database, coordinator: orchestration.NewCoordinator(database), hub: NewHub()}
+
+	start := func(id, typ string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/workflows", strings.NewReader(`{"id":"`+id+`","type":"`+typ+`"}`))
+		w := httptest.NewRecorder()
+		server.handleStartWorkflow(w, req)
+		return w
+	}
+
+	w := start("e2e-login", "e2e")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("e2e: status = %d, want 400 (body: %s)", w.Code, w.Body.String())
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&errBody); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if want := `unknown workflow type "e2e"`; errBody.Error != want {
+		t.Errorf("e2e: error = %q, want %q", errBody.Error, want)
+	}
+	if _, err := server.coordinator.Get("e2e-login"); err == nil {
+		t.Error("a rejected e2e workflow must not be stored")
+	}
+
+	if w := start("bug-crash", "bug"); w.Code != http.StatusOK {
+		t.Errorf("bug: status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+}

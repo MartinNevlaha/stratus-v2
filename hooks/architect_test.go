@@ -9,7 +9,7 @@ import (
 )
 
 // Architects write design docs and ADRs, never source: Markdown under a docs/ directory of
-// the project, or of a swarm worktree inside it, is theirs; anything else is denied.
+// the project is theirs; anything else is denied.
 func TestPhaseGuard_ArchitectsWriteOnlyDocs(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("CLAUDE_PROJECT_DIR", root)
@@ -21,7 +21,6 @@ func TestPhaseGuard_ArchitectsWriteOnlyDocs(t *testing.T) {
 	}{
 		{"delivery-system-architect", "Write", "docs/plans/x-design.md", true},
 		{"delivery-strategic-architect", "Edit", "docs/decisions/ADR-001.md", true},
-		{"delivery-system-architect", "Write", ".stratus/worktrees/w1/docs/adr/ADR-002.md", true},
 		{"delivery-system-architect", "Write", "hooks/x.go", false},
 		{"delivery-system-architect", "Edit", "docs/x.go", false},
 		{"delivery-strategic-architect", "Write", "README.md", false},

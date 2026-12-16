@@ -8,8 +8,8 @@ import (
 
 func cmdCodexHook() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: stratus codex-hook context|activity|guard|inbox")
+		fmt.Fprintln(os.Stderr, "usage: stratus codex-hook context|inbox|activity")
 		os.Exit(1)
 	}
-	os.Exit(codex.Run(os.Args[2], os.Stdin, os.Stdout, os.Stderr, nil))
+	os.Exit(codex.Run(os.Args[2], os.Stdin, os.Stdout, os.Stderr))
 }

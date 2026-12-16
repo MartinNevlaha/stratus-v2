@@ -173,24 +173,6 @@ func hasStratusHook(groups []any, command string) bool {
 	return false
 }
 
-func TestWriteOpenCodeConfig_DropsUnusedStratusExecutor(t *testing.T) {
-	root := t.TempDir()
-	existing := `{"mcp": {"stratus": {"type": "local", "command": ["stratus", "mcp-serve"], "enabled": true, "environment": {"STRATUS_EXECUTOR": "oc"}}}}`
-	if err := os.WriteFile(filepath.Join(root, "opencode.json"), []byte(existing), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeOpenCodeConfig(root); err != nil {
-		t.Fatalf("writeOpenCodeConfig: %v", err)
-	}
-	data, err := os.ReadFile(filepath.Join(root, "opencode.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "STRATUS_EXECUTOR") {
-		t.Fatalf("opencode.json still has STRATUS_EXECUTOR:\n%s", data)
-	}
-}
-
 func writePluginHooks(t *testing.T, root string) {
 	t.Helper()
 	path := filepath.Join(root, pluginDir, "hooks", "hooks.json")
@@ -213,5 +195,30 @@ func TestWriteHooks_KeepsSettingsHooksWithoutThePlugin(t *testing.T) {
 	groups, _ := hooks["PreToolUse"].([]any)
 	if !hasStratusHook(groups, "stratus hook bash_write_guard") {
 		t.Fatalf("PreToolUse = %v; without the plugin's hooks.json the settings hooks must stay", groups)
+	}
+}
+
+// The Agent Teams hooks were removed: neither the plugin nor the handler table may
+// carry them. An installed hooks.json that still calls them gets an Allow from hooks.Run.
+func TestPluginHooks_OmitAgentTeamsEvents(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string]json.RawMessage `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	for _, event := range []string{"TeammateIdle", "TaskCompleted"} {
+		if _, ok := file.Hooks[event]; ok {
+			t.Errorf("hooks.json still registers the %s event", event)
+		}
+	}
+	for _, name := range []string{"teammate_idle", "task_completed"} {
+		if _, ok := hookHandlers[name]; ok {
+			t.Errorf("hookHandlers still handles %q", name)
+		}
 	}
 }

@@ -157,15 +157,6 @@ func TestRankPages(t *testing.T) {
 			wantIDs: []string{"page-concept", "page-entity", "page-summary", "page-topic", "page-raw", "page-answer", "page-index"},
 		},
 		{
-			name: "evolution pages get freshness boost",
-			pages: []db.WikiPage{
-				{ID: "page-2", StalenessScore: 0.5, PageType: "concept", GeneratedBy: "evolution"},
-				{ID: "page-1", StalenessScore: 0.5, PageType: "concept"},
-				{ID: "page-3", StalenessScore: 0.5, PageType: "concept", GeneratedBy: "evolution"},
-			},
-			wantIDs: []string{"page-2", "page-3", "page-1"},
-		},
-		{
 			name: "equal staleness and type - stable sort",
 			pages: []db.WikiPage{
 				{ID: "page-1", StalenessScore: 0.5, PageType: "concept"},
@@ -189,14 +180,6 @@ func TestRankPages(t *testing.T) {
 				{ID: "page-1", StalenessScore: 0.3, PageType: "index"},
 			},
 			wantIDs: []string{"page-1", "page-2"},
-		},
-		{
-			name: "evolution boost can overcome type difference",
-			pages: []db.WikiPage{
-				{ID: "page-2", StalenessScore: 0.45, PageType: "summary", GeneratedBy: "evolution"},
-				{ID: "page-1", StalenessScore: 0.5, PageType: "concept"},
-			},
-			wantIDs: []string{"page-2", "page-1"},
 		},
 	}
 

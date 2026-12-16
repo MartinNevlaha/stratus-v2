@@ -7,12 +7,12 @@ import (
 
 func TestRecordTokenUsage_Insert(t *testing.T) {
 	d := openTestDB(t)
-	err := d.RecordTokenUsage("2026-04-09", "insight", 100, 50)
+	err := d.RecordTokenUsage("2026-04-09", "synthesizer", 100, 50)
 	if err != nil {
 		t.Fatalf("RecordTokenUsage: %v", err)
 	}
 
-	input, output, err := d.GetDailyTokenUsage("2026-04-09", "insight")
+	input, output, err := d.GetDailyTokenUsage("2026-04-09", "synthesizer")
 	if err != nil {
 		t.Fatalf("GetDailyTokenUsage: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestRecordTokenUsage_Upsert(t *testing.T) {
 func TestGetDailyTokenUsageTotal(t *testing.T) {
 	d := openTestDB(t)
 	_ = d.RecordTokenUsage("2026-04-09", "wiki_engine", 100, 50)
-	_ = d.RecordTokenUsage("2026-04-09", "evolution_loop", 200, 100)
+	_ = d.RecordTokenUsage("2026-04-09", "onboarding", 200, 100)
 
 	input, output, err := d.GetDailyTokenUsageTotal("2026-04-09")
 	if err != nil {

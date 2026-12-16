@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -14,13 +15,11 @@ import (
 
 func (s *Server) handleStartWorkflow(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID              string `json:"id"`
-		Type            string `json:"type"`       // "spec" | "bug" | "e2e"
-		Complexity      string `json:"complexity"` // "simple" | "complex"
-		Title           string `json:"title"`
-		SessionID       string `json:"session_id"` // Claude Code session — optional
-		Runtime         string `json:"runtime"`
-		NativeSessionID string `json:"runtime_session_id"`
+		ID         string `json:"id"`
+		Type       string `json:"type"`       // "spec" | "bug"
+		Complexity string `json:"complexity"` // "simple" | "complex"
+		Title      string `json:"title"`
+		SessionID  string `json:"session_id"` // Claude Code session — optional
 	}
 	if err := decodeBody(r, &body); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
@@ -30,37 +29,26 @@ func (s *Server) handleStartWorkflow(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "id is required")
 		return
 	}
-	wtype := orchestration.WorkflowSpec
-	if body.Type == "bug" {
+	var wtype orchestration.WorkflowType
+	switch body.Type {
+	case "spec":
+		wtype = orchestration.WorkflowSpec
+	case "bug":
 		wtype = orchestration.WorkflowBug
-	} else if body.Type == "e2e" {
-		wtype = orchestration.WorkflowE2E
+	default:
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("unknown workflow type %q", body.Type))
+		return
 	}
 	complexity := orchestration.ComplexitySimple
 	if body.Complexity == "complex" {
 		complexity = orchestration.ComplexityComplex
 	}
-	owner := orchestration.WorkflowOwner{Runtime: body.Runtime, NativeSessionID: body.NativeSessionID}
-	if body.Runtime == "codex" {
-		key, e := orchestration.SessionKey(owner)
-		if e != nil || (body.SessionID != "" && body.SessionID != key) {
-			jsonErr(w, 400, "invalid Codex session identity")
-			return
-		}
-	} else if body.Runtime != "" {
-		jsonErr(w, 400, "unsupported runtime")
-		return
-	}
-	state, err := s.coordinator.StartOwned(body.ID, wtype, complexity, body.Title, owner)
+	state, err := s.coordinator.Start(body.ID, wtype, complexity, body.Title)
 	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, orchestration.ErrOwnershipConflict) {
-			status = 409
-		}
-		jsonErr(w, status, err.Error())
+		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if body.SessionID != "" && body.Runtime == "" {
+	if body.SessionID != "" {
 		if err2 := s.coordinator.SetSessionID(body.ID, body.SessionID); err2 == nil {
 			state.SessionID = body.SessionID
 		}
@@ -301,9 +289,7 @@ func (s *Server) handleAbortWorkflow(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSetWorkflowSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		SessionID       string `json:"session_id"`
-		Runtime         string `json:"runtime"`
-		NativeSessionID string `json:"runtime_session_id"`
+		SessionID string `json:"session_id"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
@@ -313,28 +299,11 @@ func (s *Server) handleSetWorkflowSession(w http.ResponseWriter, r *http.Request
 		jsonErr(w, http.StatusBadRequest, "session_id is required")
 		return
 	}
-	var state *orchestration.WorkflowState
-	var err error
-	if body.Runtime == "codex" {
-		owner := orchestration.WorkflowOwner{Runtime: body.Runtime, NativeSessionID: body.NativeSessionID}
-		key, e := orchestration.SessionKey(owner)
-		if e != nil || key != body.SessionID {
-			jsonErr(w, 400, "invalid Codex session identity")
-			return
-		}
-		state, err = s.coordinator.BindOwner(id, owner)
-	} else if body.Runtime != "" {
-		jsonErr(w, 400, "unsupported runtime")
-		return
-	} else {
-		state, err = s.coordinator.UpdateSessionID(id, body.SessionID)
-	}
+	state, err := s.coordinator.UpdateSessionID(id, body.SessionID)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, orchestration.ErrWorkflowNotFound) {
 			status = http.StatusNotFound
-		} else if errors.Is(err, orchestration.ErrOwnershipConflict) {
-			status = 409
 		}
 		jsonErr(w, status, err.Error())
 		return
@@ -463,11 +432,7 @@ func (s *Server) handleListPast(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	mCount, err := s.swarm.CountPastMissions()
-	if err != nil {
-		mCount = 0
-	}
-	total := wfCount + mCount
+	total := wfCount
 
 	fetchLimit := offset + limit
 
@@ -476,17 +441,10 @@ func (s *Server) handleListPast(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	missions, err := s.swarm.ListPastMissions(0, fetchLimit)
-	if err != nil {
-		missions = nil
-	}
 
-	items := make([]pastItem, 0, len(workflows)+len(missions))
+	items := make([]pastItem, 0, len(workflows))
 	for _, wf := range workflows {
 		items = append(items, pastItem{Kind: "workflow", Data: wf, UpdatedAt: wf.UpdatedAt})
-	}
-	for _, m := range missions {
-		items = append(items, pastItem{Kind: "mission", Data: m, UpdatedAt: m.UpdatedAt})
 	}
 
 	sort.Slice(items, func(i, j int) bool {

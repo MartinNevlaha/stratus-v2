@@ -37,7 +37,7 @@ make eval-plugin ARGS="--runs 1 --ablation none --max-cost-usd 5"
 
 ## Architecture
 
-Stratus is a single-binary Claude Code extension framework. The binary embeds five things via `go:embed` in `cmd/stratus/main.go`: the Svelte frontend (built to `cmd/stratus/static/`), skills (`cmd/stratus/skills/`), agents (`cmd/stratus/agents/`), governance rules (`cmd/stratus/rules/`), and Claude Code plugins (`cmd/stratus/mods/`: the `stratus` plugin's manifest and hooks, and the `mdview` and `stratus-hud` mods). For Claude Code, `init`/`refresh` write skills to `.claude/skills/`, agents to `.claude/agents/`, and the plugins into `.claude/skills/<plugin>/` as skills-directory plugins (the `stratus` plugin carries only the hooks); OpenCode reads the same `.claude/skills/`.
+Stratus is a single-binary Claude Code extension framework. The binary embeds five things via `go:embed` in `cmd/stratus/main.go`: the Svelte frontend (built to `cmd/stratus/static/`), skills (`cmd/stratus/skills/`), agents (`cmd/stratus/agents/`), governance rules (`cmd/stratus/rules/`), and Claude Code plugins (`cmd/stratus/mods/`: the `stratus` plugin's manifest and hooks, and the `mdview` and `stratus-hud` mods). For Claude Code, `init`/`refresh` write skills to `.claude/skills/`, agents to `.claude/agents/`, and the plugins into `.claude/skills/<plugin>/` as skills-directory plugins (the `stratus` plugin carries only the hooks).
 
 **Key architectural points:**
 
@@ -55,12 +55,11 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 |---------|---------------|
 | `cmd/stratus` | CLI entry point; embeds static assets and writes them to disk on `init`/`refresh` |
 | `config` | Loads `.stratus.json` + env overrides into `Config` struct |
-| `db` | SQLite wrapper: schema, memory events, governance docs, learning, workflows, swarm |
-| `orchestration` | Phase state machine for `spec`, `bug`, and `e2e` workflow types |
-| `swarm` | Multi-agent swarm: worktree management, dispatch engine, signal bus |
+| `db` | SQLite wrapper: schema, memory events, governance docs, workflows |
+| `orchestration` | Phase state machine for `spec` and `bug` workflow types |
 | `api` | HTTP server, all REST routes, WebSocket hub, SPA handler |
 | `mcp` | MCP stdio server (JSON-RPC); proxies all tool calls to the HTTP API |
-| `hooks` | `phase_guard`, `workflow_existence_guard`, `delegation_guard`, `bash_write_guard`, `watcher`, `session_start`, `teammate_idle`, `workflow_stop_guard` hook handlers |
+| `hooks` | `phase_guard`, `workflow_existence_guard`, `delegation_guard`, `bash_write_guard`, `watcher`, `session_start`, `workflow_stop_guard` hook handlers |
 | `terminal` | PTY session management + WebSocket I/O via `creack/pty` |
 | `vexor` | CLI wrapper around the external `vexor` binary for code embeddings |
 | `frontend` | Svelte 5 + TypeScript + xterm.js dashboard, built with Vite |
@@ -70,7 +69,6 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 **Spec workflow** (simple): `plan → implement → verify → learn → complete`
 **Spec workflow** (complex): `plan → discovery → design → governance → plan → implement → verify → learn → complete` (governance loops back to plan for approval; `accept` is a legacy alias still accepted by the state machine)
 **Bug workflow**: `analyze → fix → review → complete` (review can loop back to fix)
-**E2E workflow**: `setup → plan → generate → heal → complete` (heal can loop back to generate)
 
 Phase transitions are validated by `orchestration.ValidateTransition()` before any state is persisted.
 

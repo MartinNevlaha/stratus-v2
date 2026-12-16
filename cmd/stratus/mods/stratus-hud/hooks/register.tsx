@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { ElementConstructor, EngineInterface, HttpResponse, Register, RenderElement, TextProps } from 'claude-code'
 
-import type { Mission, Pending, Snapshot, Swarm, Tab, Workflow } from '../types'
-import { agentsNow, denialsOf, freshDenials, goalCondition, isOwn, nextPhases, parseClean, pickMission, pickWorkflow, steps, taskCount } from './hud'
+import type { Pending, Snapshot, Tab, Workflow } from '../types'
+import { agentsNow, denialsOf, freshDenials, goalCondition, isOwn, nextPhases, parseClean, pickWorkflow, steps, taskCount } from './hud'
 
 const PANE = 'stratus'
 const POLL_MS = 5_000
@@ -14,7 +14,7 @@ const snapshot = atom({ plugin: 'stratus-hud', key: 'snapshot' } as const, null)
 const tab = atom({ plugin: 'stratus-hud', key: 'tab' } as const, 'workflow')
 const pending = atom({ plugin: 'stratus-hud', key: 'pending' } as const, null)
 
-const TABS: [Tab, string][] = [['workflow', 'Workflow'], ['plan', 'Plan'], ['swarm', 'Swarm'], ['denials', 'Denials']]
+const TABS: [Tab, string][] = [['workflow', 'Workflow'], ['plan', 'Plan'], ['denials', 'Denials']]
 const MARK: Record<string, string> = { done: '✓', in_progress: '▸', active: '▸', failed: '✗', blocked: '⏸' }
 
 // A long title leaves the phases room on the band.
@@ -78,8 +78,6 @@ async function poll($: EngineInterface) {
   const isMine = workflow !== null && isOwn(workflow, sessionId)
   const events = state && (await getJSON<{ results: Parameters<typeof denialsOf>[0] }>($, '/api/events/search?type=hook_denial&limit=50'))
   const denials = denialsOf(events?.results ?? [])
-  const mission = state && pickMission((await getJSON<Mission[]>($, '/api/swarm/missions')) ?? [], workflow?.id ?? '')
-  const swarm = mission ? await getJSON<Swarm>($, `/api/swarm/missions/${encodeURIComponent(mission.id)}`) : null
 
   if (isPrimed && state) {
     if (shown && workflow?.id !== shown.id) await toastEnd($, shown)
@@ -94,7 +92,7 @@ async function poll($: EngineInterface) {
     lastDenial = Math.max(lastDenial, denials[0]?.id ?? 0)
   }
 
-  const snap: Snapshot = { isOnline: state !== null, workflow, isOwn: isMine, denials, swarm }
+  const snap: Snapshot = { isOnline: state !== null, workflow, isOwn: isMine, denials }
   const drawn = JSON.stringify(snap)
   if (drawn === lastDrawn) return
   lastDrawn = drawn
@@ -147,13 +145,13 @@ async function confirm($: EngineInterface, p: Pending) {
 }
 
 // Puts the workflow's goal in the prompt; the person sends it, so nothing runs unasked.
-async function autopilot($: EngineInterface, wf: Workflow, isSwarm: boolean) {
+async function autopilot($: EngineInterface, wf: Workflow) {
   if ((await $.prompt.read()).text.trim() !== '') {
     $.ui.toast('◈ Autopilot: the prompt holds a draft; send or clear it first')
     return
   }
   const filled = await $.prompt
-    .fill({ text: goalCondition(wf, isSwarm) })
+    .fill({ text: goalCondition(wf) })
     .catch((err: unknown) => ({ isFilled: false, refusal: err instanceof Error ? err.message : String(err) }))
   if (!filled.isFilled) {
     // The engine names its own refusals (no prompt box, a dialog open); a hook's carries no cause.
@@ -165,7 +163,7 @@ async function autopilot($: EngineInterface, wf: Workflow, isSwarm: boolean) {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'stratus', description: 'Show the active Stratus workflow, its plan, swarm and hook denials' })
+    await $.command.register({ name: 'stratus', description: 'Show the active Stratus workflow, its plan and hook denials' })
     // Nothing draws outside an interactive session, so there is nothing to poll for.
     if (e.isInteractive) {
       projectDir = e.cwd
@@ -225,10 +223,9 @@ export const register: Register = on => {
           </Box>
         )
       }
-      const isSwarm = snap?.swarm?.mission.workflow_id === w.id
       return (
         <Box gap={1}>
-          <Button key="autopilot" label="▶ Autopilot" onPress={() => void autopilot($, w, isSwarm)} />
+          <Button key="autopilot" label="▶ Autopilot" onPress={() => void autopilot($, w)} />
           {nextPhases(w).map(phase => (
             <Button key={`go-${phase}`} label={`→ ${phase}`} onPress={() => update($, pending, (): Pending => ({ workflowId: w.id, kind: 'phase', phase }))} />
           ))}
@@ -252,27 +249,6 @@ export const register: Register = on => {
             <Text dimColor>{d.reason}</Text>
           </Box>
         ))
-      }
-
-      if (current === 'swarm') {
-        const s = snap.swarm
-        if (s === null) return <Text dimColor>No live swarm mission.</Text>
-        return [
-          <Text bold>{s.mission.title || s.mission.id}</Text>,
-          <Text dimColor>{s.mission.status} · {s.mission.strategy}</Text>,
-          <Text>Workers</Text>,
-          ...(s.workers ?? []).map(w => (
-            <Text key={`worker-${w.id}`} dimColor={w.status !== 'active'}>
-              {MARK[w.status] ?? '·'} {w.agent_type} {w.status} · {w.branch_name} · {w.last_heartbeat}
-            </Text>
-          )),
-          <Text>Tickets</Text>,
-          ...(s.tickets ?? []).map(t => (
-            <Text key={`ticket-${t.id}`} dimColor={t.status === 'done'}>
-              {MARK[t.status] ?? '·'} {t.title} [{t.domain}]
-            </Text>
-          )),
-        ]
       }
 
       if (wf === null) return <Text dimColor>No active workflow.</Text>

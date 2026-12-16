@@ -50,7 +50,6 @@ const (
 	GeneratedByIngest        = "ingest"
 	GeneratedByQuery         = "query"
 	GeneratedByMaintenance   = "maintenance"
-	GeneratedByEvolution     = "evolution"
 	GeneratedByUserEdit      = "user_edit"
 	GeneratedByLinkSuggester = "link_suggester"
 	GeneratedByCluster       = "cluster"
@@ -68,7 +67,7 @@ type WikiPage struct {
 	SourceHashes   []string       `json:"source_hashes"`
 	Tags           []string       `json:"tags"`
 	Metadata       map[string]any `json:"metadata"`
-	GeneratedBy    string         `json:"generated_by"`   // ingest | query | maintenance | evolution
+	GeneratedBy    string         `json:"generated_by"`   // ingest | query | maintenance
 	Version        int            `json:"version"`
 	WorkflowID     string         `json:"workflow_id,omitempty"`
 	FeatureSlug    string         `json:"feature_slug,omitempty"`
@@ -90,7 +89,7 @@ type WikiLink struct {
 type WikiPageRef struct {
 	ID         string `json:"id"`
 	PageID     string `json:"page_id"`
-	SourceType string `json:"source_type"` // event | trajectory | artifact | solution_pattern | problem_stats
+	SourceType string `json:"source_type"` // file | youtube | url from ingest; synthesis keeps the type its page cites
 	SourceID   string `json:"source_id"`
 	Excerpt    string `json:"excerpt"`
 	CreatedAt  string `json:"created_at"`

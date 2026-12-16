@@ -292,7 +292,6 @@ func TestDelegationGuardAllowsAnyDeliveryAgentInAnyPhase(t *testing.T) {
 		{"spec verify with backend-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "spec", "phase": "verify"}, "delivery-backend-engineer"},
 		{"spec design with backend-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "spec", "phase": "design"}, "delivery-backend-engineer"},
 		{"spec learn with qa-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "spec", "phase": "learn"}, "delivery-qa-engineer"},
-		{"e2e setup with frontend-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "e2e", "phase": "setup"}, "delivery-frontend-engineer"},
 		{"unknown workflow type", map[string]any{"id": "wf", "session_id": "sess", "type": "unknown", "phase": "any"}, "delivery-backend-engineer"},
 	}
 
@@ -1118,18 +1117,5 @@ func TestMentionsWorkflowID_WholeTokenOnly(t *testing.T) {
 		if got := mentionsWorkflowID(c.text, "spec-a"); got != c.want {
 			t.Errorf("mentionsWorkflowID(%q) = %v, want %v", c.text, got, c.want)
 		}
-	}
-}
-
-func TestLegacyResolution_ExcludesCodex(t *testing.T) {
-	setDashboardState(t, dashboardState{Workflows: []map[string]any{{"id": "spec-codex", "runtime": "codex", "session_id": "codex:s1", "phase": "verify", "type": "spec"}}})
-	if wf := fetchActiveWorkflow("legacy"); wf != nil {
-		t.Fatal(wf)
-	}
-}
-func TestLegacyResolution_ExplicitCodexDenied(t *testing.T) {
-	setDashboardState(t, dashboardState{Workflows: []map[string]any{{"id": "spec-codex", "runtime": "codex", "session_id": "codex:s1", "phase": "verify", "type": "spec"}}})
-	if wf, e := fetchWorkflowForTaskStrict(map[string]any{"prompt": "Workflow ID: spec-codex"}, "legacy"); e == nil && wf != nil {
-		t.Fatal(wf)
 	}
 }

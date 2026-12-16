@@ -31,12 +31,8 @@ type HookEvent struct {
 	Message          string `json:"message,omitempty"`
 	NotificationType string `json:"notification_type,omitempty"`
 	// AgentTranscriptPath is the subagent's own JSONL transcript (SubagentStop).
-	AgentTranscriptPath string `json:"agent_transcript_path,omitempty"`
-	// TeammateName and TeamName are only set on Agent Teams events (TeammateIdle,
-	// TaskCreated, TaskCompleted).
-	TeammateName string         `json:"teammate_name,omitempty"`
-	TeamName     string         `json:"team_name,omitempty"`
-	Extra        map[string]any `json:"-"`
+	AgentTranscriptPath string         `json:"agent_transcript_path,omitempty"`
+	Extra               map[string]any `json:"-"`
 }
 
 // Decision is the output written back to Claude Code.
@@ -45,7 +41,7 @@ type Decision struct {
 	Reason   string `json:"reason,omitempty"`
 	// Nudge redirects the agent instead of stopping it: Claude Code injects Reason
 	// into the agent's conversation and lets it keep working. Only meaningful for
-	// stop-like events (TeammateIdle, Stop); PreToolUse guards deny with Continue=false,
+	// stop-like events (Stop); PreToolUse guards deny with Continue=false,
 	// which Block turns into exit 2 with the reason on stderr.
 	Nudge bool `json:"-"`
 	// Context is text added to the agent's context (SessionStart); the event goes on.

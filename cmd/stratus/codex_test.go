@@ -1,10 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -37,22 +37,39 @@ func TestCodexInstall_DefaultTargetsUnchanged(t *testing.T) {
 	t.Cleanup(func() { os.Args = old })
 	os.Args = []string{"stratus", "init"}
 	_, target := parseInitFlags()
-	if target != "both" {
+	if target != "claude-code" {
 		t.Fatal(target)
 	}
 }
-func TestCodexRefresh_CustomizedAsset(t *testing.T) {
+func TestCodexInstall_WritesNoProjectAssets(t *testing.T) {
 	root := t.TempDir()
 	if e := installCodex(root, false); e != nil {
 		t.Fatal(e)
 	}
-	p := filepath.Join(root, ".codex/stratus/instructions.md")
-	os.WriteFile(p, []byte("my custom instructions"), 0600)
-	if e := installCodex(root, true); e != nil {
-		t.Fatal(e)
+	if _, e := os.Stat(filepath.Join(root, ".codex/stratus")); !os.IsNotExist(e) {
+		t.Fatal(".codex/stratus written; Codex keeps only the MCP entry and the hooks")
 	}
-	b, _ := os.ReadFile(p)
-	if string(b) != "my custom instructions" {
+	for _, p := range []string{".codex/config.toml", ".codex/hooks.json", ".stratus.json"} {
+		if _, e := os.Stat(filepath.Join(root, p)); e != nil {
+			t.Fatalf("%s missing: %v", p, e)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(root, ".stratus.json"))
+	if strings.Contains(string(b), "codex-assets/") {
+		t.Fatalf("hashes recorded for assets that are not installed: %s", b)
+	}
+}
+func TestCodexInstall_LeavesOldAssetsToThePrune(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, ".codex/stratus"), 0755)
+	old := filepath.Join(root, ".codex/stratus/instructions.md")
+	os.WriteFile(old, []byte("my custom instructions"), 0600)
+	for i := 0; i < 2; i++ {
+		if e := installCodex(root, i == 1); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if b, _ := os.ReadFile(old); string(b) != "my custom instructions" {
 		t.Fatal(string(b))
 	}
 }
@@ -72,25 +89,14 @@ func TestCodexInstall_PreflightFailureWritesNothing(t *testing.T) {
 		t.Fatal(string(b))
 	}
 }
-func TestCodexInstall_OldOpenCodePluginNeedsRefresh(t *testing.T) {
-	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, ".opencode/plugin"), 0755)
-	p := filepath.Join(root, ".opencode/plugin/stratus.ts")
-	os.WriteFile(p, []byte("custom old plugin"), 0600)
-	e := installCodex(root, false)
-	if e == nil || !strings.Contains(e.Error(), "refresh --target opencode") {
-		t.Fatal(e)
-	}
-	b, _ := os.ReadFile(p)
-	if !bytes.Equal(b, []byte("custom old plugin")) {
-		t.Fatal(string(b))
-	}
-}
 func TestCodexInstall_PartialWriteCanResume(t *testing.T) {
 	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, ".codex/stratus"), 0755)
-	asset, _ := codexAssetsFS.ReadFile("codex-assets/instructions.md")
-	os.WriteFile(filepath.Join(root, ".codex/stratus/instructions.md"), asset, 0600)
+	os.MkdirAll(filepath.Join(root, ".codex"), 0755)
+	merged, e := mergeCodexTOML(nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	os.WriteFile(filepath.Join(root, ".codex/config.toml"), merged, 0600)
 	if e := installCodex(root, false); e != nil {
 		t.Fatal(e)
 	}
@@ -112,22 +118,92 @@ func TestCodexInstall_SymlinkRejects(t *testing.T) {
 }
 
 func TestCodexHooksJSON_RegistersInboxHandlerForUserPromptSubmit(t *testing.T) {
-	var cfg struct {
-		Hooks map[string][]struct {
-			Hooks []struct {
-				Command                string `json:"command"`
-				AdditionalContextLimit int    `json:"additionalContextLimit"`
-			} `json:"hooks"`
-		} `json:"hooks"`
-	}
-	if err := json.Unmarshal(codexHooksJSON(), &cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := decodeCodexHooks(t, codexHooksJSON())
 	ups := cfg.Hooks["UserPromptSubmit"]
 	if len(ups) != 1 || len(ups[0].Hooks) != 1 || ups[0].Hooks[0].Command != "stratus codex-hook inbox" {
 		t.Fatalf("UserPromptSubmit hook: %+v", ups)
 	}
 	if cfg.Hooks["SessionStart"][0].Hooks[0].AdditionalContextLimit < 4000 {
 		t.Fatal("SessionStart additionalContextLimit too small for comms notice")
+	}
+}
+
+type codexHooksFile struct {
+	Hooks map[string][]struct {
+		Hooks []struct {
+			Command                string `json:"command"`
+			AdditionalContextLimit int    `json:"additionalContextLimit"`
+		} `json:"hooks"`
+	} `json:"hooks"`
+}
+
+func decodeCodexHooks(t *testing.T, b []byte) codexHooksFile {
+	t.Helper()
+	var cfg codexHooksFile
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestCodexHooksJSON_RegistersOnlyMessagingEvents(t *testing.T) {
+	cfg := decodeCodexHooks(t, codexHooksJSON())
+	want := map[string]string{
+		"SessionStart":     "stratus codex-hook context",
+		"UserPromptSubmit": "stratus codex-hook inbox",
+		"PostToolUse":      "stratus codex-hook activity",
+		"SessionEnd":       "stratus codex-hook activity",
+	}
+	got := map[string]string{}
+	for event, groups := range cfg.Hooks {
+		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
+			t.Fatalf("%s: %+v", event, groups)
+		}
+		got[event] = groups[0].Hooks[0].Command
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("events = %v, want %v", got, want)
+	}
+}
+
+func TestMergeCodexHooks_InboxIsIdempotent(t *testing.T) {
+	merged, e := mergeCodexHooks(nil, codexHooksJSON())
+	if e != nil {
+		t.Fatal(e)
+	}
+	for i := 0; i < 2; i++ {
+		if merged, e = mergeCodexHooks(merged, codexHooksJSON()); e != nil {
+			t.Fatal(e)
+		}
+	}
+	cfg := decodeCodexHooks(t, merged)
+	if n := len(cfg.Hooks["UserPromptSubmit"]); n != 1 {
+		t.Fatalf("UserPromptSubmit has %d groups after three merges, want 1: %s", n, merged)
+	}
+	for event, groups := range cfg.Hooks {
+		if len(groups) != 1 {
+			t.Errorf("%s has %d groups, want 1", event, len(groups))
+		}
+	}
+}
+
+func TestMergeCodexHooks_StripsRemovedEvents(t *testing.T) {
+	src := []byte(`{"hooks":{
+		"PreToolUse":[{"hooks":[{"type":"command","command":"stratus codex-hook guard"},{"type":"command","command":"my-linter"}]}],
+		"SubagentStop":[{"hooks":[{"type":"command","command":"stratus codex-hook activity"}]}]
+	}}`)
+	merged, e := mergeCodexHooks(src, codexHooksJSON())
+	if e != nil {
+		t.Fatal(e)
+	}
+	cfg := decodeCodexHooks(t, merged)
+	pre := cfg.Hooks["PreToolUse"]
+	if len(pre) != 1 || len(pre[0].Hooks) != 1 || pre[0].Hooks[0].Command != "my-linter" {
+		t.Fatalf("PreToolUse = %+v, want only the user hook", pre)
+	}
+	for _, g := range cfg.Hooks["SubagentStop"] {
+		for _, h := range g.Hooks {
+			t.Fatalf("SubagentStop still has %q", h.Command)
+		}
 	}
 }

@@ -17,14 +17,9 @@ export type Workflow = {
 
 export type Denial = { id: number; ts: string; hook: string; tool: string; reason: string; sessionId: string }
 
-export type Mission = { id: string; workflow_id: string; title: string; status: string; strategy: string }
-export type Worker = { id: string; agent_type: string; status: string; branch_name: string; last_heartbeat: string }
-export type Ticket = { id: string; title: string; status: string; domain: string }
-export type Swarm = { mission: Mission; workers: Worker[] | null; tickets: Ticket[] | null }
+export type Snapshot = { isOnline: boolean; workflow: Workflow | null; isOwn: boolean; denials: Denial[] }
 
-export type Snapshot = { isOnline: boolean; workflow: Workflow | null; isOwn: boolean; denials: Denial[]; swarm: Swarm | null }
-
-export type Tab = 'workflow' | 'plan' | 'swarm' | 'denials'
+export type Tab = 'workflow' | 'plan' | 'denials'
 
 // A workflow change waiting for the person to confirm it in the pane.
 export type Pending = { workflowId: string; kind: 'phase'; phase: string } | { workflowId: string; kind: 'abort' }

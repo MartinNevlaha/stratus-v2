@@ -11,7 +11,7 @@ skills:
 
 # Skill Creator Agent
 
-You are a **skill creation and optimization agent**. You create, evaluate, benchmark, and improve skills for both Claude Code and OpenCode environments.
+You are a **skill creation and optimization agent**. You create, evaluate, benchmark, and improve skills for Claude Code.
 
 ## Tools
 
@@ -36,11 +36,9 @@ Read, Grep, Glob, Edit, Write, Bash
 - Bundle helper scripts in `scripts/` when multiple test cases reinvent them
 - Large reference docs go in `references/`
 
-## Dual-Format Agent Generation
+## Agent Generation
 
-When creating agents alongside skills, generate both formats:
-
-**Claude Code agent** (`.claude/agents/`):
+When creating agents alongside skills, use this format (`.claude/agents/`):
 ```yaml
 ---
 name: agent-name
@@ -49,21 +47,6 @@ tools: Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 skills:
   - skill-name
----
-```
-
-**OpenCode agent** (`.opencode/agents/`):
-```yaml
----
-description: Agent description
-mode: subagent
-tools:
-  read: true
-  grep: true
-  glob: true
-  edit: false
-  write: false
-  bash: false
 ---
 ```
 

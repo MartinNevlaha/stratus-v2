@@ -29,8 +29,6 @@ func (c *commsServer) handler(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"messages":[` + msgs + `]}`))
 	case r.URL.Path == "/api/peers/codex:s1/end":
 		w.Write([]byte(`{"ok":true}`))
-	case r.URL.Path == "/api/integrations/codex/workflows":
-		w.Write([]byte(`{"workflows":[]}`))
 	default:
 		w.Write([]byte(`{}`))
 	}
@@ -53,7 +51,7 @@ func runHook(t *testing.T, kind, event, root string, extra string) (string, stri
 	t.Helper()
 	raw := fmt.Sprintf(`{"hook_event_name":%q,"cwd":%q,"session_id":"s1"%s}`, event, root, extra)
 	var out, stderr bytes.Buffer
-	if code := Run(kind, strings.NewReader(raw), &out, &stderr, nil); code != 0 {
+	if code := Run(kind, strings.NewReader(raw), &out, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	return out.String(), stderr.String()
@@ -114,7 +112,7 @@ func TestCodexHook_SessionStartNoticeContainsCommsIdentity(t *testing.T) {
 func TestCodexHook_SessionStartAPIDownKeepsNotice(t *testing.T) {
 	root := hookRoot(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "offline", 503) })
 	out, _ := runHook(t, "context", "SessionStart", root, "")
-	if !strings.Contains(out, "Native Codex session ID: s1") || strings.Contains(out, "Stratus comms") {
+	if !strings.Contains(out, `session_id \"s1\"`) || strings.Contains(out, "Stratus comms: you are") {
 		t.Fatalf("got %s", out)
 	}
 }

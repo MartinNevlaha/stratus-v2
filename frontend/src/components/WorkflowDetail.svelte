@@ -1,27 +1,21 @@
 <script lang="ts">
   import { renderMarkdown } from '$lib/markdown'
   import PhaseTimeline from './PhaseTimeline.svelte'
-  import SwarmDetail from './SwarmDetail.svelte'
   import WorkflowActivity from './WorkflowActivity.svelte'
   import AgentTimeline from './AgentTimeline.svelte'
-  import WorkflowTeamLink from './WorkflowTeamLink.svelte'
-  import type { ManagedTeam } from '$lib/teams'
   import { onMount } from 'svelte'
   import { appState } from '$lib/store'
   import { abortWorkflow, getWorkflowAgents, getRunSummary, getRunComparison, searchEvents } from '$lib/api'
   import { formatTokens, formatDuration } from '$lib/ui'
   import { plannedPaths, outOfScopeFiles } from '$lib/drift'
   import type { WorkflowAgent, RunComparison, Event as StratusEvent } from '$lib/types'
-  import type { WorkflowState, SwarmMission } from '$lib/types'
+  import type { WorkflowState } from '$lib/types'
 
   interface Props {
     wf: WorkflowState
-    missions: SwarmMission[]
-    isSwarm: boolean
-    team?: ManagedTeam
   }
 
-  let { wf, missions, isSwarm, team }: Props = $props()
+  let { wf }: Props = $props()
 
   let planHtml = $derived(renderMarkdown(wf.plan_content))
   let designHtml = $derived(renderMarkdown(wf.design_content))
@@ -108,14 +102,10 @@
 
 <div class="detail">
   <div class="head">
-    <span class="type">{isSwarm ? 'swarm' : wf.type === 'spec' && wf.complexity === 'complex' ? 'spec-complex' : wf.type}</span>
+    <span class="type">{wf.type === 'spec' && wf.complexity === 'complex' ? 'spec-complex' : wf.type}</span>
     <span class="id">{wf.id}</span>
-    {#if wf.runtime === 'codex'}<span class="phase">Codex</span>{/if}
     <span class="phase">{wf.aborted ? 'aborted' : wf.phase}</span>
-    {#if team}<WorkflowTeamLink {team} workflowId={wf.id} />{/if}
-    {#if wf.runtime === 'codex' && agents.every(a => a.usage_available !== true)}
-      <span class="tokens">Usage unavailable</span>
-    {:else if tokensIn + tokensOut > 0}
+    {#if tokensIn + tokensOut > 0}
       <span class="tokens" title="Tokens used by subagents (input incl. cache / output)">{formatTokens(tokensIn)} in · {formatTokens(tokensOut)} out</span>
     {/if}
     <button class="copy" onclick={copySummary} title="Copy a markdown summary of this run">
@@ -130,11 +120,7 @@
   {#if wf.title}<h2 class="title">{wf.title}</h2>{/if}
   <PhaseTimeline type={wf.type} complexity={wf.complexity} currentPhase={wf.phase} />
 
-  {#if isSwarm}
-    <SwarmDetail {wf} {missions} />
-  {:else}
-    <WorkflowActivity {wf} />
-  {/if}
+  <WorkflowActivity {wf} />
 
   <AgentTimeline tasks={wf.tasks} {agents} {now} />
 

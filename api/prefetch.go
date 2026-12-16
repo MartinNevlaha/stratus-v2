@@ -133,7 +133,7 @@ func buildPrefetchQueries(wfType, toPhase, title string) []prefetchQuery {
 			{Corpus: "code", Query: title},
 			{Corpus: "wiki", Query: title},
 		}
-	case "spec.verify", "bug.review", "e2e.heal":
+	case "spec.verify", "bug.review":
 		return []prefetchQuery{
 			{Corpus: "governance", Query: "test review security " + title},
 			{Corpus: "code", Query: title},
@@ -145,11 +145,6 @@ func buildPrefetchQueries(wfType, toPhase, title string) []prefetchQuery {
 	case "bug.fix":
 		return []prefetchQuery{
 			{Corpus: "code", Query: title},
-			{Corpus: "wiki", Query: title},
-		}
-	case "e2e.setup", "e2e.plan", "e2e.generate":
-		return []prefetchQuery{
-			{Corpus: "code", Query: "test e2e " + title},
 			{Corpus: "wiki", Query: title},
 		}
 	}

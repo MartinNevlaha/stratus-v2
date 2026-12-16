@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/internal/wikihost"
 )
 
 var kebabCaseRe = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -281,12 +283,16 @@ func (s *Server) handleWikiQuery(w http.ResponseWriter, r *http.Request) {
 		req.MaxSources = 50
 	}
 
-	if s.insight == nil {
-		jsonErr(w, http.StatusServiceUnavailable, "insight engine not initialized")
+	if s.wiki == nil {
+		jsonErr(w, http.StatusServiceUnavailable, errWikiOff)
 		return
 	}
 
-	result, err := s.insight.SynthesizeWikiAnswer(r.Context(), req.Query, req.MaxSources, req.Persist)
+	result, err := s.wiki.SynthesizeWikiAnswer(r.Context(), req.Query, req.MaxSources, req.Persist)
+	if errors.Is(err, wikihost.ErrNoLLM) {
+		jsonErr(w, http.StatusServiceUnavailable, wikihost.ErrNoLLM.Error())
+		return
+	}
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, fmt.Sprintf("synthesis failed: %v", err))
 		return

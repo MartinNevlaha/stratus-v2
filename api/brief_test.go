@@ -445,7 +445,7 @@ func TestBuildBrief_Since_NewRejectedDecisionKeepsDoNotRevisitMarker(t *testing.
 }
 
 // saveBriefReview records a finished reviewer run in workflow_agents, the table
-// both the hook-observed and the team-evidence reviews are projected into.
+// the hook-observed reviews are stored in.
 func saveBriefReview(t *testing.T, database *db.DB, wf, id, agentType string, v db.ReviewVerdict) {
 	t.Helper()
 	saveBriefAgent(t, database, wf, id, agentType, "plan", v)
@@ -566,37 +566,6 @@ func TestBuildBrief_ReviewCountsTowardCapWithAllSectionsHuge(t *testing.T) {
 	}
 }
 
-func TestBuildBrief_CodexReviewOutdatedWhenWorkFollowsIt(t *testing.T) {
-	database := setupTestDB(t)
-	t.Cleanup(func() { database.Close() })
-	coord := orchestration.NewCoordinator(database)
-	if _, err := coord.StartOwned("spec-c", orchestration.WorkflowSpec, orchestration.ComplexitySimple, "Codex", orchestration.WorkflowOwner{Runtime: "codex", NativeSessionID: "s1"}); err != nil {
-		t.Fatalf("StartOwned: %v", err)
-	}
-	s := &Server{db: database, coordinator: coord, hub: NewHub()}
-	state, _ := coord.Get("spec-c")
-	saveReview := func(id, ts string, v db.ReviewVerdict, agentType string) {
-		if err := database.StartWorkflowAgent(db.WorkflowAgent{ID: id, WorkflowID: "spec-c", SessionID: state.SessionID, AgentType: agentType, Phase: string(state.Phase)}); err != nil {
-			t.Fatal(err)
-		}
-		if err := database.StopWorkflowAgent(id, "done", v); err != nil {
-			t.Fatal(err)
-		}
-		setBriefAgentTimes(t, database, id, ts)
-		if _, err := database.SQL().Exec(`UPDATE workflow_agents SET review_generation = ? WHERE id = ?`, state.ReviewGeneration, id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	saveReview("r1", "2026-01-01T10:00:00.000Z", db.ReviewVerdict{Verdict: "PASS"}, "delivery-code-reviewer")
-	if got := s.buildBrief("spec-c", "", time.Time{}); !strings.Contains(got, "PASS") || strings.Contains(got, "outdated") {
-		t.Fatalf("current review must not be outdated:\n%s", got)
-	}
-	saveReview("w1", "2026-01-01T11:00:00.000Z", db.ReviewVerdict{}, "delivery-backend-engineer")
-	if got := s.buildBrief("spec-c", "", time.Time{}); !strings.Contains(got, "PASS") || !strings.Contains(got, "outdated") {
-		t.Fatalf("review followed by more work must be marked outdated:\n%s", got)
-	}
-}
-
 func startBriefRunningAgent(t *testing.T, database *db.DB, wf, id, agentType, phase, ts string) {
 	t.Helper()
 	if err := database.StartWorkflowAgent(db.WorkflowAgent{ID: id, WorkflowID: wf, SessionID: "s", AgentType: agentType, Phase: phase}); err != nil {
@@ -658,28 +627,22 @@ func TestBuildBrief_RunningReviewerOlderThanReviewIsIgnored(t *testing.T) {
 	}
 }
 
-func TestBuildBrief_CodexReviewIsScopedToCurrentPhaseLikeAttention(t *testing.T) {
-	database := setupTestDB(t)
-	t.Cleanup(func() { database.Close() })
-	coord := orchestration.NewCoordinator(database)
-	if _, err := coord.StartOwned("spec-c", orchestration.WorkflowSpec, orchestration.ComplexitySimple, "Codex", orchestration.WorkflowOwner{Runtime: "codex", NativeSessionID: "s1"}); err != nil {
-		t.Fatal(err)
+func TestIsReviewRole(t *testing.T) {
+	cases := []struct {
+		role string
+		want bool
+	}{
+		{"review", true},
+		{"delivery-code-reviewer", true},
+		{"Governance", true},
+		{"  governance-checker ", true},
+		{"implementation", false},
+		{"lead", false},
+		{"", false},
 	}
-	s := &Server{db: database, coordinator: coord, hub: NewHub()}
-	state, _ := coord.Get("spec-c")
-	// A FAIL from another phase is outside the current review scope for Codex.
-	saveBriefAgent(t, database, "spec-c", "old", "delivery-code-reviewer", "verify", db.ReviewVerdict{Verdict: "FAIL", MustFix: 4})
-	setBriefAgentTimes(t, database, "old", "2026-01-01T10:00:00.000Z")
-	if got := s.buildBrief("spec-c", "", time.Time{}); got != "" {
-		t.Fatalf("out-of-scope Codex review leaked:\n%s", got)
-	}
-	saveBriefAgent(t, database, "spec-c", "cur", "delivery-code-reviewer", string(state.Phase), db.ReviewVerdict{Verdict: "FAIL", MustFix: 2, ShouldFix: 3})
-	setBriefAgentTimes(t, database, "cur", "2026-01-01T11:00:00.000Z")
-	if _, err := database.SQL().Exec(`UPDATE workflow_agents SET review_generation = ? WHERE id = 'cur'`, state.ReviewGeneration); err != nil {
-		t.Fatal(err)
-	}
-	want := "Latest review (code-reviewer, " + string(state.Phase) + "): FAIL (2 must_fix, 3 should_fix)"
-	if got := s.buildBrief("spec-c", "", time.Time{}); !strings.Contains(got, want) {
-		t.Fatalf("scoped Codex review missing %q:\n%s", want, got)
+	for _, c := range cases {
+		if got := isReviewRole(c.role); got != c.want {
+			t.Errorf("isReviewRole(%q) = %v, want %v", c.role, got, c.want)
+		}
 	}
 }

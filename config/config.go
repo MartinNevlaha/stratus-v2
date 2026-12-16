@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,10 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Sentinel errors for config validation.
@@ -73,17 +77,10 @@ type LLMConfig struct {
 	MinRequestIntervalMs int     `json:"min_request_interval_ms,omitempty"`
 }
 
-type InsightConfig struct {
-	Enabled  bool      `json:"enabled"`
-	Interval int       `json:"interval"`
-	LLM      LLMConfig `json:"llm"`
-}
-
 // LearnConfig configures the workflow `learn → complete` pipeline.
 type LearnConfig struct {
-	// PipelineTimeoutSec caps the total runtime of artifact build,
-	// knowledge analysis, and wiki autodoc. Default 180 — increase if
-	// using a slow local LLM enricher (Ollama, large context).
+	// PipelineTimeoutSec caps the runtime of the wiki autodoc step. Default
+	// 180 — increase if using a slow local LLM enricher (Ollama, large context).
 	PipelineTimeoutSec int `json:"pipeline_timeout_sec"`
 }
 
@@ -155,40 +152,20 @@ type WikiConfig struct {
 
 // Config holds the stratus configuration.
 type Config struct {
-	Port                     int           `json:"port"`
-	DevMode                  bool          `json:"dev_mode,omitempty"`
-	DataDir                  string        `json:"data_dir"`
-	ProjectRoot              string        `json:"project_root"`
-	Language                 string        `json:"language"`
-	LLM                      LLMConfig     `json:"llm"`
-	Vexor                    VexorConfig   `json:"vexor"`
-	STT                      STTConfig     `json:"stt"`
-	SyncState                *SyncState    `json:"sync_state,omitempty"`
-	MetricsBroadcastInterval int           `json:"metrics_broadcast_interval"`
-	Insight                  InsightConfig `json:"insight"`
-	Wiki                     WikiConfig    `json:"wiki"`
+	Port                     int         `json:"port"`
+	DevMode                  bool        `json:"dev_mode,omitempty"`
+	DataDir                  string      `json:"data_dir"`
+	ProjectRoot              string      `json:"project_root"`
+	Language                 string      `json:"language"`
+	LLM                      LLMConfig   `json:"llm"`
+	Vexor                    VexorConfig `json:"vexor"`
+	STT                      STTConfig   `json:"stt"`
+	SyncState                *SyncState  `json:"sync_state,omitempty"`
+	MetricsBroadcastInterval int         `json:"metrics_broadcast_interval"`
+	Wiki                     WikiConfig  `json:"wiki"`
 	// DailyTokenBudget caps LLM tokens per day across all subsystems.
 	DailyTokenBudget int         `json:"daily_token_budget"`
 	Learn            LearnConfig `json:"learn"`
-	// ManagedTeam holds project-level team settings saved from the dashboard.
-	ManagedTeam *ManagedTeamConfig `json:"managed_team,omitempty"`
-	// Checks are the project's own handoff checks (argv, no shell). They are read from the
-	// project root's .stratus.json at startup, never from a worktree. See ValidateChecks.
-	Checks []CheckConfig `json:"checks,omitempty"`
-}
-
-// ManagedTeamConfig is the "managed_team" section of .stratus.json.
-type ManagedTeamConfig struct {
-	// Profiles maps runtime -> role -> saved profile.
-	Profiles map[string]map[string]ManagedTeamProfile `json:"profiles,omitempty"`
-}
-
-// ManagedTeamProfile is a saved per-role model choice. ComplexEffort applies to
-// complex work (spec-complex); empty means the regular effort is used.
-type ManagedTeamProfile struct {
-	Model         string `json:"model"`
-	Effort        string `json:"effort"`
-	ComplexEffort string `json:"complex_effort,omitempty"`
 }
 
 // ValidLanguage returns true if s is a supported UI language code.
@@ -202,6 +179,17 @@ type VexorConfig struct {
 	Model           string `json:"model"`
 	TimeoutSec      int    `json:"timeout_sec"`
 	IndexTimeoutSec int    `json:"index_timeout_sec"`
+	// IndexIntervalMin is the shortest time between two automatic reindex runs.
+	IndexIntervalMin int `json:"index_interval_min"`
+}
+
+// IndexInterval returns the shortest time between two automatic reindex runs;
+// 30 minutes when IndexIntervalMin is not positive.
+func (c VexorConfig) IndexInterval() time.Duration {
+	if c.IndexIntervalMin <= 0 {
+		return 30 * time.Minute
+	}
+	return time.Duration(c.IndexIntervalMin) * time.Minute
 }
 
 type STTConfig struct {
@@ -226,10 +214,11 @@ func Default() Config {
 			MaxRetries:  3,
 		},
 		Vexor: VexorConfig{
-			BinaryPath:      "vexor",
-			Model:           "nomic-embed-text-v1.5",
-			TimeoutSec:      15,
-			IndexTimeoutSec: 600,
+			BinaryPath:       "vexor",
+			Model:            "nomic-embed-text-v1.5",
+			TimeoutSec:       15,
+			IndexTimeoutSec:  600,
+			IndexIntervalMin: 30,
 		},
 		STT: STTConfig{
 			Endpoint: "http://localhost:8011",
@@ -237,17 +226,6 @@ func Default() Config {
 			Language: "sk",
 		},
 		MetricsBroadcastInterval: 30,
-		Insight: InsightConfig{
-			Enabled:  false,
-			Interval: 1,
-			LLM: LLMConfig{
-				Provider:    "",
-				Model:       "",
-				Timeout:     120,
-				MaxTokens:   16384,
-				Temperature: 0.7,
-			},
-		},
 		Wiki: WikiConfig{
 			Enabled:            false,
 			IngestOnEvent:      true,
@@ -307,12 +285,90 @@ func (c *Config) Save(path string) error {
 }
 
 // SaveLocked is Save for callers that already hold the write lock.
+//
+// The top-level sections of the existing file that Config does not own (the
+// sections of removed features, such as "insight") are written back unchanged,
+// after the struct's own keys and sorted by name. A missing or unreadable file,
+// or one that is not a JSON object, is replaced by the struct alone.
 func (c *Config) SaveLocked(path string) error {
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
+	if kept := unownedSections(path); len(kept) > 0 {
+		data, err = appendSections(data, kept)
+		if err != nil {
+			return fmt.Errorf("keep unknown sections of %s: %w", path, err)
+		}
+	}
 	return WriteFileAtomic(path, data)
+}
+
+// ownedKeys returns the lower-cased json names of Config's top-level fields.
+func ownedKeys() map[string]bool {
+	t := reflect.TypeOf(Config{})
+	keys := make(map[string]bool, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		keys[strings.ToLower(name)] = true
+	}
+	return keys
+}
+
+// unownedSections reads the top-level keys of the JSON object at path that
+// Config does not own. A key counts as owned when it equals an owned name
+// case-insensitively, as encoding/json matches keys on Load. It returns nil
+// when the file cannot be read or is not a JSON object.
+func unownedSections(path string) map[string]json.RawMessage {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var all map[string]json.RawMessage
+	if json.Unmarshal(raw, &all) != nil {
+		return nil
+	}
+	owned := ownedKeys()
+	for key := range all {
+		if owned[strings.ToLower(key)] {
+			delete(all, key)
+		}
+	}
+	return all
+}
+
+// appendSections adds the kept sections, sorted by name, to the end of the
+// indented JSON object in data.
+func appendSections(data []byte, kept map[string]json.RawMessage) ([]byte, error) {
+	names := make([]string, 0, len(kept))
+	for name := range kept {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	out := bytes.TrimSuffix(data, []byte("\n}"))
+	if len(out) == len(data) {
+		return nil, errors.New("encoded config is not an indented object")
+	}
+	out = append([]byte(nil), out...)
+	for _, name := range names {
+		key, err := json.Marshal(name)
+		if err != nil {
+			return nil, fmt.Errorf("encode key %q: %w", name, err)
+		}
+		var value bytes.Buffer
+		if err := json.Indent(&value, kept[name], "  ", "  "); err != nil {
+			return nil, fmt.Errorf("indent section %q: %w", name, err)
+		}
+		out = append(out, ",\n  "...)
+		out = append(out, key...)
+		out = append(out, ": "...)
+		out = append(out, value.Bytes()...)
+	}
+	return append(out, "\n}"...), nil
 }
 
 // WriteFileAtomic replaces path through a unique temp file in the same

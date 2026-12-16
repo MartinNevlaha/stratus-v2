@@ -31,11 +31,8 @@ export interface ChangeSummary {
 }
 
 export interface WorkflowState {
-  review_generation?: number
-  runtime?: string
-  runtime_session_id?: string
   id: string
-  type: 'spec' | 'bug' | 'e2e'
+  type: 'spec' | 'bug'
   phase: string
   complexity: 'simple' | 'complex'
   delegated_agents: Record<string, string[]>
@@ -63,10 +60,6 @@ export interface Task {
 }
 
 export interface WorkflowAgent {
-  native_agent_id?: string
-  turn_id?: string
-  runtime?: string
-  usage_available?: boolean
   id: string
   workflow_id: string
   session_id: string
@@ -96,8 +89,6 @@ export interface TranscriptStep {
 }
 
 export interface AgentTranscript {
-  runtime?: string
-  usage_available?: boolean
   steps: TranscriptStep[]
   usage: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number } | null
 }
@@ -107,18 +98,7 @@ export interface MissionAgent extends WorkflowAgent {
   idle: boolean
 }
 
-export interface ReviewState {
-  status: 'awaiting' | 'running' | 'unverified' | 'outdated' | 'PASS' | 'FAIL'
-  agent_id?: string
-  must_fix: number
-  should_fix: number
-  suggestion: number
-  reviews: number
-  loops: number
-}
-
 export interface WorkflowAgentsResponse {
-  review?: ReviewState
   agents: WorkflowAgent[]
   conflicts: string[]
 }
@@ -128,33 +108,6 @@ export interface WorkflowDenial {
   hook?: string
   tool_name?: string
   agent_type?: string
-  reason?: string
-}
-
-export type DesignReviewState =
-  | 'none' | 'reviewing' | 'pass' | 'fail' | 'reworking' | 'waived' | 'exhausted'
-  | 'review_failed' | 'documents_missing' | 'documents_invalid' | 'inactive'
-
-// GET /api/workflows/{id}/design-review; `{enabled:false}` when the workflow has no gate.
-export interface DesignReviewStatus {
-  enabled: boolean
-  gated_transition?: 'design->governance' | 'plan->implement' | ''
-  state?: DesignReviewState
-  round?: number
-  max_rounds?: number
-  reviewer?: { id: string; role: string }
-  author?: { id: string; role: string }
-  docs?: { path: string; bytes: number }[]
-  doc_hash?: string
-  last_verdict?: string
-  last_review_task_id?: string
-  issues_excerpt?: string
-  waived?: boolean
-  message?: string
-  missing?: string[]
-  team_state?: string
-  reviewer_state?: string
-  stuck?: boolean
   reason?: string
 }
 
@@ -214,165 +167,6 @@ export interface VersionInfo {
   skipped_files: string[]
 }
 
-// Swarm types
-export interface SwarmMission {
-  id: string
-  workflow_id: string
-  title: string
-  status: 'planning' | 'active' | 'merging' | 'verifying' | 'complete' | 'failed' | 'aborted'
-  base_branch: string
-  merge_branch: string
-  strategy?: string
-  strategy_outcome?: string
-  created_at: string
-  updated_at: string
-}
-
-export interface SwarmWorker {
-  id: string
-  mission_id: string
-  agent_type: string
-  worktree_path: string
-  branch_name: string
-  status: 'pending' | 'active' | 'stale' | 'done' | 'failed' | 'killed'
-  session_id?: string
-  last_heartbeat: string
-  created_at: string
-  updated_at: string
-}
-
-export interface SwarmTicket {
-  id: string
-  mission_id: string
-  title: string
-  description: string
-  domain: string
-  priority: number
-  status: 'pending' | 'assigned' | 'in_progress' | 'done' | 'failed' | 'blocked'
-  worker_id?: string
-  depends_on: string
-  result: string
-  created_at: string
-  updated_at: string
-}
-
-export interface SwarmSignal {
-  id: string
-  mission_id: string
-  from_worker: string
-  to_worker: string
-  type: string
-  payload: string
-  read: boolean
-  created_at: string
-}
-
-export interface SwarmForgeEntry {
-  id: string
-  mission_id: string
-  worker_id: string
-  branch_name: string
-  status: 'pending' | 'merging' | 'merged' | 'conflict' | 'failed'
-  conflict_files: string
-  merged_at?: string
-  created_at: string
-}
-
-export interface SwarmFileReservation {
-  id: string
-  mission_id: string
-  worker_id: string
-  patterns: string
-  reason: string
-  created_at: string
-}
-
-export interface SwarmMissionDetail {
-  mission: SwarmMission
-  workers: SwarmWorker[]
-  tickets: SwarmTicket[]
-  forge: SwarmForgeEntry[]
-}
-
-export interface MissionHandoffGate {
-  name: string
-  verdict: string
-  content: string
-  revision: string
-  current: boolean
-}
-
-export interface MissionHandoffScreenshot {
-  id: string
-  revision: string
-  current: boolean
-  created_at: string
-  agent: string
-}
-
-export interface TeamHandoffMember {
-  id: string
-  role: string
-  branch: string
-  ahead: number
-  uncommitted: number
-}
-
-export interface TeamConflict {
-  member: string
-  branch: string
-  files: string[]
-  reason?: string
-}
-
-export interface TeamChecks {
-  gates: MissionHandoffGate[]
-  expected_gates?: string[]
-  checks_ok: boolean
-  revision: string
-  current: boolean
-}
-
-export interface TeamHandoff {
-  isolated: boolean
-  integration?: { dir_kind: string; branch: string; revision: string; dirty: boolean }
-  members: TeamHandoffMember[]
-  merged: string[]
-  conflicts: TeamConflict[]
-  failed?: TeamConflict[]
-  checks?: TeamChecks
-  review?: { verdict: string; revision: string; current: boolean; valid: boolean; reason?: string }
-  diff_stat?: { files_changed: number; lines_added: number; lines_removed: number }
-  warnings: string[]
-}
-
-export interface TeamIntegrationResult {
-  branch: string
-  revision: string
-  dirty: boolean
-  merged: string[]
-  conflicts: TeamConflict[]
-  failed?: TeamConflict[]
-  nothing_to_merge: string[]
-  warnings: string[]
-}
-
-export interface MissionHandoff {
-  mission_id: string
-  status: string
-  revision: string
-  dirty: boolean
-  dir_kind: 'integration' | 'project_root'
-  gates: MissionHandoffGate[]
-  expected_gates?: string[]
-  checks_ok: boolean
-  review?: { verdict: string; revision: string; current: boolean; valid: boolean; reason?: string }
-  diff_stat?: { files_changed: number; lines_added: number; lines_removed: number }
-  forge: { total: number; merged: number; pending: number; conflicts: number; failed: number }
-  screenshots: MissionHandoffScreenshot[]
-  warnings: string[]
-}
-
 // Agent & Skill types
 export interface AgentDef {
   name: string
@@ -381,7 +175,6 @@ export interface AgentDef {
   model?: string
   skills: string[]
   body: string
-  format: 'claude-code' | 'opencode'
   file_path: string
 }
 
@@ -398,13 +191,11 @@ export interface SkillDef {
 
 export interface AgentsResponse {
   claude_code: AgentDef[]
-  opencode: AgentDef[]
 }
 
 export interface AgentDetail {
   name: string
   claude_code?: AgentDef
-  opencode?: AgentDef
 }
 
 export interface SkillsResponse {
@@ -422,9 +213,7 @@ export interface RulesResponse {
   rules: RuleDef[]
 }
 
-export type PastItem =
-  | { kind: 'workflow'; data: WorkflowState }
-  | { kind: 'mission'; data: SwarmMission }
+export type PastItem = { kind: 'workflow'; data: WorkflowState }
 
 export interface PastItemsResponse {
   items: PastItem[]
@@ -446,60 +235,7 @@ export interface LLMConfig {
   min_request_interval_ms?: number
 }
 
-export interface InsightConfig {
-  enabled: boolean
-  interval: number
-  llm: LLMConfig
-}
-
-export interface SwarmEvidence {
-  id: string
-  ticket_id: string
-  mission_id: string
-  type: string
-  content: string
-  agent: string
-  verdict: string
-  created_at: string
-}
-
-export interface SolutionPattern {
-  id: string
-  problem_class: string
-  solution_pattern: string
-  repo_type: string
-  success_rate: number
-  occurrence_count: number
-  example_artifacts: string[]
-  confidence: number
-  first_seen: string
-  last_seen: string
-}
-
-export interface ProblemStats {
-  id: string
-  problem_class: string
-  repo_type: string
-  best_agent: string
-  best_workflow: string
-  success_rate: number
-  occurrence_count: number
-  avg_cycle_time: number
-  agents_success: Record<string, number>
-}
-
-export interface KBRecommendation {
-  solution: SolutionPattern | null
-  best_agent: string
-  agent_success_rate: number
-}
-
-export interface KBStats {
-  solution_patterns: number
-  problem_classes: number
-}
-
-// Self-Evolving System
+// Wiki
 
 export interface WikiPage {
   id: string
@@ -587,16 +323,13 @@ export interface OnboardingResult {
   tokens_used: number
   errors: string[]
   page_ids: string[]
-  asset_proposals: number
 }
 
 // Language
 export type Language = 'sk' | 'en'
 
 // Comms: cross-runtime agent messaging
-export type CommsRuntime = 'claude-code' | 'opencode' | 'codex'
-export type MessageKind = 'text' | 'done' | 'question' | 'task_assigned' | 'task_update' | 'task_done'
-export type SharedTaskStatus = 'open' | 'claimed' | 'done' | 'cancelled'
+export type CommsRuntime = 'claude-code' | 'codex'
 
 export interface Peer {
   session_key: string
@@ -615,9 +348,8 @@ export interface CommsMessage {
   from_handle: string
   from_runtime: string
   to: string
-  kind: MessageKind
+  kind: string // the server still lists old messages with removed kinds
   body: string
-  task_id?: number
   created_at: string
   recipients?: string[]
 }
@@ -627,45 +359,13 @@ export interface SendMessageResult {
   recipients: number
 }
 
-export interface SharedTask {
-  id: number
-  title: string
-  description: string
-  status: SharedTaskStatus
-  created_by: string
-  created_by_handle: string
-  assignee?: string
-  assignee_handle?: string
-  result: string
-  created_at: string
-  updated_at: string
-}
-
-export interface SharedTaskPatch {
-  actor: string
-  status?: SharedTaskStatus
-  result?: string
-  assignee?: string
-}
-
-export interface CiFailureRun {
-  run_id: number
-  url: string
-  workflow: string
-  title: string
-  head_sha: string
-  branch: string
-  conclusion: string
-  created_at: string
-}
-
-export interface CiFailureResponse {
-  available: boolean
-  reason?: string
-  note?: string
-  failure: CiFailureRun | null
-  local?: { head_sha: string; head_matches: boolean; dirty: boolean }
-  log_excerpt?: string
-  draft?: { title: string; task_text: string }
-  warnings: string[]
+// GET /api/retrieve/status, vexor_index (api.VexorIndexStatus); also the vexor_index WebSocket event
+export interface VexorIndexStatus {
+  indexing: boolean
+  pending: boolean // files changed since the last run started
+  last_started_at?: string
+  last_duration_ms?: number
+  last_error?: string
+  next_run_at?: string // only while pending
+  interval_min: number
 }

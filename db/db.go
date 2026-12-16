@@ -187,71 +187,11 @@ func (d *DB) migrateWikiPagesWorkflowColumns() error {
 var migrations = []string{
 	`ALTER TABLE peers ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE peers ADD COLUMN project_root TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE shared_tasks ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE messages ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS idx_peers_project ON peers(project_id)`,
 	`ALTER TABLE workflow_agents ADD COLUMN native_agent_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workflow_agents ADD COLUMN turn_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workflow_agents ADD COLUMN review_generation INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE missions ADD COLUMN strategy TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE missions ADD COLUMN strategy_outcome TEXT NOT NULL DEFAULT '{}'`,
-	`CREATE INDEX IF NOT EXISTS idx_insight_events_source ON insight_events(source)`,
-	`
-CREATE TABLE IF NOT EXISTS openclaw_state (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    last_analysis TEXT NOT NULL,
-    next_analysis TEXT NOT NULL,
-    patterns_detected INTEGER DEFAULT 0,
-    proposals_generated INTEGER DEFAULT 0,
-    proposals_accepted INTEGER DEFAULT 0,
-    acceptance_rate REAL DEFAULT 0,
-    model_version TEXT NOT NULL DEFAULT 'v1',
-    config_json TEXT,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M-%fZ', 'now'))
-)`,
-	`
-CREATE TABLE IF NOT EXISTS openclaw_patterns (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    pattern_type TEXT NOT NULL,
-    pattern_name TEXT NOT NULL,
-    description TEXT NOT NULL,
-    frequency INTEGER DEFAULT 1,
-    confidence REAL NOT NULL,
-    examples_json TEXT,
-    metadata_json TEXT,
-    last_seen TEXT NOT NULL,
-    first_seen TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-)`,
-	`CREATE INDEX IF NOT EXISTS idx_openclaw_patterns_type ON openclaw_patterns(pattern_type)`,
-	`CREATE INDEX IF NOT EXISTS idx_openclaw_patterns_confidence ON openclaw_patterns(confidence DESC)`,
-	`
-CREATE TABLE IF NOT EXISTS openclaw_feedback (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    proposal_id TEXT NOT NULL,
-    feedback_type TEXT NOT NULL,
-    reason TEXT,
-    impact_score REAL,
-    measured_at TEXT,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    FOREIGN KEY (proposal_id) REFERENCES proposals(id)
-)`,
-	`CREATE INDEX IF NOT EXISTS idx_openclaw_feedback_proposal ON openclaw_feedback(proposal_id)`,
-	`
-CREATE TABLE IF NOT EXISTS openclaw_analyses (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    analysis_type TEXT NOT NULL,
-    scope TEXT,
-    findings_json TEXT NOT NULL,
-    recommendations_json TEXT,
-    patterns_found INTEGER DEFAULT 0,
-    proposals_created INTEGER DEFAULT 0,
-    execution_time_ms INTEGER,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-)`,
-	`CREATE INDEX IF NOT EXISTS idx_openclaw_analyses_type ON openclaw_analyses(analysis_type)`,
-	`CREATE INDEX IF NOT EXISTS idx_openclaw_analyses_created ON openclaw_analyses(created_at DESC)`,
 	`
 -- Rebuild FTS5 index with trigram tokenizer
 DROP TABLE IF EXISTS docs_fts;
@@ -263,42 +203,6 @@ CREATE VIRTUAL TABLE docs_fts USING fts5(
 INSERT INTO docs_fts(rowid, title, content, doc_type)
 SELECT id, title, content, doc_type FROM docs;
 `,
-	// Swarm: bounded retry discipline
-	`ALTER TABLE tickets ADD COLUMN revision_count INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE tickets ADD COLUMN rejection_count INTEGER NOT NULL DEFAULT 0`,
-	// Swarm: evidence tracking
-	`CREATE TABLE IF NOT EXISTS swarm_evidence (
-		id          TEXT PRIMARY KEY,
-		ticket_id   TEXT NOT NULL,
-		mission_id  TEXT NOT NULL,
-		type        TEXT NOT NULL,
-		content     TEXT NOT NULL DEFAULT '',
-		agent       TEXT NOT NULL DEFAULT '',
-		verdict     TEXT NOT NULL DEFAULT '',
-		created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_swarm_evidence_ticket ON swarm_evidence(ticket_id)`,
-	`CREATE INDEX IF NOT EXISTS idx_swarm_evidence_mission ON swarm_evidence(mission_id)`,
-	// Swarm: guardrails tracking
-	`CREATE TABLE IF NOT EXISTS swarm_guardrails (
-		worker_id        TEXT PRIMARY KEY,
-		mission_id       TEXT NOT NULL,
-		tool_calls       INTEGER NOT NULL DEFAULT 0,
-		last_tool        TEXT NOT NULL DEFAULT '',
-		repetition_count INTEGER NOT NULL DEFAULT 0,
-		started_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-		updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-	)`,
-	// v2 migrations: additive columns on existing tables
-	`ALTER TABLE tickets ADD COLUMN files TEXT NOT NULL DEFAULT '[]'`,
-	`ALTER TABLE missions ADD COLUMN verifying_since TEXT NOT NULL DEFAULT ''`,
-	// v4 migrations: evolution-loop dual-write columns on insight_proposals
-	`ALTER TABLE insight_proposals ADD COLUMN wiki_page_id TEXT NULL REFERENCES wiki_pages(id)`,
-	`ALTER TABLE insight_proposals ADD COLUMN idempotency_hash TEXT NULL`,
-	`ALTER TABLE insight_proposals ADD COLUMN last_seen_at INTEGER NULL`,
-	`ALTER TABLE insight_proposals ADD COLUMN signal_refs TEXT NOT NULL DEFAULT '[]'`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_insight_proposals_idempotency ON insight_proposals(idempotency_hash) WHERE idempotency_hash IS NOT NULL`,
-	`CREATE INDEX IF NOT EXISTS idx_insight_proposals_type_last_seen ON insight_proposals(type, last_seen_at)`,
 	// wiki second-brain: workflow-scoped pages
 	`ALTER TABLE wiki_pages ADD COLUMN workflow_id TEXT`,
 	`ALTER TABLE wiki_pages ADD COLUMN feature_slug TEXT`,
@@ -306,8 +210,6 @@ SELECT id, title, content, doc_type FROM docs;
 	`ALTER TABLE workflow_agents ADD COLUMN tokens_in INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE workflow_agents ADD COLUMN tokens_out INTEGER NOT NULL DEFAULT 0`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS wiki_pages_workflow_uniq ON wiki_pages(workflow_id, feature_slug) WHERE workflow_id IS NOT NULL`,
-	// swarm evidence: the commit the evidence was produced against (NULL for legacy rows)
-	`ALTER TABLE swarm_evidence ADD COLUMN revision TEXT`,
 }
 
 func isMigrationError(err error) bool {

@@ -21,13 +21,13 @@ const workflowStopPhaseComplete = "complete"
 
 // WorkflowStopGuard fires when the coordinator ends its turn.
 //
-// The failure it exists to catch: a spec/bug/e2e/swarm coordinator finishes a step
+// The failure it exists to catch: a spec/bug coordinator finishes a step
 // (a phase transition, an agent result, a task) and ends its turn with a status
 // summary instead of starting the next step. The workflow sits mid-phase until a
 // human types "continue". While this session owns an unfinished workflow and the
 // model is not waiting for the user, the model is redirected to keep going.
 //
-// FAIL-OPEN by design, like TeammateIdle: a check that cannot read its input must
+// FAIL-OPEN by design: a check that cannot read its input must
 // never wedge a live agent. It is also deliberately narrow — it only judges
 // workflows registered for THIS session, never the single-workflow fallback that
 // PhaseGuard uses for write guards, because nudging an unrelated session into a

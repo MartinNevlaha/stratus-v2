@@ -132,3 +132,29 @@ func TestHandleUpdateSkill_KeepsUnmanagedFrontmatter(t *testing.T) {
 		}
 	}
 }
+
+// Only the Claude Code agent format exists: creating an agent writes .claude/agents and
+// nothing under .opencode, and the list answers with claude_code only.
+func TestHandleCreateAgent_WritesOnlyClaudeCodeAgent(t *testing.T) {
+	root := t.TempDir()
+	server := &Server{projectRoot: root}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agents", strings.NewReader(`{"name":"helper","description":"Helps"}`))
+	w := httptest.NewRecorder()
+	server.handleCreateAgent(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude", "agents", "helper.md")); err != nil {
+		t.Errorf("agent file missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".opencode")); err == nil {
+		t.Error(".opencode was created")
+	}
+
+	w = httptest.NewRecorder()
+	server.handleListAgents(w, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+	if !strings.Contains(w.Body.String(), `"claude_code"`) || strings.Contains(w.Body.String(), "opencode") {
+		t.Errorf("list response = %s", w.Body.String())
+	}
+}

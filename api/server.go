@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"log"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -15,15 +13,11 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/events"
-	"github.com/MartinNevlaha/stratus-v2/insight"
 	insightllm "github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/onboarding"
-	"github.com/MartinNevlaha/stratus-v2/internal/insight/product_intelligence"
 	wiki_engine "github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
+	"github.com/MartinNevlaha/stratus-v2/internal/wikihost"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
-	"github.com/MartinNevlaha/stratus-v2/swarm"
-	"github.com/MartinNevlaha/stratus-v2/teamruntime"
-	"github.com/MartinNevlaha/stratus-v2/teams"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
 )
@@ -31,22 +25,6 @@ import (
 const emitEventTimeout = 5 * time.Second
 
 type Server struct {
-	teamEvidenceMu       sync.Mutex
-	designMu             sync.Mutex // serializes design review steps; see designStep
-	teamAttachmentJoinMu sync.Mutex
-	teamAttachmentsMu    sync.Mutex
-	teamAttachments      map[string]*teamAttachmentBroker
-
-	teams        *teams.Manager
-	teamAdapters map[string]teams.Adapter
-	teamsErr     error
-	teamChecks   teamChecksCache
-	gateRuns     teamChecksCache // swarm missions whose quality gates are running, keyed by mission id
-
-	// ciExec runs git/gh for the GitHub CI endpoint; nil means real exec (tests inject a stub).
-	ciExec  ciExecFunc
-	ciGuard ciGuardState // one CI check at a time plus a short cache
-
 	// idleThrottle limits idle_prompt "waiting" broadcasts so a finished turn per prompt
 	// does not toast every time; its zero value is ready to use.
 	idleThrottle waitingThrottle
@@ -63,20 +41,16 @@ type Server struct {
 	sttStartMu    sync.Mutex // one recovery at a time
 	staticFiles   fs.FS
 	version       string
-	syncedVersion string   // version when assets were last refreshed to disk
-	skippedFiles  []string // asset files skipped in last refresh (user-customized)
-	swarm         *swarm.Store
-	insight       *insight.Engine
+	syncedVersion string         // version when assets were last refreshed to disk
+	skippedFiles  []string       // asset files skipped in last refresh (user-customized)
+	wiki          *wikihost.Host // nil when wiki.enabled is false
 	eventBus      events.EventBus
-	piEngine      *product_intelligence.Engine
 	llmClient     insightllm.Client // shared LLM client for wiki link suggestions
 	cfg           *config.Config    // pointer so config updates are reflected
 	vaultSync     *wiki_engine.VaultSync
 	vaultSyncMu   sync.RWMutex // guards vaultSync (rebuilt when vault_path changes)
 
-	dirtyFiles map[string]struct{}
-	dirtyMu    sync.Mutex
-	dirtyCh    chan struct{}
+	indexSched *indexScheduler // runs the Vexor reindex at most once per interval
 
 	updateMu  sync.Mutex
 	rebuildMu sync.Mutex
@@ -100,8 +74,6 @@ func NewServer(
 	version string,
 	syncedVersion string,
 	skippedFiles []string,
-	swarmStore *swarm.Store,
-	insightEngine *insight.Engine,
 	cfg *config.Config,
 ) *Server {
 	s := &Server{
@@ -117,35 +89,15 @@ func NewServer(
 		version:       version,
 		syncedVersion: syncedVersion,
 		skippedFiles:  skippedFiles,
-		swarm:         swarmStore,
-		insight:       insightEngine,
 		cfg:           cfg,
 		vaultSync:     newVaultSyncForConfig(cfg, database),
-		dirtyFiles:    make(map[string]struct{}),
-		dirtyCh:       make(chan struct{}, 1),
 	}
-	s.teamAdapters = teamruntime.Adapters()
-	s.teams, s.teamsErr = teams.NewManager(database.SQL(), s.teamAdapters, func() {
-		if err := s.syncManagedTeamState(); err != nil {
-			log.Printf("team evidence: %v", err)
-		}
-		if s.hub != nil {
-			s.hub.BroadcastJSON("team_updated", map[string]any{})
-		}
-	})
-	if s.teams != nil {
-		s.teams.SetRevisionValidator(func(root, revision string) bool {
-			current, err := teamCodeRevision(root)
-			return err == nil && current == revision
-		})
-		s.teams.SetWorkspaceProvider(newGitWorkspaces())
-		s.teams.SetBriefBuilder(s.buildBrief)
-		s.setupDesignReview()
-	}
-	if s.teamsErr != nil {
-		log.Printf("teams unavailable: %v", s.teamsErr)
-	}
-	go s.indexWorker()
+	s.indexSched = newIndexScheduler(
+		cfg.Vexor.IndexInterval(),
+		func(context.Context) error { return s.vexor.Index(nil) },
+		func(st VexorIndexStatus) { s.hub.BroadcastJSON("vexor_index", st) },
+	)
+	go s.indexSched.Run(context.Background())
 	return s
 }
 
@@ -182,6 +134,12 @@ func (s *Server) rebuildVaultSync() {
 	s.vaultSync = newVaultSyncForConfig(s.cfg, s.db)
 }
 
+// SetWikiHost sets the wiki runtime behind the wiki query, ingest and cluster
+// endpoints. Leave it unset when wiki.enabled is false.
+func (s *Server) SetWikiHost(h *wikihost.Host) {
+	s.wiki = h
+}
+
 // SetSTTStarter sets how a transcription that finds the STT endpoint down
 // starts it again.
 func (s *Server) SetSTTStarter(start func()) {
@@ -194,17 +152,13 @@ func (s *Server) SetLLMClient(c insightllm.Client) {
 	s.llmClient = c
 }
 
-// markDirty adds file paths to the dirty set and signals the index worker.
-func (s *Server) markDirty(paths []string) {
-	s.dirtyMu.Lock()
-	for _, p := range paths {
-		s.dirtyFiles[p] = struct{}{}
+// markDirty tells the index scheduler that files changed. The scheduler decides
+// when to reindex; paths are not tracked because vexor reindexes the whole project.
+func (s *Server) markDirty(_ []string) {
+	if s.indexSched == nil || !s.vexor.Available() {
+		return
 	}
-	s.dirtyMu.Unlock()
-	select {
-	case s.dirtyCh <- struct{}{}:
-	default:
-	}
+	s.indexSched.MarkDirty()
 }
 
 func (s *Server) emitEvent(eventType events.EventType, source string, payload map[string]any) {
@@ -224,77 +178,9 @@ func (s *Server) SetEventBus(bus events.EventBus) {
 	}
 }
 
-func (s *Server) SetProductIntelligenceEngine(engine *product_intelligence.Engine) {
-	s.piEngine = engine
-}
-
-func (s *Server) indexWorker() {
-	const quietPeriod = 5 * time.Second
-	const maxBatch = 20
-	const maxBackoff = 30 * time.Minute
-
-	var consecutiveErrors int
-
-	for {
-		<-s.dirtyCh
-
-		if consecutiveErrors > 0 {
-			backoff := time.Duration(1<<min(consecutiveErrors, 5)) * time.Minute
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
-			log.Printf("vexor reindex: backing off %v after %d consecutive errors", backoff, consecutiveErrors)
-			select {
-			case <-time.After(backoff):
-			case <-s.dirtyCh:
-			}
-		}
-
-		timer := time.NewTimer(quietPeriod)
-	debounce:
-		for {
-			select {
-			case <-s.dirtyCh:
-				if !timer.Stop() {
-					<-timer.C
-				}
-				timer.Reset(quietPeriod)
-			case <-timer.C:
-				break debounce
-			}
-		}
-
-		s.dirtyMu.Lock()
-		files := make([]string, 0, len(s.dirtyFiles))
-		for f := range s.dirtyFiles {
-			files = append(files, f)
-		}
-		s.dirtyFiles = make(map[string]struct{})
-		s.dirtyMu.Unlock()
-
-		if len(files) == 0 || !s.vexor.Available() {
-			continue
-		}
-		if len(files) > maxBatch {
-			files = nil
-		}
-		if err := s.vexor.Index(files); err != nil {
-			consecutiveErrors++
-			log.Printf("vexor reindex: %v (error %d/%d)", err, consecutiveErrors, 5)
-		} else {
-			if consecutiveErrors > 0 {
-				log.Printf("vexor reindex: recovered after %d errors", consecutiveErrors)
-			}
-			consecutiveErrors = 0
-		}
-	}
-}
-
 // Handler builds and returns the HTTP handler.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-
-	s.registerTeamRoutes(mux)
 
 	// Health
 	mux.HandleFunc("GET /api/health", s.handleHealth)
@@ -311,7 +197,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
 	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 
-	// Comms: cross-runtime agent messaging + shared task board
+	// Comms: cross-runtime agent messaging
 	mux.HandleFunc("POST /api/peers", s.handleRegisterPeer)
 	mux.HandleFunc("GET /api/peers", s.handleListPeers)
 	mux.HandleFunc("PATCH /api/peers/{key}", s.handleRenamePeer)
@@ -320,15 +206,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/peers/{key}/inbox/wait", s.handleWaitInbox)
 	mux.HandleFunc("POST /api/messages", s.handleSendMessage)
 	mux.HandleFunc("GET /api/messages", s.handleListMessages)
-	mux.HandleFunc("POST /api/shared-tasks", s.handleCreateSharedTask)
-	mux.HandleFunc("GET /api/shared-tasks", s.handleListSharedTasks)
-	mux.HandleFunc("PATCH /api/shared-tasks/{id}", s.handleUpdateSharedTask)
 
 	// Retrieval
 	mux.HandleFunc("GET /api/retrieve", s.handleRetrieve)
 	mux.HandleFunc("GET /api/retrieve/status", s.handleRetrieveStatus)
 	mux.HandleFunc("POST /api/retrieve/index", s.handleReIndex)
 	mux.HandleFunc("POST /api/retrieve/dirty", s.handleMarkDirty)
+	mux.HandleFunc("POST /api/retrieve/vexor-index", s.handleVexorIndexNow)
 
 	// Orchestration
 	mux.HandleFunc("GET /api/past", s.handleListPast)
@@ -361,10 +245,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/workflows/{id}/comparison", s.handleRunComparison)
 	mux.HandleFunc("GET /api/workflow-agents/attention", s.handleAttention)
 	mux.HandleFunc("POST /api/workflow-agents/events", s.handleWorkflowAgentEvent)
-	mux.HandleFunc("POST /api/integrations/codex/events", s.handleCodexEvent)
-	mux.HandleFunc("GET /api/integrations/codex/agents/role", s.handleCodexAgentRole)
-	mux.HandleFunc("GET /api/integrations/codex/workflows", s.handleCodexWorkflows)
-	mux.HandleFunc("GET /api/integrations/github/ci/failure", s.handleGitHubCIFailure)
 	mux.HandleFunc("PUT /api/workflow-agents/{id}/status", s.handleSetWorkflowAgentStatus)
 
 	// System
@@ -374,74 +254,6 @@ func (s *Server) Handler() http.Handler {
 	// STT
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)
 	mux.HandleFunc("GET /api/stt/status", s.handleSTTStatus)
-
-	// Swarm
-	mux.HandleFunc("POST /api/swarm/missions", s.handleCreateMission)
-	mux.HandleFunc("GET /api/swarm/missions", s.handleListMissions)
-	mux.HandleFunc("GET /api/swarm/missions/{id}", s.handleGetMission)
-	mux.HandleFunc("PUT /api/swarm/missions/{id}/status", s.handleUpdateMissionStatus)
-	mux.HandleFunc("DELETE /api/swarm/missions/{id}", s.handleDeleteMission)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/workers", s.handleSpawnWorker)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/workers", s.handleListWorkers)
-	mux.HandleFunc("POST /api/swarm/workers/{id}/heartbeat", s.handleWorkerHeartbeat)
-	mux.HandleFunc("PUT /api/swarm/workers/{id}/status", s.handleUpdateWorkerStatus)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/tickets", s.handleCreateTicket)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/tickets/batch", s.handleBatchCreateTickets)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/tickets", s.handleListTickets)
-	mux.HandleFunc("PUT /api/swarm/tickets/{id}/status", s.handleUpdateTicketStatus)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/dispatch", s.handleSwarmDispatch)
-	mux.HandleFunc("POST /api/swarm/signals", s.handleSendSignal)
-	mux.HandleFunc("GET /api/swarm/workers/{id}/signals", s.handlePollSignals)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/signals", s.handleListMissionSignals)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/forge", s.handleSubmitToForge)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/forge", s.handleListForgeEntries)
-	mux.HandleFunc("PUT /api/swarm/forge/{id}/status", s.handleUpdateForgeEntry)
-	mux.HandleFunc("POST /api/swarm/forge/submit", s.handleSubmitToForgeByWorker)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/forge/execute", s.handleExecuteForge)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/preview", s.handleCreatePreviewWorktree)
-	mux.HandleFunc("GET /api/swarm/workers/{id}", s.handleGetWorker)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/files", s.handleListMissionFiles)
-	mux.HandleFunc("POST /api/swarm/files/reserve", s.handleReserveFiles)
-	mux.HandleFunc("POST /api/swarm/files/release", s.handleReleaseFiles)
-	mux.HandleFunc("POST /api/swarm/files/check", s.handleCheckFileConflicts)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/checkpoint", s.handleSaveCheckpoint)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/checkpoint/latest", s.handleGetLatestCheckpoint)
-	mux.HandleFunc("PUT /api/swarm/missions/{id}/strategy-outcome", s.handleUpdateStrategyOutcome)
-	mux.HandleFunc("POST /api/swarm/tickets/{id}/evidence", s.handleRecordEvidence)
-	mux.HandleFunc("GET /api/swarm/tickets/{id}/evidence", s.handleListTicketEvidence)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/evidence", s.handleListMissionEvidence)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/handoff", s.handleMissionHandoff)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/screenshots/{evidenceId}", s.handleMissionScreenshot)
-	mux.HandleFunc("POST /api/swarm/guardrails/track", s.handleTrackToolCall)
-	mux.HandleFunc("GET /api/swarm/workers/{id}/guardrails", s.handleGetGuardrail)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/drift", s.handleCheckDrift)
-
-	// Insight
-	mux.HandleFunc("GET /api/insight/config", s.handleGetInsightConfig)
-	mux.HandleFunc("PUT /api/insight/config", s.handleUpdateInsightConfig)
-	mux.HandleFunc("GET /api/insight/proposals", s.handleGetInsightProposals)
-	mux.HandleFunc("POST /api/insight/proposals", s.handleCreateInsightProposal)
-	mux.HandleFunc("GET /api/insight/proposals/{id}", s.handleGetInsightProposal)
-	mux.HandleFunc("PATCH /api/insight/proposals/{id}/status", s.handleUpdateInsightProposalStatus)
-
-	// Insight LLM
-	mux.HandleFunc("POST /api/insight/llm/test", s.handleTestLLMConnection)
-
-	// Product Intelligence
-	mux.HandleFunc("GET /api/pi/projects", s.handlePIListProjects)
-	mux.HandleFunc("POST /api/pi/projects", s.handlePIRegisterProject)
-	mux.HandleFunc("GET /api/pi/projects/{id}", s.handlePIGetProject)
-	mux.HandleFunc("DELETE /api/pi/projects/{id}", s.handlePIDeleteProject)
-	mux.HandleFunc("POST /api/pi/projects/{id}/analyze", s.handlePIAnalyzeProject)
-	mux.HandleFunc("GET /api/pi/projects/{id}/features", s.handlePIGetProjectFeatures)
-	mux.HandleFunc("GET /api/pi/projects/{id}/gaps", s.handlePIGetProjectGaps)
-	mux.HandleFunc("GET /api/pi/projects/{id}/proposals", s.handlePIGetProjectProposals)
-	mux.HandleFunc("GET /api/pi/proposals/{id}", s.handlePIGetProposal)
-	mux.HandleFunc("POST /api/pi/proposals/{id}/accept", s.handlePIAcceptProposal)
-	mux.HandleFunc("POST /api/pi/proposals/{id}/reject", s.handlePIRejectProposal)
-	mux.HandleFunc("GET /api/pi/market-features", s.handlePIGetMarketFeatures)
-	mux.HandleFunc("POST /api/pi/market-research/refresh", s.handlePIRefreshMarketResearch)
-	mux.HandleFunc("GET /api/pi/dashboard", s.handlePIGetDashboard)
 
 	// Agents
 	mux.HandleFunc("GET /api/agents", s.handleListAgents)
@@ -495,13 +307,6 @@ func (s *Server) Handler() http.Handler {
 	// Onboarding
 	mux.HandleFunc("POST /api/onboard", s.handleOnboard)
 	mux.HandleFunc("GET /api/onboard/status", s.handleOnboardStatus)
-	mux.HandleFunc("POST /api/onboarding/propose-assets", s.handleProposeAssets)
-
-	// Knowledge Base
-	mux.HandleFunc("GET /api/kb/solutions", s.handleListKBSolutions)
-	mux.HandleFunc("GET /api/kb/problems", s.handleListKBProblems)
-	mux.HandleFunc("GET /api/kb/recommend", s.handleKBRecommend)
-	mux.HandleFunc("GET /api/kb/stats", s.handleKBStats)
 
 	// Global config
 	mux.HandleFunc("GET /api/config/language", s.handleGetLanguage)
@@ -524,7 +329,7 @@ func (s *Server) Handler() http.Handler {
 	// Static files (embedded Svelte SPA) with SPA fallback to index.html
 	mux.Handle("/", s.spaHandler())
 
-	return corsMiddleware(s.managedTeamGuard(mux))
+	return corsMiddleware(mux)
 }
 
 // ListenAndServe starts the HTTP server on loopback.
@@ -539,23 +344,21 @@ func (s *Server) ListenAndServe(port int) error {
 
 // Serve starts the HTTP server on an existing listener.
 func (s *Server) Serve(ln net.Listener) error {
-	if s.teams != nil {
-		if exe, err := os.Executable(); err == nil {
-			_, port, err := net.SplitHostPort(ln.Addr().String())
-			if err == nil {
-				s.teams.SetRuntimeConfig(exe, "http://127.0.0.1:"+port)
-			}
-		}
-	}
 	return http.Serve(ln, localOnly(s.Handler()))
 }
 
 // spaHandler serves the embedded Svelte frontend. For any path that doesn't
 // correspond to a real file (e.g. /memory, /retrieval), it falls back to
-// index.html so the client-side router can take over.
+// index.html so the client-side router can take over. A path under /api/ that no
+// route matched is not a page: it answers 404 JSON, so a removed or mistyped
+// endpoint is never mistaken for the dashboard.
 func (s *Server) spaHandler() http.Handler {
 	fileServer := http.FileServer(http.FS(s.staticFiles))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			jsonErr(w, http.StatusNotFound, "not found")
+			return
+		}
 		if s.cfg != nil && s.cfg.DevMode {
 			http.Error(w, "dev mode: frontend served by vite on :5173", http.StatusNotFound)
 			return

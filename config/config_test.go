@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 // TestConfig_LanguageDefault verifies that the default language is "en".
@@ -80,5 +81,35 @@ func TestLoad_DevMode(t *testing.T) {
 				t.Errorf("DevMode = %v, want %v (STRATUS_DEV=%q set=%v)", cfg.DevMode, tc.wantDev, tc.value, tc.set)
 			}
 		})
+	}
+}
+
+// TestLoad_IgnoresRemovedSections requires that a .stratus.json written for a build that
+// still had Insight and managed teams loads: the sections of removed features are
+// skipped, and the daily token budget under "evolution" is still honoured.
+func TestLoad_IgnoresRemovedSections(t *testing.T) {
+	cfg := loadWithJSON(t, `{
+		"insight": {"enabled": true, "interval": 3600, "max_proposals": 5},
+		"managed_team": {"enabled": true},
+		"evolution": {"daily_token_budget": 2500000}
+	}`)
+	if cfg.DailyTokenBudget != 2500000 {
+		t.Errorf("DailyTokenBudget = %d, want 2500000 from the legacy evolution key", cfg.DailyTokenBudget)
+	}
+}
+
+func TestVexorConfig_IndexIntervalDefaults(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, n := range []int{0, -5} {
+		got := VexorConfig{IndexIntervalMin: n}.IndexInterval()
+		if got != 30*time.Minute {
+			t.Errorf("IndexIntervalMin=%d: IndexInterval() = %v, want 30m", n, got)
+		}
+	}
+	if got := (VexorConfig{IndexIntervalMin: 7}).IndexInterval(); got != 7*time.Minute {
+		t.Errorf("IndexIntervalMin=7: IndexInterval() = %v, want 7m", got)
+	}
+	if got := Default().Vexor.IndexIntervalMin; got != 30 {
+		t.Errorf("Default().Vexor.IndexIntervalMin = %d, want 30", got)
 	}
 }

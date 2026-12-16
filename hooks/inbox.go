@@ -1,6 +1,6 @@
 package hooks
 
-// Inbox delivers messages from other agent sessions (Claude Code, OpenCode, Codex) into
+// Inbox delivers messages from other agent sessions (Claude Code, Codex) into
 // this Claude Code session. It runs on UserPromptSubmit and PostToolUse, so a message
 // reaches the model on its next prompt or tool call. Fail-open: any error adds nothing.
 func Inbox(event HookEvent) Decision {

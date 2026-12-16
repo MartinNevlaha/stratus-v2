@@ -57,44 +57,30 @@
   let ruleSearch = $state('')
 
   let selectedSkillsForAssignment = $state<string[]>([])
-  let agentFilter = $state<'all' | 'claude_code' | 'opencode'>('all')
 
   let showSkillPicker = $state(false)
   let showSkillCreatorLauncher = $state(false)
-  let skillCreatorTarget = $state<'claude_code' | 'opencode'>('claude_code')
   let skillCreatorCopied = $state(false)
 
   function copySkillCreatorCommand() {
-    const cmd = skillCreatorTarget === 'claude_code' ? 'claude /skill-creator' : 'opencode /skill-creator'
-    navigator.clipboard.writeText(cmd)
+    navigator.clipboard.writeText('claude /skill-creator')
     skillCreatorCopied = true
     setTimeout(() => { skillCreatorCopied = false }, 2000)
   }
 
   let showAgentPicker = $state(false)
   let showAgentCreatorLauncher = $state(false)
-  let agentCreatorTarget = $state<'claude_code' | 'opencode'>('claude_code')
   let agentCreatorCopied = $state(false)
 
   function copyAgentCreatorCommand() {
-    const cmd = agentCreatorTarget === 'claude_code' ? 'claude /create-agent' : 'opencode /create-agent'
-    navigator.clipboard.writeText(cmd)
+    navigator.clipboard.writeText('claude /create-agent')
     agentCreatorCopied = true
     setTimeout(() => { agentCreatorCopied = false }, 2000)
   }
 
   let allAgentNames = $derived.by(() => {
     if (!agents) return []
-    const names = new Set<string>()
-    agents.claude_code?.forEach(a => names.add(a.name))
-    agents.opencode?.forEach(a => names.add(a.name))
-    return Array.from(names).sort()
-  })
-
-  let filteredAgentNames = $derived.by(() => {
-    if (agentFilter === 'all') return allAgentNames
-    if (agentFilter === 'claude_code') return allAgentNames.filter(n => !!getAgentDef(n, 'claude_code'))
-    return allAgentNames.filter(n => !!getAgentDef(n, 'opencode'))
+    return Array.from(new Set((agents.claude_code ?? []).map(a => a.name))).sort()
   })
 
   let filteredSkills = $derived.by(() => {
@@ -113,18 +99,12 @@
     )
   })
 
-  function getAgentDef(name: string, format: 'claude_code' | 'opencode'): AgentDef | undefined {
-    if (!agents) return undefined
-    const list = format === 'claude_code' ? agents.claude_code : agents.opencode
-    return list?.find(a => a.name === name)
+  function getAgentDef(name: string): AgentDef | undefined {
+    return agents?.claude_code?.find(a => a.name === name)
   }
 
   function getSkillNamesForAgent(name: string): string[] {
-    const cc = getAgentDef(name, 'claude_code')
-    const oc = getAgentDef(name, 'opencode')
-    const ccSkills = cc?.skills ?? []
-    const ocSkills = oc?.skills ?? []
-    return Array.from(new Set([...ccSkills, ...ocSkills])).sort()
+    return Array.from(new Set(getAgentDef(name)?.skills ?? [])).sort()
   }
 
   async function loadData() {
@@ -138,7 +118,7 @@
       console.error('Failed to load data:', e)
       error = e.message || 'Failed to load data'
       if (!agents) {
-        agents = { claude_code: [], opencode: [] }
+        agents = { claude_code: [] }
       }
     } finally {
       loading = false
@@ -226,9 +206,7 @@
   }
 
   function startEditAgent(name: string) {
-    const cc = getAgentDef(name, 'claude_code')
-    const oc = getAgentDef(name, 'opencode')
-    const primary = cc ?? oc
+    const primary = getAgentDef(name)
     if (!primary) return
     editAgent = {
       name: primary.name,
@@ -384,19 +362,6 @@
           Rules ({rules.length})
         </button>
       </div>
-      {#if activeView === 'agents'}
-        <div class="format-filter">
-          <button class:active={agentFilter === 'all'} onclick={() => (agentFilter = 'all')}>
-            All ({allAgentNames.length})
-          </button>
-          <button class:active={agentFilter === 'claude_code'} onclick={() => (agentFilter = 'claude_code')}>
-            <span class="badge cc">CC</span> Claude Code
-          </button>
-          <button class:active={agentFilter === 'opencode'} onclick={() => (agentFilter = 'opencode')}>
-            <span class="badge oc">OC</span> OpenCode
-          </button>
-        </div>
-      {/if}
       <div class="actions">
         {#if activeView === 'agents'}
           <button class="btn-primary" onclick={() => (showAgentPicker = true)}>+ New Agent</button>
@@ -411,10 +376,9 @@
     <!-- AGENTS VIEW -->
     <div hidden={activeView !== 'agents'}>
       <div class="agents-grid">
-        {#each filteredAgentNames as name (name)}
-          {@const ccAgent = getAgentDef(name, 'claude_code')}
-          {@const ocAgent = getAgentDef(name, 'opencode')}
-          {@const primary = ccAgent ?? ocAgent}
+        {#each allAgentNames as name (name)}
+          {@const ccAgent = getAgentDef(name)}
+          {@const primary = ccAgent}
           {@const agentSkills = getSkillNamesForAgent(name)}
           {@const isConfirm = confirmDelete === name && confirmDeleteType === 'agent'}
           <div class="agent-card" class:selected={selectedAgent === name}>
@@ -425,14 +389,8 @@
                   {#if ccAgent}
                     <span class="badge cc" title="Claude Code">CC</span>
                   {/if}
-                  {#if ocAgent}
-                    <span class="badge oc" title="OpenCode">OC</span>
-                  {/if}
                   {#if ccAgent?.model}
                     <span class="badge model" title="Claude Code model">{ccAgent.model}</span>
-                  {/if}
-                  {#if ocAgent?.model && ocAgent.model !== ccAgent?.model}
-                    <span class="badge model oc-model" title="OpenCode model">{ocAgent.model}</span>
                   {/if}
                 </div>
               </div>
@@ -576,12 +534,12 @@
         <button class="create-option" onclick={() => { showAgentPicker = false; showAgentCreatorLauncher = true }}>
           <div class="option-icon">✨</div>
           <div class="option-label">AI-assisted</div>
-          <div class="option-desc">Use <code>create-agent</code> skill via Claude Code or OpenCode</div>
+          <div class="option-desc">Use <code>create-agent</code> skill via Claude Code</div>
         </button>
         <button class="create-option" onclick={() => { showAgentPicker = false; showCreateAgent = true }}>
           <div class="option-icon">✏️</div>
           <div class="option-label">Manual</div>
-          <div class="option-desc">Fill in the agent form manually (creates both CC + OC)</div>
+          <div class="option-desc">Fill in the agent form manually</div>
         </button>
       </div>
       <div class="modal-actions">
@@ -596,17 +554,9 @@
   <div class="modal-overlay" onclick={() => (showAgentCreatorLauncher = false)} role="presentation">
     <div class="modal" onclick={(e) => e.stopPropagation()}>
       <h3>Launch create-agent</h3>
-      <p class="launcher-desc">Run the command below in your project directory. The <code>create-agent</code> skill will guide you through naming, tools, skills, and body — and write both Claude Code and OpenCode formats.</p>
-      <div class="target-toggle">
-        <button class:active={agentCreatorTarget === 'claude_code'} onclick={() => (agentCreatorTarget = 'claude_code')}>
-          <span class="badge cc">CC</span> Claude Code
-        </button>
-        <button class:active={agentCreatorTarget === 'opencode'} onclick={() => (agentCreatorTarget = 'opencode')}>
-          <span class="badge oc">OC</span> OpenCode
-        </button>
-      </div>
+      <p class="launcher-desc">Run the command below in your project directory. The <code>create-agent</code> skill will guide you through naming, tools, skills, and body.</p>
       <div class="command-block">
-        <code class="command-text">{agentCreatorTarget === 'claude_code' ? 'claude /create-agent' : 'opencode /create-agent'}</code>
+        <code class="command-text">claude /create-agent</code>
         <button class="btn-sm" onclick={copyAgentCreatorCommand}>
           {agentCreatorCopied ? '✓ Copied' : 'Copy'}
         </button>
@@ -615,10 +565,6 @@
         <div class="format-note-row">
           <span class="badge cc">CC</span>
           <span>Creates <code>.claude/agents/&lt;name&gt;.md</code> — name, description, tools (CSV), model, skills list</span>
-        </div>
-        <div class="format-note-row">
-          <span class="badge oc">OC</span>
-          <span>Creates <code>.opencode/agents/&lt;name&gt;.md</code> — mode: subagent, boolean tools, Workflow Guard section</span>
         </div>
       </div>
       <p class="launcher-note">After the agent is created, click <strong>Refresh</strong> to see it here.</p>
@@ -677,7 +623,7 @@
         <button class="create-option" onclick={() => { showSkillPicker = false; showSkillCreatorLauncher = true }}>
           <div class="option-icon">✨</div>
           <div class="option-label">AI-assisted</div>
-          <div class="option-desc">Use <code>skill-creator</code> via Claude Code or OpenCode</div>
+          <div class="option-desc">Use <code>skill-creator</code> via Claude Code</div>
         </button>
         <button class="create-option" onclick={() => { showSkillPicker = false; showCreateSkill = true }}>
           <div class="option-icon">✏️</div>
@@ -698,16 +644,8 @@
     <div class="modal" role="document" onclick={(e) => e.stopPropagation()}>
       <h3>Launch skill-creator</h3>
       <p class="launcher-desc">Run the command below in your project directory. The <code>skill-creator</code> skill will guide you through the process interactively.</p>
-      <div class="target-toggle">
-        <button class:active={skillCreatorTarget === 'claude_code'} onclick={() => (skillCreatorTarget = 'claude_code')}>
-          <span class="badge cc">CC</span> Claude Code
-        </button>
-        <button class:active={skillCreatorTarget === 'opencode'} onclick={() => (skillCreatorTarget = 'opencode')}>
-          <span class="badge oc">OC</span> OpenCode
-        </button>
-      </div>
       <div class="command-block">
-        <code class="command-text">{skillCreatorTarget === 'claude_code' ? 'claude /skill-creator' : 'opencode /skill-creator'}</code>
+        <code class="command-text">claude /skill-creator</code>
         <button class="btn-sm" onclick={copySkillCreatorCommand}>
           {skillCreatorCopied ? '✓ Copied' : 'Copy'}
         </button>
@@ -953,32 +891,6 @@
   }
   .view-toggle button:hover:not(.active) { color: #c9d1d9; }
 
-  .format-filter {
-    display: flex;
-    gap: 2px;
-    background: #161b22;
-    border-radius: 8px;
-    padding: 3px;
-  }
-  .format-filter button {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    padding: 5px 12px;
-    background: transparent;
-    border: none;
-    border-radius: 6px;
-    color: #8b949e;
-    cursor: pointer;
-    font-size: 12px;
-    transition: all 0.15s;
-  }
-  .format-filter button.active {
-    background: #21262d;
-    color: #c9d1d9;
-  }
-  .format-filter button:hover:not(.active) { color: #c9d1d9; }
-
   .btn-primary {
     padding: 6px 14px;
     background: #238636;
@@ -1066,9 +978,7 @@
     text-transform: uppercase;
   }
   .badge.cc { background: #1f3a5f; color: #58a6ff; }
-  .badge.oc { background: #3a2f1f; color: #d29922; }
   .badge.model { background: #1f3a1f; color: #3fb950; }
-  .badge.model.oc-model { background: #1a2f3a; color: #58a6ff; }
   .badge.locked { background: #3a1f2f; }
   .badge.resources { background: #2f1f3a; }
 
@@ -1345,34 +1255,6 @@
     padding: 1px 4px;
     border-radius: 3px;
   }
-  .target-toggle {
-    display: flex;
-    gap: 2px;
-    background: #0d1117;
-    border-radius: 8px;
-    padding: 3px;
-    margin-bottom: 12px;
-  }
-  .target-toggle button {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 7px 14px;
-    background: transparent;
-    border: none;
-    border-radius: 6px;
-    color: #8b949e;
-    cursor: pointer;
-    font-size: 13px;
-    transition: all 0.15s;
-  }
-  .target-toggle button.active {
-    background: #21262d;
-    color: #c9d1d9;
-  }
-  .target-toggle button:hover:not(.active) { color: #c9d1d9; }
   .command-block {
     display: flex;
     align-items: center;

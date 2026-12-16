@@ -80,7 +80,7 @@ Find first `pending`/`in_progress` task. Start it: `POST $BASE/api/workflows/<id
 Delegate to `delivery-code-reviewer`. If `[must_fix]` → back to `implement`. On pass → `learn`.
 
 ### spec — `learn`
-Save memory events via `mcp__stratus__save_memory`. Transition to `complete` — the coordinator runs the learn pipeline (artifact build, knowledge update, wiki autodoc) automatically.
+Save memory events via `mcp__stratus__save_memory`. Transition to `complete` — the coordinator runs the learn pipeline (wiki autodoc) automatically.
 
 ### bug — `analyze`
 Delegate to `delivery-debugger`. Summarize diagnosis and fix plan in plain text, then get approval via `AskUserQuestion`. Transition to `fix`.

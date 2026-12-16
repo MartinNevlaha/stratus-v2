@@ -15,6 +15,9 @@
 	import { listWikiPages, searchWiki, queryWiki, getWikiGraph, getVaultStatus, triggerVaultSync, triggerOnboarding, getOnboardingStatus, getWikiPage } from '$lib/api'
 	import type { WikiPage, WikiLink, WikiGraphData, WikiQueryResult, VaultStatus, OnboardingProgress, OnboardingResult } from '$lib/types'
 	import WikiPagePanel from '../components/WikiPagePanel.svelte'
+	import WikiCode from '../components/WikiCode.svelte'
+	import WikiMemory from '../components/WikiMemory.svelte'
+	import VexorIndexStatus from '../components/VexorIndexStatus.svelte'
 	import { renderMarkdown } from '$lib/markdown'
 
 	interface SimNode extends SimulationNodeDatum {
@@ -38,7 +41,7 @@
 	let queryResult = $state<WikiQueryResult | null>(null)
 	let queryLoading = $state(false)
 	let queryError = $state<string | null>(null)
-	let activeView = $state<'browse' | 'search' | 'query' | 'graph'>('browse')
+	let activeView = $state<'browse' | 'search' | 'query' | 'graph' | 'code' | 'memory'>('browse')
 	let typeFilter = $state('')
 	let statusFilter = $state('')
 	let graphData = $state<WikiGraphData | null>(null)
@@ -230,7 +233,7 @@
 		}
 	}
 
-	function switchView(view: 'browse' | 'search' | 'query' | 'graph') {
+	function switchView(view: 'browse' | 'search' | 'query' | 'graph' | 'code' | 'memory') {
 		activeView = view
 		if (view === 'graph' && !graphData) {
 			loadGraph()
@@ -511,7 +514,7 @@
 	<header>
 		<div class="header-left">
 			<h1>Wiki</h1>
-			<p class="subtitle">Project knowledge base — pages, search, and graph</p>
+			<p class="subtitle">Project wiki — pages, search, and graph</p>
 		</div>
 
 		<div class="vault-status">
@@ -618,6 +621,8 @@
 		<button class:active={activeView === 'search'} onclick={() => switchView('search')}>Search</button>
 		<button class:active={activeView === 'query'} onclick={() => switchView('query')}>Ask Wiki</button>
 		<button class:active={activeView === 'graph'} onclick={() => switchView('graph')}>Knowledge Graph</button>
+		<button class:active={activeView === 'code'} onclick={() => switchView('code')}>Code &amp; rules</button>
+		<button class:active={activeView === 'memory'} onclick={() => switchView('memory')}>Memory</button>
 	</nav>
 
 	<!-- BROWSE VIEW -->
@@ -799,6 +804,20 @@
 		</section>
 	{/if}
 
+	<!-- CODE & RULES VIEW -->
+	{#if activeView === 'code'}
+		<section class="vexor-card" aria-label="Code index">
+			<h3>Code index (Vexor)</h3>
+			<VexorIndexStatus />
+		</section>
+		<WikiCode />
+	{/if}
+
+	<!-- MEMORY VIEW -->
+	{#if activeView === 'memory'}
+		<WikiMemory />
+	{/if}
+
 	<!-- GRAPH VIEW -->
 	{#if activeView === 'graph'}
 		<section class="graph-section">
@@ -965,6 +984,15 @@
 </div>
 
 <style>
+	.vexor-card {
+		background: #161b22;
+		border: 1px solid #30363d;
+		border-radius: 6px;
+		padding: 14px 16px;
+		margin-bottom: 16px;
+	}
+	.vexor-card h3 { font-size: 13px; color: #c9d1d9; margin-bottom: 10px; }
+
 	.wiki {
 		padding: 2rem;
 		max-width: 1200px;

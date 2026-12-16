@@ -264,7 +264,7 @@ func TestOpenAIClient_Complete_ResponseFormatJSON_LMStudio_OmitsJSONObject(t *te
 
 // TestOpenAIClient_Complete_ResponseFormatEmpty_OmitsFromBody is a regression
 // guard: callers that do not set ResponseFormat must not see the key injected
-// into the request body (preserves existing behaviour for wiki, product_intelligence, etc.).
+// into the request body (preserves existing behaviour for wiki, onboarding, etc.).
 func TestOpenAIClient_Complete_ResponseFormatEmpty_OmitsFromBody(t *testing.T) {
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

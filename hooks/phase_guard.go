@@ -35,8 +35,7 @@ const (
 	resolutionGlobal         = "global_fallback"
 )
 
-// workflowIDPattern is the shape of a workflow ID (spec-/bug-/e2e- prefixed slug). Mirrors
-// the OpenCode plugin so both runtimes resolve identically.
+// workflowIDPattern is the shape of a workflow ID (spec-/bug-/e2e- prefixed slug).
 const workflowIDPattern = `(?:bug|spec|e2e)-[a-z0-9][a-z0-9-]{0,120}`
 
 // labeledWorkflowIDRe matches the `Workflow ID: <id>` / `workflow_id: <id>` line the
@@ -106,9 +105,8 @@ var docsOnlyAgents = map[string]bool{
 }
 
 // architectWriteDenial returns why an architect may not write, or "" when it may: Write
-// and Edit to a Markdown file under the docs/ directory of the project, of a swarm
-// worktree (.stratus/worktrees/<name>/docs/), or of another git worktree of the same
-// repository. Bash may read but not write.
+// and Edit to a Markdown file under the docs/ directory of the project or of another
+// git worktree of the same repository. Bash may read but not write.
 func architectWriteDenial(event HookEvent) string {
 	if !docsOnlyAgents[event.AgentType] {
 		return ""
@@ -209,12 +207,9 @@ func isProjectDoc(path, root string) bool {
 			return false
 		}
 	}
-	// docs/ at the top of the project or of a swarm worktree, never one nested elsewhere
+	// docs/ at the top of the project, never one nested elsewhere
 	// (.claude/rules/docs/ would be read as instructions, node_modules/*/docs/ is not ours).
 	dirs := strings.Split(filepath.ToSlash(filepath.Dir(rel)), "/")
-	if len(dirs) >= 3 && dirs[0] == ".stratus" && dirs[1] == "worktrees" {
-		dirs = dirs[3:]
-	}
 	return len(dirs) > 0 && strings.EqualFold(dirs[0], "docs")
 }
 
@@ -973,9 +968,6 @@ func fetchWorkflowByID(id string) (map[string]any, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&wf); err != nil {
 		return nil, fmt.Errorf("failed to decode stratus response: %w", err)
 	}
-	if wf["runtime"] == "codex" {
-		return nil, nil
-	}
 	return wf, nil
 }
 
@@ -1049,13 +1041,6 @@ func fetchDashboardStateStrict() (*dashboardState, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&state); err != nil {
 		return nil, fmt.Errorf("failed to decode stratus response: %w", err)
 	}
-	filtered := state.Workflows[:0]
-	for _, wf := range state.Workflows {
-		if wf != nil && wf["runtime"] != "codex" {
-			filtered = append(filtered, wf)
-		}
-	}
-	state.Workflows = filtered
 	return &state, nil
 }
 
@@ -1088,12 +1073,4 @@ func getPort() string {
 func mustGetwd() string {
 	wd, _ := os.Getwd()
 	return wd
-}
-
-// TeammateIdle lives in teammate_idle.go.
-
-// TaskCompleted is called when a CC native task is marked complete.
-// Trial version: always allow. Future: verify deliverables.
-func TaskCompleted(_ HookEvent) Decision {
-	return Decision{Continue: true}
 }

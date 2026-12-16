@@ -2,8 +2,8 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { MockClock } from 'claude-code/testing'
 
-import type { Mission, Swarm, Workflow } from '../types'
-import { denialsOf, freshDenials, goalCondition, isOwn, nextPhases, parseClean, pickMission, pickWorkflow, steps } from './hud'
+import type { Workflow } from '../types'
+import { denialsOf, freshDenials, goalCondition, isOwn, nextPhases, parseClean, pickWorkflow, steps } from './hud'
 
 const wf = (over: Partial<Workflow> = {}): Workflow => ({
   id: 'spec-a', type: 'spec', phase: 'implement', complexity: 'simple', title: 'Add mods',
@@ -26,7 +26,6 @@ describe('hud', () => {
     expect(steps(wf({ phase: 'verify' })).map(s => s.name)).toEqual(['plan', 'implement', 'verify', 'learn'])
     expect(current(wf({ phase: 'verify' }))).toBe(2)
     expect(steps(wf({ type: 'bug', phase: 'review' })).map(s => s.name)).toEqual(['analyze', 'fix', 'review'])
-    expect(current(wf({ type: 'e2e', phase: 'heal' }))).toBe(3)
   })
 
   test('a complex spec plans first before discovery and again once the design exists', () => {
@@ -68,7 +67,6 @@ describe('hud', () => {
     expect(nextPhases(wf({ phase: 'plan', complexity: 'complex', design_content: '# D' }))).toEqual(['implement'])
     expect(nextPhases(wf({ phase: 'verify' }))).toEqual(['implement', 'learn'])
     expect(nextPhases(wf({ type: 'bug', phase: 'review' }))).toEqual(['fix', 'complete'])
-    expect(nextPhases(wf({ type: 'e2e', phase: 'heal' }))).toEqual(['generate', 'complete'])
   })
 
   test('goalCondition asks for evidence the evaluator can read, and the coordinator to continue with', () => {
@@ -83,31 +81,18 @@ describe('hud', () => {
     expect(spec).toContain('GET /api/workflows/spec-a')
     expect(spec.length - '/goal '.length).toBeLessThanOrEqual(4000)
 
-    const e2e = goalCondition(wf({ id: 'e2e-login', type: 'e2e' }), false)
-    expect(e2e).toContain('the last Playwright test run shown passes')
-    expect(e2e).toContain('skills/e2e/SKILL.md')
-    expect(e2e).not.toContain('Verdict')
-
-    expect(goalCondition(wf(), true)).toContain('.claude/skills/swarm/SKILL.md')
-    expect(goalCondition(wf({ complexity: 'complex' }), false)).toContain('.claude/skills/spec-complex/SKILL.md')
-  })
-
-  test('pickMission prefers the workflow’s live mission', () => {
-    const m = (id: string, workflow_id: string, status = 'active'): Mission => ({ id, workflow_id, title: id, status, strategy: 'parallel' })
-    expect(pickMission([m('a', 'x'), m('b', 'spec-a')], 'spec-a')?.id).toBe('b')
-    expect(pickMission([m('a', 'spec-a', 'complete'), m('b', 'x', 'verifying')], 'spec-a')?.id).toBe('b')
-    expect(pickMission([m('a', 'spec-a', 'aborted')], 'spec-a')).toBeNull()
+    expect(goalCondition(wf({ complexity: 'complex' }))).toContain('.claude/skills/spec-complex/SKILL.md')
   })
 })
 
 type World = {
-  workflows: Workflow[]; events: object[]; missions: Mission[]; swarm: Swarm | null
+  workflows: Workflow[]; events: object[]
   isDown: boolean; failWrite?: string; isOldServer?: boolean; toasts: string[]; urls: string[]; writes: string[]; opened: string[]
   filled: string[]; fillRefusal?: string; clock?: MockClock
   sessionId: string; port: string; draft: string; ended: Workflow[]; stall?: Promise<void>
 }
 const world = (): World => ({
-  workflows: [wf()], events: [], missions: [], swarm: null, isDown: false, toasts: [], urls: [], writes: [], opened: [], filled: [],
+  workflows: [wf()], events: [], isDown: false, toasts: [], urls: [], writes: [], opened: [], filled: [],
   sessionId: 'sess-1', port: '41999', draft: '', ended: [],
 })
 const JSON_TYPE = { 'content-type': 'application/json' }
@@ -132,8 +117,6 @@ const start = async ($: { session: { start: (e: never) => Promise<unknown> } }, 
     }
     if (path === '/api/dashboard/state') return respond({ workflows: w.workflows })
     if (path === '/api/events/search') return respond({ results: w.events })
-    if (path === '/api/swarm/missions') return respond(w.missions)
-    if (path.startsWith('/api/swarm/missions/')) return respond(w.swarm)
     if (path.startsWith('/api/workflows/')) {
       const id = decodeURIComponent(path.slice('/api/workflows/'.length))
       const found = [...w.workflows, ...w.ended].find(x => x.id === id)
@@ -231,33 +214,13 @@ test('a non-interactive session registers the command but never polls', async ($
   expect(w.urls).toEqual([])
 })
 
-test('the swarm tab shows the workflow’s live mission with its workers and tickets', async ($, on) => {
-  const w = world()
-  const mission: Mission = { id: 'm1', workflow_id: 'spec-a', title: 'Parallel build', status: 'active', strategy: 'parallel' }
-  w.missions = [mission]
-  w.swarm = {
-    mission,
-    workers: [{ id: 'w1', agent_type: 'delivery-backend-engineer', status: 'active', branch_name: 'swarm/w1', last_heartbeat: 'h1' }],
-    tickets: [{ id: 't1', title: 'API route', status: 'in_progress', domain: 'backend' }, { id: 't2', title: 'Pane', status: 'done', domain: 'frontend' }],
-  }
-  await start($, on, w)
-  expect(w.urls).toContain('http://127.0.0.1:41999/api/swarm/missions/m1')
-  const p = await $.ui.mount(pane)
-  await p.press({ key: 'tab-swarm' })
-  expect(await p.find({ text: 'Parallel build' })).toBeDefined()
-  expect(await p.find({ text: /delivery-backend-engineer active · swarm\/w1/ })).toBeDefined()
-  expect(await p.find({ text: '▸ API route [backend]' })).toBeDefined()
-  expect((await p.find({ type: 'Text', text: '✓ Pane [frontend]' }))?.props).toMatchObject({ dimColor: true })
-  await p.unmount()
-})
-
 test('a phase button asks first; Confirm moves the workflow, Cancel leaves it', async ($, on) => {
   const w = world()
   w.workflows = [wf({ phase: 'verify' })]
   await start($, on, w)
   const p = await $.ui.mount(pane)
   expect((await p.findAll({ type: 'Button' })).map(b => b.key)).toEqual(
-    ['tab-workflow', 'tab-plan', 'tab-swarm', 'tab-denials', 'autopilot', 'go-implement', 'go-learn', 'abort'],
+    ['tab-workflow', 'tab-plan', 'tab-denials', 'autopilot', 'go-implement', 'go-learn', 'abort'],
   )
 
   await p.press({ key: 'go-learn' })
@@ -300,13 +263,10 @@ test('an older server that answers the abort with its HTML page is no success', 
 
 test('Autopilot puts the workflow’s goal in the prompt for the person to send', async ($, on) => {
   const w = world()
-  const mission: Mission = { id: 'm1', workflow_id: 'spec-a', title: 'Parallel build', status: 'active', strategy: 'parallel' }
-  w.missions = [mission]
-  w.swarm = { mission, workers: [], tickets: [] }
   await start($, on, w)
   const p = await $.ui.mount(pane)
   await p.press({ key: 'autopilot' })
-  expect(w.filled).toEqual([goalCondition(wf(), true)])
+  expect(w.filled).toEqual([goalCondition(wf())])
   expect(w.writes).toEqual([])
   expect(w.toasts.at(-1)).toContain('Press Enter')
   await p.unmount()
@@ -357,7 +317,7 @@ test('another session’s workflow is shown as such, without toasts or actions',
   expect(await ui.find({ text: ' (another session)' })).toBeDefined()
   await ui.unmount()
   const p = await $.ui.mount(pane)
-  expect((await p.findAll({ type: 'Button' })).map(b => b.key)).toEqual(['tab-workflow', 'tab-plan', 'tab-swarm', 'tab-denials'])
+  expect((await p.findAll({ type: 'Button' })).map(b => b.key)).toEqual(['tab-workflow', 'tab-plan', 'tab-denials'])
   expect(await p.find({ text: /`\/resume spec-a` here takes it over/ })).toBeDefined()
   await p.unmount()
 })

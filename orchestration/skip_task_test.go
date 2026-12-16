@@ -61,3 +61,32 @@ func TestSetRunSummary_Persists(t *testing.T) {
 		t.Errorf("RunSummary = %q", st.RunSummary)
 	}
 }
+
+// Workflows of the removed e2e type stay in the database: they can still be
+// listed, aborted and deleted, but no phase transition is allowed any more.
+func TestCoordinator_AbortsStoredE2EWorkflow(t *testing.T) {
+	coord := newBugCoord(t)
+	const id = "e2e-stored"
+	stored := &WorkflowState{
+		ID: id, Type: WorkflowType("e2e"), Phase: Phase("generate"), Complexity: ComplexitySimple,
+		Delegated: map[string][]string{}, Tasks: []Task{}, Title: "Stored",
+		CreatedAt: "2026-01-01T00:00:00Z",
+	}
+	if err := coord.save(stored); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	if _, err := coord.Transition(id, Phase("heal")); err == nil {
+		t.Error("Transition of a stored e2e workflow must be refused")
+	}
+	aborted, err := coord.Abort(id)
+	if err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+	if !aborted.Aborted {
+		t.Errorf("Aborted = false, want true")
+	}
+	if err := coord.Delete(id); err != nil {
+		t.Errorf("Delete: %v", err)
+	}
+}
