@@ -182,3 +182,48 @@ func TestMigrate_AbortsOpenCodexWorkflows(t *testing.T) {
 	}
 	third.Close()
 }
+
+// TestMigrate_DeletesCodexActivityEvents requires that the next Open deletes the
+// "codex_activity" memory events the Codex adapter wrote, from the full-text index too,
+// and keeps every other event.
+func TestMigrate_DeletesCodexActivityEvents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	first, err := Open(path)
+	if err != nil {
+		t.Fatalf("first open: %v", err)
+	}
+	if _, err := first.sql.Exec(`INSERT INTO events (actor, scope, type, text, title, tags, refs, importance) VALUES
+		('hook', 'repo', 'codex_activity', '{"kind":"tool","summary":"zebrafinch"}', 'tool', '[]', '{"runtime":"codex"}', 0.1),
+		('agent', 'repo', 'decision', 'zebrafinch decision kept', 'Decision', '[]', '{}', 0.5)`); err != nil {
+		t.Fatalf("insert events: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first: %v", err)
+	}
+
+	second, err := Open(path)
+	if err != nil {
+		t.Fatalf("second open: %v", err)
+	}
+	defer second.Close()
+	for query, want := range map[string]string{
+		`SELECT group_concat(type) FROM events`: "decision",
+		`SELECT group_concat(e.type) FROM events_fts f JOIN events e ON e.id = f.rowid WHERE events_fts MATCH 'zebrafinch'`: "decision",
+	} {
+		var got sql.NullString
+		if err := second.sql.QueryRow(query).Scan(&got); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		if got.String != want {
+			t.Errorf("%s = %q, want %q", query, got.String, want)
+		}
+	}
+	// events_fts is an external-content index: a stale row would still match by rowid.
+	var hits int
+	if err := second.sql.QueryRow(`SELECT count(*) FROM events_fts WHERE events_fts MATCH 'zebrafinch'`).Scan(&hits); err != nil {
+		t.Fatalf("count fts hits: %v", err)
+	}
+	if hits != 1 {
+		t.Errorf("events_fts has %d rows for the term, want 1", hits)
+	}
+}

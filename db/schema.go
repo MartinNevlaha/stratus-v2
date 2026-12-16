@@ -105,6 +105,9 @@ UPDATE workflows SET state_json = json_set(state_json, '$.aborted', json('true')
    AND COALESCE(json_extract(state_json, '$.aborted'), 0) = 0
    AND phase <> 'complete';
 
+-- The Codex adapter logged its hook activity as memory events; nothing reads them now.
+DELETE FROM events WHERE type = 'codex_activity';
+
 -- Removed features: swarm and managed teams. Their data goes with them.
 DROP TABLE IF EXISTS forge_entries;
 DROP TABLE IF EXISTS file_reservations;
