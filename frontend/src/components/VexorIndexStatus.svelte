@@ -40,7 +40,11 @@
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Failed to start the index run'
       // The API client's errors begin with the HTTP status.
-      if (message.startsWith('409')) actionMsg = 'Already indexing'
+      if (message.startsWith('409')) {
+        actionMsg = 'Already indexing'
+        // The ticket taken above dropped any load still in flight; show the run that is going.
+        load()
+      }
       else if (message.startsWith('503')) actionMsg = 'Vexor is not installed'
       else actionMsg = message
     } finally {
@@ -50,9 +54,18 @@
 
   onMount(() => {
     load()
-    return wsClient.on('vexor_index', () => {
+    // A server restart (the dashboard's self-update) can end a run without an event;
+    // the socket connecting again is the cue to ask.
+    const offIndex = wsClient.on('vexor_index', () => {
       load()
     })
+    const offConnected = wsClient.on('connected', () => {
+      load()
+    })
+    return () => {
+      offIndex()
+      offConnected()
+    }
   })
 
   function formatTime(ts?: string): string {
@@ -64,7 +77,8 @@
     if (ms < 1000) return `${ms} ms`
     const s = ms / 1000
     if (s < 60) return `${s.toFixed(1)} s`
-    return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`
+    const whole = Math.round(s)
+    return `${Math.floor(whole / 60)} min ${whole % 60} s`
   }
 
   let lastError = $derived(status?.last_error?.trim() ?? '')

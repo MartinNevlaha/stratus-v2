@@ -100,6 +100,41 @@ describe('VexorIndexStatus', () => {
     await vi.waitFor(() => expect(text()).toContain('Indexing'))
   })
 
+  it('should load the status again when the WebSocket connects', async () => {
+    let n = 0
+    vi.stubGlobal('fetch', async () => status(++n === 1 ? { ...idle, indexing: true } : idle))
+    render()
+    await vi.waitFor(() => expect(text()).toContain('Indexing'))
+    ;(wsClient as unknown as { emit(m: { type: string }): void }).emit({ type: 'connected' })
+    await vi.waitFor(() => expect(text()).toContain('Idle'))
+    expect(button().disabled).toBe(false)
+  })
+
+  it('should load the status again when Reindex now is answered with 409', async () => {
+    let gets = 0
+    vi.stubGlobal('fetch', async (_input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'POST') return new Response('an index run is already going', { status: 409 })
+      return status(++gets === 1 ? idle : { ...idle, indexing: true })
+    })
+    render()
+    await vi.waitFor(() => expect(button().disabled).toBe(false))
+    button().click()
+    await vi.waitFor(() => expect(text()).toContain('Already indexing'))
+    await vi.waitFor(() => expect(text()).toContain('Indexing'))
+    expect(gets).toBe(2)
+  })
+
+  it.each([
+    [119600, '2 min 0 s'],
+    [90400, '1 min 30 s'],
+  ])('should show a last run of %i ms as %s', async (ms, shown) => {
+    vi.stubGlobal('fetch', async () =>
+      status({ indexing: false, pending: false, last_started_at: '2026-12-16T10:00:00Z', last_duration_ms: ms, interval_min: 30 }),
+    )
+    render()
+    await vi.waitFor(() => expect(text()).toContain(`took ${shown}`))
+  })
+
   it('should keep the newest status when an older response arrives late', async () => {
     const resolvers: ((r: Response) => void)[] = []
     vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => resolvers.push(resolve)))
@@ -158,7 +193,9 @@ describe('VexorIndexStatus', () => {
     await unmount(app!)
     app = undefined
     const before = fetchSpy.mock.calls.length
-    ;(wsClient as unknown as { emit(m: { type: string }): void }).emit({ type: 'vexor_index' })
+    for (const type of ['vexor_index', 'connected']) {
+      ;(wsClient as unknown as { emit(m: { type: string }): void }).emit({ type })
+    }
     await new Promise((r) => setTimeout(r, 20))
     expect(fetchSpy.mock.calls.length).toBe(before)
   })
