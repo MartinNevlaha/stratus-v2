@@ -59,6 +59,8 @@ type Server struct {
 	projectRoot   string
 	sttEndpoint   string
 	sttModel      string
+	sttStart      func()     // starts the shared STT container; nil disables recovery
+	sttStartMu    sync.Mutex // one recovery at a time
 	staticFiles   fs.FS
 	version       string
 	syncedVersion string   // version when assets were last refreshed to disk
@@ -178,6 +180,12 @@ func (s *Server) rebuildVaultSync() {
 	s.vaultSyncMu.Lock()
 	defer s.vaultSyncMu.Unlock()
 	s.vaultSync = newVaultSyncForConfig(s.cfg, s.db)
+}
+
+// SetSTTStarter sets how a transcription that finds the STT endpoint down
+// starts it again.
+func (s *Server) SetSTTStarter(start func()) {
+	s.sttStart = start
 }
 
 // SetLLMClient injects the shared LLM client used for wiki link suggestions.

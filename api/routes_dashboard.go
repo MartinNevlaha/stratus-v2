@@ -2,8 +2,11 @@ package api
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"runtime"
 	"time"
@@ -88,16 +91,14 @@ func (s *Server) handleSTTTranscribe(w http.ResponseWriter, r *http.Request) {
 	}
 	mw.Close()
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost,
-		s.sttEndpoint+"/v1/audio/transcriptions", &buf)
-	if err != nil {
-		jsonErr(w, http.StatusInternalServerError, err.Error())
-		return
+	resp, err := s.postSTT(r.Context(), buf.Bytes(), mw.FormDataContentType())
+	// The container is shared by every stratus on the machine and may be gone;
+	// start it again and resend rather than lose the recording. A timeout means
+	// speaches is up but slow, so resending would only double the wait.
+	var netErr net.Error
+	if err != nil && !(errors.As(err, &netErr) && netErr.Timeout()) && s.recoverSTT(r.Context()) {
+		resp, err = s.postSTT(r.Context(), buf.Bytes(), mw.FormDataContentType())
 	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
 	if err != nil {
 		jsonErr(w, http.StatusBadGateway, "STT endpoint unavailable: "+err.Error())
 		return
@@ -106,6 +107,57 @@ func (s *Server) handleSTTTranscribe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
 	w.WriteHeader(resp.StatusCode)
 	copyBody(w, resp.Body)
+}
+
+func (s *Server) postSTT(ctx context.Context, body []byte, contentType string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		s.sttEndpoint+"/v1/audio/transcriptions", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
+	client := &http.Client{Timeout: 60 * time.Second}
+	return client.Do(req)
+}
+
+// sttRecoverWait bounds how long a transcription waits for a restarted STT
+// container to report healthy.
+var sttRecoverWait = 30 * time.Second
+
+// recoverSTT starts the STT container when its health check fails and waits
+// for it. It reports whether the endpoint is healthy afterwards.
+func (s *Server) recoverSTT(ctx context.Context) bool {
+	if s.sttStart == nil {
+		return false
+	}
+	s.sttStartMu.Lock()
+	defer s.sttStartMu.Unlock()
+	if s.sttHealthy() { // a concurrent request already brought it back
+		return true
+	}
+	s.sttStart()
+	deadline := time.Now().Add(sttRecoverWait)
+	for time.Now().Before(deadline) {
+		if s.sttHealthy() {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return false
+}
+
+func (s *Server) sttHealthy() bool {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(s.sttEndpoint + "/health")
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }
 
 func (s *Server) handleSTTStatus(w http.ResponseWriter, r *http.Request) {

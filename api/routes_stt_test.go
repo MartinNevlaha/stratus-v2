@@ -3,9 +3,12 @@ package api
 import (
 	"bytes"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 )
@@ -77,5 +80,85 @@ func TestSTTTranscribe_EmptyLanguageOmitsField(t *testing.T) {
 	}
 	if _, ok := (*fields)["language"]; ok {
 		t.Errorf("language field sent, want auto-detect (no field)")
+	}
+}
+
+// freeAddr returns a loopback address nothing listens on, so a dial is refused.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	return addr
+}
+
+// serveSpeachesOn starts a fake speaches (health + transcription) on addr.
+func serveSpeachesOn(t *testing.T, addr string) {
+	t.Helper()
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("listen %s: %v", addr, err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"ahoj"}`))
+	}))
+	srv.Listener.Close()
+	srv.Listener = l
+	srv.Start()
+	t.Cleanup(srv.Close)
+}
+
+// Another stratus instance used to stop the shared container on exit, leaving
+// every other instance with a dead :8011 until it was restarted by hand.
+func TestSTTTranscribe_UpstreamDown_StartsContainerAndRetries(t *testing.T) {
+	addr := freeAddr(t)
+	cfg := config.Default()
+	starts := 0
+	s := &Server{sttEndpoint: "http://" + addr, sttModel: "m", cfg: &cfg}
+	s.SetSTTStarter(func() {
+		starts++
+		serveSpeachesOn(t, addr)
+	})
+
+	w := httptest.NewRecorder()
+	s.handleSTTTranscribe(w, sttRequest(t))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "ahoj") {
+		t.Errorf("body = %s, want the transcription", w.Body.String())
+	}
+	if starts != 1 {
+		t.Errorf("starter called %d times, want 1", starts)
+	}
+}
+
+func TestSTTTranscribe_StarterCannotRecover_Returns502(t *testing.T) {
+	old := sttRecoverWait
+	sttRecoverWait = 300 * time.Millisecond
+	t.Cleanup(func() { sttRecoverWait = old })
+
+	cfg := config.Default()
+	starts := 0
+	s := &Server{sttEndpoint: "http://" + freeAddr(t), sttModel: "m", cfg: &cfg}
+	s.SetSTTStarter(func() { starts++ })
+
+	w := httptest.NewRecorder()
+	s.handleSTTTranscribe(w, sttRequest(t))
+
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502, body = %s", w.Code, w.Body.String())
+	}
+	if starts != 1 {
+		t.Errorf("starter called %d times, want 1", starts)
 	}
 }

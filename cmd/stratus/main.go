@@ -359,8 +359,11 @@ func cmdServe() {
 		}()
 	}
 
-	// Start STT container (best-effort).
-	sttOwned := sttStart(cfg.STT.Model)
+	// Start STT container (best-effort). It is shared by every stratus on the
+	// machine, so no instance stops it; a transcription that finds it down
+	// starts it again.
+	sttStart(cfg.STT.Model)
+	srv.SetSTTStarter(func() { sttStart(cfg.STT.Model) })
 
 	// Handle SIGINT/SIGTERM for graceful shutdown.
 	sigCh := make(chan os.Signal, 1)
@@ -380,9 +383,6 @@ func cmdServe() {
 		}
 		if eventBus != nil {
 			eventBus.Close()
-		}
-		if sttOwned {
-			sttStop()
 		}
 		os.Exit(0)
 	}()
@@ -428,11 +428,10 @@ func listenAutoPort(port int) (net.Listener, int, error) {
 	return nil, 0, fmt.Errorf("no available port in range %d–%d", port, port+10)
 }
 
-// sttStart starts the speaches STT container. Returns true if this process
-// owns the container (i.e. it started it) so it knows to stop it on exit.
-func sttStart(model string) bool {
+// sttStart starts the speaches STT container unless it is already running.
+func sttStart(model string) {
 	if _, err := exec.LookPath("docker"); err != nil {
-		return false
+		return
 	}
 	model = normalizeSTTModel(model)
 
@@ -445,7 +444,7 @@ func sttStart(model string) bool {
 		// prior run that died mid-install. sttInstallModel treats 409 Conflict as
 		// success (line 380), so this is idempotent for already-installed models.
 		go sttInstallModel(sttHost, model)
-		return false // not owned by us
+		return
 	case "false":
 		// Stale stopped container — remove so we can recreate with current config.
 		exec.Command("docker", "rm", sttContainerName).Run()
@@ -454,7 +453,7 @@ func sttStart(model string) bool {
 	gpu := sttDockerHasNVIDIA()
 	if err := exec.Command("docker", sttRunArgs(model, gpu)...).Run(); err != nil {
 		log.Printf("STT: could not start container: %v", err)
-		return false
+		return
 	}
 	log.Printf("STT: container started (model: %s, gpu: %t)", model, gpu)
 
@@ -462,7 +461,6 @@ func sttStart(model string) bool {
 	// installed models separately from the HuggingFace file cache.
 	// POST /v1/models/{id} triggers download; subsequent calls are no-ops.
 	go sttInstallModel(sttHost, model)
-	return true
 }
 
 // sttRunArgs builds the `docker run` arguments; with gpu it uses the CUDA image.
@@ -470,9 +468,10 @@ func sttRunArgs(model string, gpu bool) []string {
 	args := []string{
 		"run", "-d",
 		"--name", sttContainerName,
+		"--restart", "unless-stopped",
 		"-p", "8011:8000",
 		"-e", "WHISPER__MODEL=" + model,
-		"-v", "stratus-whisper-cache:/root/.cache/huggingface",
+		"-v", "stratus-whisper-cache:/home/ubuntu/.cache/huggingface", // speaches runs as user ubuntu
 	}
 	if gpu {
 		return append(args, "--gpus", "all", sttImageCUDA)
@@ -530,13 +529,6 @@ func sttInstallModel(host, model string) {
 	} else {
 		log.Printf("STT: model install returned %d", resp.StatusCode)
 	}
-}
-
-// sttStop stops and removes the speaches container.
-func sttStop() {
-	exec.Command("docker", "stop", sttContainerName).Run()
-	exec.Command("docker", "rm", sttContainerName).Run()
-	log.Println("STT: container stopped")
 }
 
 // sttPullImage pulls the speaches Docker image during init (best-effort).

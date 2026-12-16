@@ -510,7 +510,7 @@ The fastest way to give instructions to an AI agent is to just say them out loud
 3. Click again — audio is transcribed and injected at the terminal cursor
 4. Press Enter
 
-The container (`stratus-stt`) starts with `stratus serve` and stops when you exit. First launch pulls the model; subsequent starts are instant.
+The container (`stratus-stt`) starts with the first `stratus serve` and is shared by every project on the machine, so exiting one `stratus serve` leaves it running (`docker stop stratus-stt` to stop it). If it is down when you transcribe, stratus starts it again and resends the recording. First launch pulls the model; subsequent starts are instant.
 
 | Model | Size | Speed | Use case |
 |-------|------|-------|----------|
