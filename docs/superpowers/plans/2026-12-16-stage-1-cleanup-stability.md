@@ -16,6 +16,7 @@
 - §6.9: Codex keeps only messaging
 - §6.10: data and transition
 - §6.11 and §6.12: stage 1 scope and success criteria
+- §5 and §6.1: Claude Code Remote Control stays (a user requirement added after the plan was approved)
 
 From §6.3, this stage builds the holder process and the reattachment. The terminal tab labels (role and Claude session name) and the `+` menu come in later stages, together with the roles and the native window.
 
@@ -24,6 +25,10 @@ Line numbers below refer to commit `b952105`. Earlier tasks shift them, so find 
 ## Global Constraints
 
 - `stratus` stays pure Go without cgo and must start fast, because hooks run it on every tool call (spec §3).
+- **Claude Code Remote Control stays usable** (user requirement, spec §5, §6.1 and §6.3).
+  - `claude remote-control` or `claude --remote-control` in a Stratus terminal survives a server restart like any other process.
+  - Sessions started from claude.ai/code or the Claude app have no Stratus terminal. The hooks treat them like any other session.
+  - No task changes how Claude sessions start.
 - **Localhost only, as in v0.25.1.**
   - New HTTP endpoints sit behind the existing local-only guard.
   - Terminal sockets live in a directory with mode 0700, and each socket has mode 0600 (spec §3, §6.3).
@@ -1360,7 +1365,14 @@ func (s *Session) PID() int      // the shell's PID, from the hello reply
   - Run: `cd frontend && npm run build && cd .. && go build -o <scratch>/stratus ./cmd/stratus`.
   - Then restore the static folder: `git checkout -- cmd/stratus/static && git clean -fdq cmd/stratus/static`.
   - Expected: `git status --short` is empty.
-- [ ] **Step 4: Run the terminal restart test against that binary** (Task 12, Step 5). Expected: PASS.
+- [ ] **Step 4: Check that terminals survive a restart with that binary.**
+  - Run the terminal restart test (Task 12, Step 5). Expected: PASS.
+  - **Remote Control check (user requirement). It needs the user:**
+    1. Start `<scratch>/stratus serve` in a scratch git repository, with `STRATUS_PORT` set to a free port and `STRATUS_DATA_DIR` set to a scratch folder.
+    2. Ask the user to open that dashboard, run `claude --remote-control stage1-check` in one of its terminals, open the session on claude.ai/code or in the Claude app, and send a message.
+    3. Restart the scratch server: SIGTERM by the PID you started, then start it again with the same environment.
+    - Expected: the user's next message from the phone is answered, and the dashboard terminal shows both exchanges after it attaches again.
+    4. The user closes the session; then stop the scratch server by its PID.
 - [ ] **Step 5: Check refresh on a copy of a real project.**
   1. Copy `.claude/`, `.opencode/`, `.codex/`, `opencode.json` and `.stratus.json` of `~/Documents/projects/uvo_docs_v2` into `<scratch>/refresh-check/`.
   2. In the copy, set `port` to `49999`.
@@ -1398,6 +1410,7 @@ func (s *Session) PID() int      // the shell's PID, from the hello reply
 - [ ] **Step 10: Write the release notes text for the user, in the final report.**
   - What was removed, and that its tables and data are deleted on the first start.
   - Terminals that run under the old server end once at this rollout. Holders exist only from this version on.
+    - This includes Remote Control sessions in Stratus terminals. `claude --resume`, or `claude remote-control --continue` within about 4 hours, picks them up again.
   - `stratus refresh` deletes installed files of removed features and keeps the ones the user changed.
   - `--target opencode` is gone, and `stratus refresh --target codex` updates the Codex hooks.
   - The wiki runtime follows `wiki.enabled`.
@@ -1411,6 +1424,7 @@ func (s *Session) PID() int      // the shell's PID, from the hello reply
 | Removed features are absent from the UI, the API, the MCP tool list and the DB schema, and tests prove it | Absence harness (Task 1), extended by Tasks 3–7, 9 and 13; residue checks; Task 14, Steps 2 and 8 |
 | Tests of what stays pass | Each task's "Run everything" step; Task 14, Step 1 |
 | `claude` or a long process keeps running across a server restart, and the terminal attaches again with its last output | `TestManager_ReattachesAfterRestart` and `TestTerminal_SurvivesServerRestart` (Task 12); Task 14, Step 4 |
+| A `claude --remote-control` session in a terminal can still be controlled from the phone after a server restart (user requirement) | Task 14, Step 4, with the user |
 | Ten minutes of edits do not reindex more often than the interval, and reindexing runs at low priority | `TestIndexScheduler_*` and `TestIndexCommand_*` (Task 10); Task 14, Step 6 |
 | Spec §6.10: `refresh` deletes OpenCode files it wrote once | Tasks 2 and 3; Task 14, Step 5 |
 | Spec §6.10: running missions and workflows are listed before release | Task 14, Steps 7 and 10 |

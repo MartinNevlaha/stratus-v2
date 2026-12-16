@@ -179,6 +179,8 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 
 - Agenti sa riadia stupňom náročnosti tak, ako ho používateľ nastaví.
 - Codex sa odpojí. Ostanú len správy medzi Claude a Codexom.
+- Možnosť Claude Remote Control musí ostať: relácie na tomto počítači sa dajú ovládať
+  z claude.ai/code a z aplikácie Claude (doplnené po schválení návrhu).
 - Cesta A.
 - Malé zmeny robí Vedenie priamo, bez flow a bez schvaľovania. Flow so schváleným plánom
   je pre väčšiu prácu a Stratus Vedeniu zápis neblokuje.
@@ -206,6 +208,7 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 | Pravidlá a ADR, hľadanie `retrieve` | ostáva | využíva ich Wiki a agenti |
 | Statusline a HUD v Claude Code | ostáva | ukáže flow namiesto fázy |
 | Mod mdview | ostáva | nesúvisí |
+| Claude Remote Control | ostáva | relácie v termináloch Stratusu aj relácie spustené z mobilu fungujú so Stratusom (6.3, 6.7) **[používateľ]** |
 | Memory, Retrieve | zlúči sa | do záložky Wiki ako hľadanie a pamäť |
 | Comms (správy, kto je online) | zlúči sa | do záložky Tím |
 | Pevné workflowy spec a bug, stavový automat fáz | nahradí sa | dynamickým flow (6.4) |
@@ -280,11 +283,17 @@ Nový stav **[návrh]**:
 - Server sa k nemu pripojí a prepája ho s WebSocketom dashboardu. Po štarte sa znova
   pripojí ku všetkým živým terminálom svojho projektu.
 - Terminál skončí, len keď skončí jeho shell alebo keď ho používateľ zavrie.
+- Preto `claude remote-control` alebo `claude --remote-control` v termináli Stratusu
+  prežije reštart servera ako každý iný proces a relácia sa dá ďalej ovládať z mobilu
+  **[používateľ]**.
 - Proces terminálu musí byť malý a meniť sa zriedka. Bežiaci terminál si novú verziu
   nevezme a novší server sa musí vedieť pripojiť aj k staršiemu procesu.
 - Záložka terminálu ukáže rolu (Vedenie, Koordinátor) a názov relácie Claude.
 - Tlačidlo `+` ponúkne „Vedenie“, ktoré spustí `claude` s modelom a úrovňou uvažovania
   Vedenia, alebo obyčajný „Terminál“.
+- Relácie, ktoré Stratus spúšťa (Vedenie cez `+`, Koordinátor po schválení), majú zapnuté
+  Remote Control (`--remote-control` s názvom roly a projektu), aby sa dali sledovať
+  a ovládať aj z mobilu **[návrh]**.
 
 ### 6.4 Dynamický flow
 
@@ -476,7 +485,9 @@ upozornenie, ktoré otvorí správny terminál.
 - história hotových flowov a starých workflowov len na čítanie.
 
 Karta otázky ukáže otázku aj možnosti a tlačidlo „Otvoriť terminál“. Odpovedá sa
-v termináli **[používateľ]**.
+v termináli **[používateľ]**. Odpovedať sa dá aj cez Remote Control na claude.ai/code
+alebo v aplikácii Claude a Stratus odpoveď zaznamená rovnako. Relácia spustená z mobilu
+nemá v Stratuse terminál, preto jej karta tlačidlo „Otvoriť terminál“ nemá **[návrh]**.
 
 ```
 ┌ Flow: Oprava exportu ───────────────────────────── Realizácia · úlohy 5/7 ┐
@@ -591,6 +602,8 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
    - Testy toho, čo ostáva, prechádzajú.
    - V termináli beží `claude` alebo dlhý proces. Po reštarte servera beží ďalej
      a terminál sa znova pripojí aj s posledným výstupom.
+   - Relácia `claude --remote-control` v termináli sa po reštarte servera dá ďalej
+     ovládať z mobilu.
    - Desať minút úprav súborov nespustí reindex častejšie, než dovoľuje interval,
      a reindex beží s nízkou prioritou.
 2. **Etapa 2:**
@@ -603,6 +616,7 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
    - Žiadosť o zmenu v relácii Vedenia vytvorí flow s krokmi a dôvodmi viditeľnými
      v Prehľade.
    - Karta plánu ukáže úlohy so stupňami a Stratus zaznamená odpoveď Schváliť v termináli.
+   - Odpoveď Schváliť poslaná cez Remote Control sa zaznamená rovnako.
    - Postup úloh zodpovedá záznamu SDD aj po jeho zmazaní.
    - Po skončení flow pribudne vo Wiki stránka o ňom.
    - Nikto nevolá `transition_phase`, `start_task` ani `complete_task`.
@@ -624,7 +638,8 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
 - Schéma tabuliek flow, čítanie súborov Superpowers, názvy a tvar nástrojov MCP
   pre flow a presný tvar riadku s úlohou alebo stupňom.
 - Ako relácie vo worktree nájdu server projektu (premenná prostredia, `.stratus.json`
-  hlavného worktree alebo oboje).
+  hlavného worktree alebo oboje). Patria sem aj relácie, ktoré
+  `claude remote-control --spawn=worktree` spúšťa vo vlastných worktree.
 - Kde vzniká worktree flow. Dnes sú worktree swarmu v `.stratus/worktrees/`.
 - Úprava statusline a HUD na flow.
 - Ktoré hooky a nástroje MCP po etapách 3 a 4 zaniknú. Princíp: odíde všetko, čo
@@ -644,7 +659,8 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
 - **Koordinátor musí poslúchnuť pokyn používať agentov rolí** namiesto `general-purpose`
   zo Superpowers. V jeho relácii to vynúti hook (6.5).
 - **Odpoveď v hooku** (na začiatku etapy 3): treba overiť, že hook PostToolUse pri
-  AskUserQuestion dostane odpoveď používateľa a že ju model nemôže podvrhnúť.
+  AskUserQuestion dostane odpoveď používateľa a že ju model nemôže podvrhnúť. Overiť to
+  aj pri odpovedi cez Remote Control.
 - **Bežiaca práca pri prechode** (6.10).
 - **Proces terminálu** sa po nasadení nedá aktualizovať bez ukončenia terminálu, preto
   musí byť jeho protokol od začiatku stabilný a verziovaný.
