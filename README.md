@@ -252,6 +252,8 @@ open http://localhost:41777
 
 Hooks ship in the `stratus` plugin and register automatically — no manual `.claude/settings.json` edits needed.
 
+The dashboard includes a terminal and has no login, so it answers only on the machine it runs on. To open it from another device, forward the port over SSH: `ssh -L 41777:localhost:41777 <host>`.
+
 ---
 
 ## Managed project teams

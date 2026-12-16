@@ -527,9 +527,9 @@ func (s *Server) Handler() http.Handler {
 	return corsMiddleware(s.managedTeamGuard(mux))
 }
 
-// ListenAndServe starts the HTTP server.
+// ListenAndServe starts the HTTP server on loopback.
 func (s *Server) ListenAndServe(port int) error {
-	addr := fmt.Sprintf(":%d", port)
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -547,7 +547,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 		}
 	}
-	return http.Serve(ln, s.Handler())
+	return http.Serve(ln, localOnly(s.Handler()))
 }
 
 // spaHandler serves the embedded Svelte frontend. For any path that doesn't

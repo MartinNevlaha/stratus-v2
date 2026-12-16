@@ -408,10 +408,12 @@ func cmdServe() {
 	}
 }
 
-// listenAutoPort tries to listen on the given port. If STRATUS_PORT is set,
-// it fails immediately on conflict. Otherwise it tries port+1 through port+10.
+// listenAutoPort tries to listen on the given loopback port: the dashboard has a
+// terminal and no login, so it must not be reachable from the network. If
+// STRATUS_PORT is set, it fails immediately on conflict. Otherwise it tries
+// port+1 through port+10.
 func listenAutoPort(port int) (net.Listener, int, error) {
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err == nil {
 		return ln, port, nil
 	}
@@ -420,7 +422,7 @@ func listenAutoPort(port int) (net.Listener, int, error) {
 		return nil, 0, fmt.Errorf("port %d is not available (set via STRATUS_PORT): %w", port, err)
 	}
 	for p := port + 1; p <= port+10; p++ {
-		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", p))
+		ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
 		if err == nil {
 			return ln, p, nil
 		}
