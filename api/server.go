@@ -552,10 +552,16 @@ func (s *Server) Serve(ln net.Listener) error {
 
 // spaHandler serves the embedded Svelte frontend. For any path that doesn't
 // correspond to a real file (e.g. /memory, /retrieval), it falls back to
-// index.html so the client-side router can take over.
+// index.html so the client-side router can take over. A path under /api/ that no
+// route matched is not a page: it answers 404 JSON, so a removed or mistyped
+// endpoint is never mistaken for the dashboard.
 func (s *Server) spaHandler() http.Handler {
 	fileServer := http.FileServer(http.FS(s.staticFiles))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			jsonErr(w, http.StatusNotFound, "not found")
+			return
+		}
 		if s.cfg != nil && s.cfg.DevMode {
 			http.Error(w, "dev mode: frontend served by vite on :5173", http.StatusNotFound)
 			return

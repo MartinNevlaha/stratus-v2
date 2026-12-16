@@ -14,14 +14,6 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/db"
 )
 
-func setupTestDB(t *testing.T) *db.DB {
-	database, err := db.Open(":memory:")
-	if err != nil {
-		t.Fatalf("Failed to open test database: %v", err)
-	}
-	return database
-}
-
 func TestListInsightProposals(t *testing.T) {
 	database := setupTestDB(t)
 	defer database.Close()
