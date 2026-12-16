@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io/fs"
 	"log"
@@ -94,6 +95,8 @@ func main() {
 		cmdOnboard()
 	case "ingest":
 		cmdIngest()
+	case "pty-host":
+		cmdPtyHost()
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
 		printUsage()
@@ -485,6 +488,22 @@ func sttPullImage() {
 func cmdPort() {
 	cfg := config.Load()
 	fmt.Println(cfg.Port)
+}
+
+// cmdPtyHost runs the holder process of one terminal:
+// `stratus pty-host --socket <path> --id <id>`. The server starts it, so it is
+// left out of the usage text.
+func cmdPtyHost() {
+	flags := flag.NewFlagSet("pty-host", flag.ContinueOnError)
+	socket := flags.String("socket", "", "path of the terminal's Unix socket")
+	id := flags.String("id", "", "terminal session ID")
+	if err := flags.Parse(os.Args[2:]); err != nil {
+		os.Exit(2)
+	}
+	if err := terminal.RunHost(terminal.HostOptions{Socket: *socket, ID: *id}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }
 
 func cmdMCPServe() {
