@@ -26,16 +26,6 @@ type Config struct {
 	MinRequestIntervalMs int `json:"min_request_interval_ms,omitempty"`
 }
 
-func DefaultConfig() Config {
-	return Config{
-		Provider:    "zai",
-		Model:       "glm-5",
-		Timeout:     120,
-		MaxTokens:   16384,
-		Temperature: 0.7,
-	}
-}
-
 func (c Config) WithEnv() Config {
 	if c.APIKey == "" {
 		c.APIKey = os.Getenv("LLM_API_KEY")

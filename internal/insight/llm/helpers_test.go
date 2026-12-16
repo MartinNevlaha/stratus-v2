@@ -224,25 +224,6 @@ func TestParseJSONResponse_ColonInStringNotMistakenForKey(t *testing.T) {
 // Config helper tests
 // ---------------------------------------------------------------------------
 
-func TestDefaultConfig(t *testing.T) {
-	cfg := DefaultConfig()
-	if cfg.Provider != "zai" {
-		t.Errorf("Provider = %q, want zai", cfg.Provider)
-	}
-	if cfg.Model != "glm-5" {
-		t.Errorf("Model = %q, want glm-5", cfg.Model)
-	}
-	if cfg.Timeout != 120 {
-		t.Errorf("Timeout = %d, want 120", cfg.Timeout)
-	}
-	if cfg.MaxTokens != 16384 {
-		t.Errorf("MaxTokens = %d, want 16384", cfg.MaxTokens)
-	}
-	if cfg.Temperature != 0.7 {
-		t.Errorf("Temperature = %f, want 0.7", cfg.Temperature)
-	}
-}
-
 func TestConfig_TimeoutDuration_Zero(t *testing.T) {
 	cfg := Config{Timeout: 0}
 	d := cfg.TimeoutDuration()
