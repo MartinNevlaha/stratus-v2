@@ -67,7 +67,7 @@ func TestEmbeddedAgents_ReadOnlyAgentsGetReadOnlyStratusTools(t *testing.T) {
 func TestCoordinators_OfferAutopilotGoal(t *testing.T) {
 	goalLine := regexp.MustCompile("(?m)^/goal Stratus workflow .*$")
 	fallback := regexp.MustCompile(`\.claude/skills/([a-z0-9-]+)/SKILL\.md`)
-	for skill, want := range map[string]string{"spec": "resume", "spec-complex": "spec-complex", "bug": "resume", "e2e": "e2e"} {
+	for skill, want := range map[string]string{"spec": "resume", "spec-complex": "spec-complex", "bug": "resume"} {
 		data, err := os.ReadFile(filepath.Join("skills", skill, "SKILL.md"))
 		if err != nil {
 			t.Fatalf("read %s: %v", skill, err)

@@ -1074,11 +1074,3 @@ func mustGetwd() string {
 	wd, _ := os.Getwd()
 	return wd
 }
-
-// TeammateIdle lives in teammate_idle.go.
-
-// TaskCompleted is called when a CC native task is marked complete.
-// Trial version: always allow. Future: verify deliverables.
-func TaskCompleted(_ HookEvent) Decision {
-	return Decision{Continue: true}
-}

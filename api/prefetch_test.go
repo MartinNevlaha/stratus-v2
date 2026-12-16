@@ -61,16 +61,6 @@ func TestBuildPrefetchQueries_BugFix(t *testing.T) {
 	}
 }
 
-func TestBuildPrefetchQueries_E2EGenerate(t *testing.T) {
-	qs := buildPrefetchQueries("e2e", "generate", "Checkout flow")
-	if len(qs) != 2 || qs[0].Corpus != "code" || qs[1].Corpus != "wiki" {
-		t.Fatalf("e2e.generate: expected [code, wiki], got %+v", qs)
-	}
-	if qs[0].Query != "test e2e Checkout flow" {
-		t.Errorf("e2e.generate code query: got %q", qs[0].Query)
-	}
-}
-
 func TestBuildPrefetchQueries_EmptyTitle(t *testing.T) {
 	qs := buildPrefetchQueries("spec", "plan", "   ")
 	if qs != nil {

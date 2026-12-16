@@ -9,7 +9,6 @@ const PHASES = {
   spec: ['plan', 'implement', 'verify', 'learn'],
   specComplex: ['plan', 'discovery', 'design', 'governance', 'plan', 'implement', 'verify', 'learn'],
   bug: ['analyze', 'fix', 'review'],
-  e2e: ['setup', 'plan', 'generate', 'heal'],
 }
 
 export type Step = { name: string; isCurrent: boolean }
@@ -34,7 +33,6 @@ export function pickWorkflow(list: readonly Workflow[], sessionId: string): Work
 export function steps(wf: Workflow): Step[] {
   const phases =
     wf.type === 'bug' ? PHASES.bug
-    : wf.type === 'e2e' ? PHASES.e2e
     : wf.complexity === 'complex' ? PHASES.specComplex
     : PHASES.spec
   // accept is the legacy name of the second plan
@@ -53,7 +51,6 @@ export function taskCount(wf: Workflow): { done: number; total: number } {
 const NEXT: Record<string, Record<string, string[]>> = {
   spec: { design: ['governance', 'plan'], discovery: ['design'], governance: ['plan'], accept: ['implement'], implement: ['verify'], verify: ['implement', 'learn'], learn: ['complete'] },
   bug: { analyze: ['fix'], fix: ['review'], review: ['fix', 'complete'] },
-  e2e: { setup: ['plan'], plan: ['generate'], generate: ['heal'], heal: ['generate', 'complete'] },
 }
 
 export function nextPhases(wf: Workflow): string[] {
@@ -97,16 +94,13 @@ export function parseClean<T>(text: string): T {
 
 // The /goal that keeps a workflow running to completion: the same condition the coordinator
 // skills offer once their approval step is done. The evaluator only reads the conversation,
-// so the condition names evidence Claude prints (get_workflow, the review verdict or test run)
+// so the condition names evidence Claude prints (get_workflow and the review verdict)
 // and the coordinator instructions to continue with when they are not loaded yet.
 export function goalCondition(wf: Workflow): string {
-  const evidence = wf.type === 'e2e'
-    ? ', and the last Playwright test run shown passes'
-    : ', and the last code review shown has verdict PASS'
-  const skill = wf.type === 'e2e' ? 'e2e' : wf.complexity === 'complex' ? 'spec-complex' : 'resume'
+  const skill = wf.complexity === 'complex' ? 'spec-complex' : 'resume'
   return `/goal Stratus workflow ${wf.id} is complete: the latest mcp__stratus__get_workflow output for ${wf.id} ` +
     `in this conversation (or the same fields from GET /api/workflows/${wf.id} when that tool is unavailable) ` +
-    `shows phase "complete" and every task done${evidence}. Work through the remaining ` +
+    `shows phase "complete" and every task done, and the last code review shown has verdict PASS. Work through the remaining ` +
     `phases in order; if the coordinator instructions for this workflow are not in this conversation, read ` +
     `.claude/skills/${skill}/SKILL.md and continue ${wf.id} from its current phase as it describes. ` +
     `Do not skip phases or weaken tests to make them pass. When a step needs my decision, ask me with ` +

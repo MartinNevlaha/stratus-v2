@@ -269,7 +269,7 @@ func TestShippedAssets_CoversDotDirectoriesOfMods(t *testing.T) {
 // removedAssetPrefixes lists embedded trees of removed features; removal
 // tasks append to it so the test below proves the tree is gone.
 var removedAssetPrefixes = []string{
-	"skills/learn/", "skills/team/", "skills/swarm/",
+	"skills/learn/", "skills/team/", "skills/swarm/", "skills/e2e/",
 	"agents-opencode/", "commands-opencode/", "plugins-opencode/", "prompts-opencode/",
 	"codex-assets/",
 }

@@ -17,12 +17,12 @@
    ```
    mcp__stratus__register_workflow
    - id: "<type>-<slug>"
-   - type: "spec" | "bug" | "e2e"
+   - type: "spec" | "bug"
    - title: "<human-readable title>"
    - session_id: "<session id>"
    ```
 
-   The workflow skills (`/spec`, `/bug`, `/e2e`) fill the session id in with
+   The workflow skills (`/spec`, `/bug`) fill the session id in with
    `${CLAUDE_SESSION_ID}`; this rule file is not substituted, so register workflows through them.
 
 2. **Transition phases via MCP tools:**

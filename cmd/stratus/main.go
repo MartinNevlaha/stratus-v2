@@ -575,9 +575,7 @@ var hookHandlers = map[string]hooks.Handler{
 	"delegation_guard":         hooks.DelegationGuard,
 	"bash_write_guard":         hooks.BashWriteGuard,
 	"watcher":                  hooks.Watcher,
-	"teammate_idle":            hooks.TeammateIdle,
 	"workflow_stop_guard":      hooks.WorkflowStopGuard,
-	"task_completed":           hooks.TaskCompleted,
 	"session_start":            hooks.SessionStart,
 	"agent_activity":           hooks.AgentActivity,
 	"inbox":                    hooks.Inbox,
@@ -717,8 +715,7 @@ func printInitSummary() {
   /security-review             — security audit (OWASP, secrets, injection)
   /frontend-design             — distinctive UI design guidance
   /react-native-best-practices — React Native / Expo performance patterns
-  /system-reminder             — read-only reminder for planning and review agents
-  /e2e                         — Playwright E2E testing (setup→plan→generate→heal)`
+  /system-reminder             — read-only reminder for planning and review agents`
 
 	const ccAgents = `Agents written to .claude/agents/:
   delivery-implementation-expert  — general-purpose implementation

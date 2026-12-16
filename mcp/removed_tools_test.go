@@ -36,6 +36,7 @@ var removedInstructionWords = []string{
 	"OpenCode",
 	"swarm",
 	"shared_task",
+	"e2e",
 }
 
 func TestToolsList_ExcludesRemovedTools(t *testing.T) {

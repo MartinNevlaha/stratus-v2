@@ -56,10 +56,10 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 | `cmd/stratus` | CLI entry point; embeds static assets and writes them to disk on `init`/`refresh` |
 | `config` | Loads `.stratus.json` + env overrides into `Config` struct |
 | `db` | SQLite wrapper: schema, memory events, governance docs, learning, workflows |
-| `orchestration` | Phase state machine for `spec`, `bug`, and `e2e` workflow types |
+| `orchestration` | Phase state machine for `spec` and `bug` workflow types |
 | `api` | HTTP server, all REST routes, WebSocket hub, SPA handler |
 | `mcp` | MCP stdio server (JSON-RPC); proxies all tool calls to the HTTP API |
-| `hooks` | `phase_guard`, `workflow_existence_guard`, `delegation_guard`, `bash_write_guard`, `watcher`, `session_start`, `teammate_idle`, `workflow_stop_guard` hook handlers |
+| `hooks` | `phase_guard`, `workflow_existence_guard`, `delegation_guard`, `bash_write_guard`, `watcher`, `session_start`, `workflow_stop_guard` hook handlers |
 | `terminal` | PTY session management + WebSocket I/O via `creack/pty` |
 | `vexor` | CLI wrapper around the external `vexor` binary for code embeddings |
 | `frontend` | Svelte 5 + TypeScript + xterm.js dashboard, built with Vite |
@@ -69,7 +69,6 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 **Spec workflow** (simple): `plan → implement → verify → learn → complete`
 **Spec workflow** (complex): `plan → discovery → design → governance → plan → implement → verify → learn → complete` (governance loops back to plan for approval; `accept` is a legacy alias still accepted by the state machine)
 **Bug workflow**: `analyze → fix → review → complete` (review can loop back to fix)
-**E2E workflow**: `setup → plan → generate → heal → complete` (heal can loop back to generate)
 
 Phase transitions are validated by `orchestration.ValidateTransition()` before any state is persisted.
 

@@ -193,8 +193,6 @@ func validatePhaseReadiness(state *WorkflowState, to Phase) []string {
 		warnings = append(warnings, validateSpecPhaseReadiness(state, to)...)
 	case WorkflowBug:
 		warnings = append(warnings, validateBugPhaseReadiness(state, to)...)
-	case WorkflowE2E:
-		warnings = append(warnings, validateE2EPhaseReadiness(state, to)...)
 	}
 
 	return warnings
@@ -304,51 +302,6 @@ func validateBugPhaseReadiness(state *WorkflowState, to Phase) []string {
 			if !hasReviewer {
 				warnings = append(warnings,
 					"transitioning to complete without code review delegation")
-			}
-		}
-	}
-
-	return warnings
-}
-
-func validateE2EPhaseReadiness(state *WorkflowState, to Phase) []string {
-	var warnings []string
-
-	switch state.Phase {
-	case PhaseSetup:
-		if to == PhasePlan {
-			// TODO: Validate setup completion
-		}
-
-	case PhasePlan:
-		if to == PhaseGenerate {
-			if state.PlanContent == "" {
-				warnings = append(warnings,
-					"transitioning to generate without test plan")
-			}
-		}
-
-	case PhaseGenerate:
-		if to == PhaseHeal {
-			if len(state.Tasks) == 0 {
-				warnings = append(warnings,
-					"transitioning to heal with no tests generated")
-			}
-		}
-
-	case PhaseHeal:
-		if to == PhaseComplete {
-			var incompleteTasks []string
-			for i, task := range state.Tasks {
-				if task.Status != "done" && task.Status != "skipped" {
-					incompleteTasks = append(incompleteTasks,
-						fmt.Sprintf("test %d: %s", i+1, task.Title))
-				}
-			}
-			if len(incompleteTasks) > 0 {
-				warnings = append(warnings,
-					fmt.Sprintf("transitioning to complete with failing tests: %s",
-						strings.Join(incompleteTasks, ", ")))
 			}
 		}
 	}

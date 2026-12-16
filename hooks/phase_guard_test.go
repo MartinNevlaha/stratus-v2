@@ -292,7 +292,6 @@ func TestDelegationGuardAllowsAnyDeliveryAgentInAnyPhase(t *testing.T) {
 		{"spec verify with backend-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "spec", "phase": "verify"}, "delivery-backend-engineer"},
 		{"spec design with backend-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "spec", "phase": "design"}, "delivery-backend-engineer"},
 		{"spec learn with qa-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "spec", "phase": "learn"}, "delivery-qa-engineer"},
-		{"e2e setup with frontend-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "e2e", "phase": "setup"}, "delivery-frontend-engineer"},
 		{"unknown workflow type", map[string]any{"id": "wf", "session_id": "sess", "type": "unknown", "phase": "any"}, "delivery-backend-engineer"},
 	}
 

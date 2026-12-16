@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -15,7 +16,7 @@ import (
 func (s *Server) handleStartWorkflow(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID         string `json:"id"`
-		Type       string `json:"type"`       // "spec" | "bug" | "e2e"
+		Type       string `json:"type"`       // "spec" | "bug"
 		Complexity string `json:"complexity"` // "simple" | "complex"
 		Title      string `json:"title"`
 		SessionID  string `json:"session_id"` // Claude Code session — optional
@@ -28,11 +29,15 @@ func (s *Server) handleStartWorkflow(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "id is required")
 		return
 	}
-	wtype := orchestration.WorkflowSpec
-	if body.Type == "bug" {
+	var wtype orchestration.WorkflowType
+	switch body.Type {
+	case "spec":
+		wtype = orchestration.WorkflowSpec
+	case "bug":
 		wtype = orchestration.WorkflowBug
-	} else if body.Type == "e2e" {
-		wtype = orchestration.WorkflowE2E
+	default:
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("unknown workflow type %q", body.Type))
+		return
 	}
 	complexity := orchestration.ComplexitySimple
 	if body.Complexity == "complex" {

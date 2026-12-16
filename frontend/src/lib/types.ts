@@ -32,7 +32,7 @@ export interface ChangeSummary {
 
 export interface WorkflowState {
   id: string
-  type: 'spec' | 'bug' | 'e2e'
+  type: 'spec' | 'bug'
   phase: string
   complexity: 'simple' | 'complex'
   delegated_agents: Record<string, string[]>

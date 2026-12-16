@@ -197,3 +197,28 @@ func TestWriteHooks_KeepsSettingsHooksWithoutThePlugin(t *testing.T) {
 		t.Fatalf("PreToolUse = %v; without the plugin's hooks.json the settings hooks must stay", groups)
 	}
 }
+
+// The Agent Teams hooks were removed: neither the plugin nor the handler table may
+// carry them. An installed hooks.json that still calls them gets an Allow from hooks.Run.
+func TestPluginHooks_OmitAgentTeamsEvents(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string]json.RawMessage `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	for _, event := range []string{"TeammateIdle", "TaskCompleted"} {
+		if _, ok := file.Hooks[event]; ok {
+			t.Errorf("hooks.json still registers the %s event", event)
+		}
+	}
+	for _, name := range []string{"teammate_idle", "task_completed"} {
+		if _, ok := hookHandlers[name]; ok {
+			t.Errorf("hookHandlers still handles %q", name)
+		}
+	}
+}

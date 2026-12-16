@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A production-grade AI development framework for Claude Code.</strong><br/>
-  Persistent memory · semantic retrieval · spec-driven orchestration · Playwright E2E testing · voice input · live dashboard.
+  Persistent memory · semantic retrieval · spec-driven orchestration · voice input · live dashboard.
 </p>
 
 <p align="center">
@@ -53,7 +53,6 @@ Out of the box, Claude Code has no memory across sessions, no structure for comp
 - **Spec workflow** (simple): `plan → implement → verify → learn → complete`
 - **Spec workflow** (complex): `plan → discovery → design → governance → accept → implement → verify → learn → complete`
 - **Bug workflow**: `analyze → fix → review → complete` (review loops back to fix)
-- **E2E workflow**: `setup → plan → generate → heal → complete` (heal loops back to generate)
 - **Task tracking** — per-workflow task list with progress visible in dashboard
 - **Guard hooks** — `phase_guard` blocks writes during verify/review and holds architects to `docs/`, `workflow_existence_guard` requires a registered workflow before delegation, `delegation_guard` enforces agent rules
 - **Autopilot (Claude Code)** — once the plan is approved, the coordinators offer a [`/goal`](https://code.claude.com/docs/en/goal) that keeps the workflow running to completion, judged on `get_workflow` output and the review verdict; the `/stratus` pane's **▶ Autopilot** button fills in the same goal for you to send
@@ -77,24 +76,6 @@ Pre-configured, automatically written to `.claude/agents/`:
 | `delivery-debugger` | Root cause analysis, bug hunting |
 | `delivery-implementation-expert` | Mixed/general implementation |
 | `delivery-skill-creator` | Creates, evaluates and tunes skills |
-
-### Playwright Test Agents (E2E)
-
-Autonomous end-to-end test creation and maintenance using [Playwright Test Agents](https://playwright.dev/docs/test-agents):
-
-| Agent | Role |
-|-------|------|
-| `playwright-test-planner` | Explores the app via browser, creates structured test plans in `specs/` |
-| `playwright-test-generator` | Converts plans into executable Playwright test files in `tests/` |
-| `playwright-test-healer` | Runs tests, diagnoses failures, auto-fixes broken selectors/timing/assertions |
-
-The `/e2e` command orchestrates the full flow:
-
-1. **Setup** — installs Playwright, creates `playwright.config.ts`, seed test, and `specs/` directory
-2. **Plan** — delegates to planner agent which navigates the app and writes test plans
-3. **Generate** — delegates to generator agent for each scenario (creates one test file per scenario)
-4. **Heal** — delegates to healer agent which runs all tests and fixes failures (loops back to generate if needed)
-5. **Complete** — reports summary with pass/fail status
 
 ### Learning Pipeline
 1. **Detect** — agents save pattern candidates via MCP (`detection_type`, `confidence`, `files`)
@@ -168,7 +149,6 @@ Real-time metrics visualization for workflow performance:
 | `bash_write_guard` | Blocks file-writing Bash commands from delivery agents without an active workflow |
 | `watcher` | Queues written files for Vexor re-indexing |
 | `session_start` | Registers the session and tells it which workflows are active |
-| `teammate_idle` / `task_completed` | Agent-team hooks: nudge an idle teammate to report back |
 
 ---
 
@@ -221,7 +201,6 @@ open http://localhost:41777
 
 # 4. Start coding — in Claude Code:
 /spec add JWT authentication
-/e2e create tests for the login flow
 ```
 
 Hooks ship in the `stratus` plugin and register automatically — no manual `.claude/settings.json` edits needed.
@@ -239,7 +218,6 @@ The dashboard includes a terminal and has no login, so it answers only on the ma
 | `/spec` | Spec-driven delivery: plan → implement → verify → learn |
 | `/spec-complex` | Extended spec with discovery, design, governance, and accept phases |
 | `/bug` | Bug-fixing workflow: analyze → fix → review → complete |
-| `/e2e` | Playwright E2E testing: setup → plan → generate → heal |
 | `/resume` | Resume a workflow from where it left off |
 | `/code-review` | Deep code review with structured feedback |
 | `/run-tests` | Test execution with coverage reporting |
@@ -283,7 +261,7 @@ POST   /api/events/batch                 Batch fetch events by IDs
 
 ### Orchestration
 ```
-POST   /api/workflows                    Start workflow (spec | bug | e2e)
+POST   /api/workflows                    Start workflow (spec | bug)
 GET    /api/workflows                    List all workflows
 GET    /api/workflows/{id}               Get workflow state
 PUT    /api/workflows/{id}/phase         Transition phase
@@ -409,7 +387,7 @@ Set `stt.model` in `.stratus.json` to switch models. `stt.language` (default `"s
 cmd/stratus/        CLI entry point — go:embed for skills, agents, rules, commands
 config/             Config loading (.stratus.json + env overrides)
 db/                 SQLite wrapper — all queries in one package
-orchestration/      Pure phase state machine (spec + bug + e2e workflows)
+orchestration/      Pure phase state machine (spec + bug workflows)
 api/                HTTP server, all REST routes, WebSocket hub, SPA handler
 mcp/                MCP stdio server (JSON-RPC, 25 tools) — thin HTTP proxy
 hooks/              Hook handlers: phase_guard, workflow_existence_guard, delegation_guard, bash_write_guard, watcher, session_start

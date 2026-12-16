@@ -26,7 +26,6 @@ describe('hud', () => {
     expect(steps(wf({ phase: 'verify' })).map(s => s.name)).toEqual(['plan', 'implement', 'verify', 'learn'])
     expect(current(wf({ phase: 'verify' }))).toBe(2)
     expect(steps(wf({ type: 'bug', phase: 'review' })).map(s => s.name)).toEqual(['analyze', 'fix', 'review'])
-    expect(current(wf({ type: 'e2e', phase: 'heal' }))).toBe(3)
   })
 
   test('a complex spec plans first before discovery and again once the design exists', () => {
@@ -68,7 +67,6 @@ describe('hud', () => {
     expect(nextPhases(wf({ phase: 'plan', complexity: 'complex', design_content: '# D' }))).toEqual(['implement'])
     expect(nextPhases(wf({ phase: 'verify' }))).toEqual(['implement', 'learn'])
     expect(nextPhases(wf({ type: 'bug', phase: 'review' }))).toEqual(['fix', 'complete'])
-    expect(nextPhases(wf({ type: 'e2e', phase: 'heal' }))).toEqual(['generate', 'complete'])
   })
 
   test('goalCondition asks for evidence the evaluator can read, and the coordinator to continue with', () => {
@@ -82,11 +80,6 @@ describe('hud', () => {
     expect(spec).toContain('also met, and you must then stop')
     expect(spec).toContain('GET /api/workflows/spec-a')
     expect(spec.length - '/goal '.length).toBeLessThanOrEqual(4000)
-
-    const e2e = goalCondition(wf({ id: 'e2e-login', type: 'e2e' }))
-    expect(e2e).toContain('the last Playwright test run shown passes')
-    expect(e2e).toContain('skills/e2e/SKILL.md')
-    expect(e2e).not.toContain('Verdict')
 
     expect(goalCondition(wf({ complexity: 'complex' }))).toContain('.claude/skills/spec-complex/SKILL.md')
   })

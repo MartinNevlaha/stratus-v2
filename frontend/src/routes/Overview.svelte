@@ -179,7 +179,7 @@
     {#each visibleWfs as wf (wf.id)}
       <div class="workflow-card">
         <div class="workflow-header">
-          <span class="wf-type" class:bug={wf.type === 'bug'} class:e2e={wf.type === 'e2e'}>{displayType(wf)}</span>
+          <span class="wf-type" class:bug={wf.type === 'bug'}>{displayType(wf)}</span>
           <a class="wf-id" href="{WF_HASH}{encodeURIComponent(wf.id)}" onclick={() => { focusId = wf.id }} title="Open this workflow only">{wf.id}</a>
           <span class="wf-phase">{wf.phase}</span>
           <div class="wf-actions">
@@ -321,7 +321,7 @@
       {@const wf = item.data}
       <div class="workflow-card past">
         <div class="workflow-header">
-          <span class="wf-type" class:bug={wf.type === 'bug'} class:e2e={wf.type === 'e2e'}>{displayType(wf)}</span>
+          <span class="wf-type" class:bug={wf.type === 'bug'}>{displayType(wf)}</span>
           <a class="wf-id" href="{WF_HASH}{encodeURIComponent(wf.id)}" onclick={() => { focusId = wf.id }} title="Open agents and tasks of this run">{wf.id}</a>
           <span class="wf-phase" class:aborted={wf.aborted}>{wf.aborted ? 'aborted' : wf.phase}</span>
           <span class="wf-ts">{new Date(wf.updated_at).toLocaleDateString()}</span>
@@ -386,7 +386,6 @@
   .workflow-header { display: flex; align-items: center; gap: 8px; }
   .wf-type { font-size: 11px; text-transform: uppercase; font-weight: 700; color: #58a6ff; background: #1f3056; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
   .wf-type.bug { color: #f0883e; background: #3d2200; }
-  .wf-type.e2e { color: #3fb950; background: #0d3226; }
   .wf-id { font-size: 13px; font-weight: 600; color: #c9d1d9; flex: 1; text-decoration: none; }
   a.wf-id:hover { color: #58a6ff; text-decoration: underline; }
   .focus-back { font-size: 12px; color: #58a6ff; text-decoration: none; align-self: flex-start; }

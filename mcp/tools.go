@@ -193,10 +193,10 @@ func RegisterTools(s *Server, apiBase string, httpClient *http.Client) {
 
 	s.Register(Tool{
 		Name:        "register_workflow",
-		Description: "Register a new workflow. REQUIRED before any Agent delegation to delivery agents. Use this to start a spec, bug, or e2e workflow.",
+		Description: "Register a new workflow. REQUIRED before any Agent delegation to delivery agents. Use this to start a spec or bug workflow.",
 		InputSchema: obj(
 			req("id", "string", "Unique workflow ID (use format: <type>-<slug>, e.g. 'bug-fix-login', 'spec-user-auth')"),
-			req("type", "string", "Workflow type: 'spec' | 'bug' | 'e2e'"),
+			req("type", "string", "Workflow type: 'spec' | 'bug'"),
 			req("title", "string", "Human-readable title for the workflow"),
 			opt("session_id", "string", "Claude session ID (use ${CLAUDE_SESSION_ID} for automatic tracking)"),
 			opt("complexity", "string", "For spec workflows: 'simple' | 'complex'"),

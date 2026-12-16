@@ -1,6 +1,6 @@
 <script lang="ts">
   interface Props {
-    type: 'spec' | 'bug' | 'e2e'
+    type: 'spec' | 'bug'
     complexity?: 'simple' | 'complex'
     currentPhase: string
   }
@@ -10,11 +10,11 @@
   const specSimplePhases  = ['plan', 'implement', 'verify', 'learn', 'complete']
   const specComplexPhases = ['plan', 'discovery', 'design', 'governance', 'accept', 'implement', 'verify', 'learn', 'complete']
   const bugPhases         = ['analyze', 'fix', 'review', 'complete']
-  const e2ePhases         = ['setup', 'plan', 'generate', 'heal', 'complete']
 
+  // A stored workflow of a removed type has no phase list: show its current phase alone.
   let phases = $derived(
-    type === 'e2e'           ? e2ePhases :
     type === 'bug'           ? bugPhases :
+    type !== 'spec'          ? [currentPhase] :
     complexity === 'complex' ? specComplexPhases :
     specSimplePhases
   )
