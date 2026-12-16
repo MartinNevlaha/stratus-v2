@@ -179,6 +179,12 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 - Agenti sa riadia stupňom náročnosti tak, ako ho používateľ nastaví.
 - Codex sa odpojí. Ostanú len správy medzi Claude a Codexom.
 - Cesta A.
+- Malé zmeny robí Vedenie priamo, bez flow a bez schvaľovania. Flow so schváleným plánom
+  je pre väčšiu prácu a Stratus Vedeniu zápis neblokuje.
+- Plán aj push, zlúčenie a nasadenie sa schvaľujú odpoveďou v termináli. Agent sa opýta
+  otázkou s možnosťami a Stratus odpoveď zapíše. Do terminálu Stratus nikdy nepíše.
+  Appka ukáže otázku ako kartu a pošle upozornenie.
+- Dáta odstránených funkcií sa v etape 1 zmažú.
 - Tabuľku toho, čo ostane a čo odíde (časť 6.1), som navrhol ja. Používateľ proti nej
   nenamietal.
 
@@ -213,8 +219,12 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 | Agenti `delivery-*` a skilly workflowov (`spec`, `spec-complex`, `bug`, `e2e`, `swarm`, `resume`, `summarize-workflow`) | nahradí sa | štyrmi agentmi rolí a inštrukciou flow |
 | Hooky `teammate_idle`, `task_completed` | odíde | slúžia tímom agentov Claude Code, ktoré nový návrh nepoužíva |
 
-Ostatné skilly, ktoré Stratus inštaluje (napríklad `code-review`, `vexor-cli`,
-`governance-db`), ostávajú bez zmeny. Ich preberanie nie je súčasťou tohto návrhu.
+Ostatné skilly, ktoré Stratus inštaluje, ostávajú. Ich preberanie nie je súčasťou tohto
+návrhu. Šesť z nich dnes beží ako agent `delivery-*`. Tie prejdú na agentov rolí
+**[návrh]**:
+- `code-review`, `security-review` a `run-tests` na Kontrolu,
+- `find-bugs` na Diagnostiku,
+- `explain-architecture` a `create-architecture` na Návrh a plán.
 
 ### 6.2 Okno
 
@@ -280,8 +290,9 @@ Nový stav **[návrh]**:
 **Vstup.** Používateľ otvorí Vedenie v termináli projektu a napíše, čo chce. Nepoužíva
 `/spec`, `/bug` ani `/swarm`. **[návrh]**
 
-**Kedy vznikne flow.** Na obyčajnú otázku alebo prezretie flow nevznikne. Keď treba
-niečo zmeniť, Vedenie založí flow jedným volaním MCP (`flow_start`). Volanie obsahuje
+**Kedy vznikne flow.** Na obyčajnú otázku alebo prezretie flow nevznikne. Malú zmenu
+urobí Vedenie priamo, bez flow a bez schvaľovania, a čo je malé, posúdi samo
+**[používateľ]**. Pri väčšej zmene Vedenie založí flow jedným volaním MCP (`flow_start`). Volanie obsahuje
 názov, zvolené kroky a dôvod tejto voľby. Keď Vedenie kroky neskôr zmení, zavolá
 `flow_steps` s dôvodom. Je to jediné, čo agent zapisuje ručne. Priebeh krokov Stratus
 zistí sám, takže `transition_phase`, `start_task` ani `complete_task` netreba. **[návrh]**
@@ -290,18 +301,18 @@ zistí sám, takže `transition_phase`, `start_task` ani `complete_task` netreba
 
 | Krok | Skill Superpowers | Rola | Výsledok | Brána |
 |---|---|---|---|---|
-| Ujasnenie | brainstorming | Vedenie | návrh v `docs/superpowers/specs/` | používateľ schváli návrh v rozhovore, ako v brainstormingu |
+| Ujasnenie | brainstorming | Vedenie | návrh v `docs/superpowers/specs/` | návrh schváli používateľ v rozhovore; je to pravidlo skillu, Stratus ho nevynucuje |
 | Príčina | systematic-debugging | Diagnostika | správa o príčine | — |
-| Plán | writing-plans | Návrh a plán | plán s úlohami a náročnosťou v `docs/superpowers/plans/` | používateľ schváli plán **kliknutím v appke**, čím spustí Realizáciu |
+| Plán | writing-plans | Návrh a plán | plán s úlohami a náročnosťou v `docs/superpowers/plans/` | používateľ schváli plán **odpoveďou v termináli**, potom Stratus spustí Realizáciu |
 | Realizácia | subagent-driven-development, v ňom test-driven-development a kontroly | Koordinátor, ktorý spúšťa Implementáciu a Kontrolu | commity vo vetve, záznam úloh | — |
-| Zlúčenie | finishing-a-development-branch (spúšťa ho SDD na konci) | Koordinátor | zlúčenie, PR, ponechanie alebo zahodenie vetvy | používateľ povolí push alebo zlúčenie kliknutím (pravidlo 3) |
+| Zlúčenie | finishing-a-development-branch (spúšťa ho SDD na konci) | Koordinátor | zlúčenie, PR, ponechanie alebo zahodenie vetvy | používateľ povolí push alebo zlúčenie odpoveďou v termináli (pravidlo 3) |
 
 Typické poradie krokov. Vedenie ho prispôsobí úlohe:
 - nová funkcia: Ujasnenie → Plán → Realizácia → Zlúčenie
 - chyba: Príčina → Plán → Realizácia → Zlúčenie
-- malá zmena: Ujasnenie (krátky návrh) → Plán (jedna úloha) → Realizácia → Zlúčenie
+- malá zmena: bez flow, Vedenie ju urobí priamo **[používateľ]**
 
-Krok s bránou sa nedá vynechať, kým flow mení kód. Kontrola je vždy súčasťou
+Plán so schválením sa nedá vynechať, kým flow mení kód. Kontrola je vždy súčasťou
 Realizácie, lebo ju SDD robí po každej úlohe.
 
 **Čo Stratus sleduje sám:**
@@ -327,7 +338,7 @@ Realizácie, lebo ju SDD robí po každej úlohe.
 V jednom projekte môže bežať viac flowov naraz. Každé Vedenie má svoje.
 
 **Realizácia** **[návrh]**:
-1. Po kliknutí „Schváliť a spustiť“ Stratus zaznamená schválenie a pripraví worktree
+1. Keď používateľ plán schváli (6.6), Stratus zaznamená schválenie a pripraví worktree
    s vetvou pre flow.
 2. V novej záložke terminálu v tomto worktree spustí Koordinátora:
    `claude --model <model Koordinátora> --effort <úroveň> "<pokyn: zrealizuj plán X
@@ -337,6 +348,12 @@ V jednom projekte môže bežať viac flowov naraz. Každé Vedenie má svoje.
 4. Koordinátor beží v termináli, kde ho používateľ vidí a môže mu písať.
 5. Keď Realizácia skončí, Stratus pošle Vedeniu správu s výsledkom. Doručí ju hook
    `inbox` pri jeho ďalšom kroku.
+
+**Koniec flow a Wiki.** Keď flow skončí, Stratus z neho napíše stránku do Wiki, ako dnes
+krok learn. Použije návrh, plán, uložený záznam SDD a commity a dnešné doplnenie textu
+cez LLM (`orchestration/wiki_autodoc.go`). Takto dnes vzniká väčšina stránok Wiki
+(1 016 z 1 458) a všetkých 216 nových za posledných 60 dní, takže bez toho by Wiki
+prestala rásť. Kroky artifact a knowledge odídu spolu s Insightom.
 
 Návrh píše Vedenie, lebo vychádza z rozhovoru s používateľom. Plán píše agent Návrh
 a plán podľa schváleného návrhu. Vedenie mu môže dať aj technické časti návrhu, napríklad
@@ -381,8 +398,9 @@ z pravidiel, podľa ktorých SDD vyberá model:
 - Po schválení sa stupne nemenia. Zmeniť ich môže len nové plánovanie s dôvodom.
 
 **Ako sa nastavenie dodrží** **[návrh]**:
-- Stratus nainštaluje definície agentov rolí. Kontrola a Diagnostika majú len nástroje
-  na čítanie a spúšťanie testov. Návrh a plán zapisuje len do `docs/`.
+- Stratus nainštaluje definície agentov rolí. Kontrola má len nástroje na čítanie
+  a spúšťanie testov, Diagnostika zapisuje len do dočasnej kópie projektu (6.6)
+  a Návrh a plán len do `docs/`.
 - Do relácií Vedenia a Koordinátora vloží pri štarte tabuľku rolí a pokyn uviesť pri
   každom spustení agenta úlohu alebo stupeň v jednom strojovo čitateľnom riadku.
 - Hook PreToolUse na nástroji Agent overí rolu, stupeň úlohy, model aj úroveň
@@ -393,34 +411,71 @@ z pravidiel, podľa ktorých SDD vyberá model:
   dokumentácia zaručuje. Hook potom kontroluje len typ agenta.
 - Záložka Agenti ukáže pri každom agentovi skutočný model a úroveň uvažovania.
 
+**Ktoré relácie a ktorí agenti** **[návrh]**:
+- Každá relácia Claude v projekte dostane pri štarte pokyn pre flow a tabuľku rolí
+  a počíta sa ako Vedenie. Výnimkou sú relácie Koordinátora. Tie spúšťa Stratus
+  a označí ich premennými prostredia v ich termináli.
+- Superpowers 7.0.2 spúšťa všetkých svojich agentov ako `general-purpose`. Koordinátor
+  preto dostane pokyn použiť namiesto nich agentov rolí. Pokyn používateľa má pred
+  skillom prednosť.
+- V relácii Koordinátora smú bežať len agenti rolí a vyhľadávací agent Explore. Iného
+  agenta hook zamietne s dôvodom, ktorý povie, ktorého agenta roly použiť.
+- V ostatných reláciách bežia ostatní agenti (Explore, Plan, `general-purpose`,
+  agenti projektu) ako dnes. Hook ich nekontroluje, záložka Agenti ukáže ich model.
+
+**Stupeň pri spustení agenta a zvýšenie stupňa** **[návrh]**:
+- Agent roly v Realizácii uvedie číslo úlohy a stupeň vezme hook zo schváleného plánu.
+- Dávka viacerých úloh dostane stupeň najťažšej z nich. Opakovaná kontrola úlohy
+  dostane stupeň úlohy.
+- Záverečná kontrola celej vetvy a oprava jej nálezov bežia na stupni náročná.
+- Keď SDD potrebuje silnejší model (4. a 5. kolo opráv alebo hlásenie BLOCKED), smie
+  pre to jedno spustenie zvýšiť stupeň o jeden, najviac na náročnú, a uviesť dôvod.
+  Zvýšenie sa zapíše do flow a je vidieť.
+- Samotný stupeň bez úlohy sa smie uviesť len mimo Realizácie, napríklad keď Vedenie
+  spúšťa Diagnostiku.
+
 ### 6.6 Tri pevné pravidlá **[návrh, bez námietok]**
 
-1. **Bez schválenia sa realizácia nespustí.** Koordinátora spustí len kliknutie
-   používateľa „Schváliť a spustiť“ na karte plánu. Agent Implementácia sa dá spustiť
-   len vo flow so schváleným plánom.
-2. **Autor nekontroluje svoj kód a kontrola kód nemení.** Kontrola a Diagnostika
-   nemôžu zapisovať, čo stráži aj hook. Implementáciu a Kontrolu robia vždy rôzni
-   agenti. Toto pravidlo nahrádza dnešnú stráž podľa fáz.
-3. **Push, zlúčenie a nasadenie len na kliknutie.** Pravidlo platí pre všetky relácie
-   v projekte. Hook zamietne:
+1. **Väčšia práca sa bez schválenia nespustí.** Keď je plán hotový, Vedenie sa
+   používateľa opýta, či ho schvaľuje, otázkou s možnosťami Schváliť a Zamietnuť
+   (nástroj AskUserQuestion). Stratus odpoveď zachytí hookom a zapíše schválenie.
+   Koordinátora spustí až potom. Agent Implementácia sa dá spustiť len vo flow so
+   schváleným plánom. Malé zmeny robí Vedenie priamo a Stratus mu zápis neblokuje
+   **[používateľ]**.
+2. **Autor nekontroluje svoj kód a kontrola kód nemení.** Kontrola nemôže zapisovať,
+   čo stráži aj hook. Implementáciu a Kontrolu robia vždy rôzni agenti. Diagnostika
+   smie zapisovať len do dočasnej kópie projektu (vlastný git worktree). Tam si pridá
+   diagnostické výpisy alebo test, ktorý chybu ukáže, ako to žiada skill
+   systematic-debugging. Z tej kópie sa nič nezlúči a test odovzdá v správe ako text.
+   Toto pravidlo nahrádza dnešnú stráž podľa fáz.
+3. **Push, zlúčenie a nasadenie len s povolením používateľa.** Pravidlo platí pre všetky relácie
+   Claude v projekte. Relácie Codexu nestráži, lebo z Codexu ostávajú len správy (6.9).
+   Push v Codexe stráži jeho vlastné nastavenie schvaľovania. Hook zamietne:
    - `git push`,
    - zlúčenie do hlavnej vetvy,
    - zlúčenie PR,
    - príkazy na nasadenie, ktoré si používateľ pre projekt zapíše (predvolene žiadne).
 
-   Appka ukáže kartu s upozornením. Po kliknutí „Povoliť“ prejde práve tento jeden
-   príkaz, alebo všetky do konca flow, ak to používateľ zvolí.
+   Dôvod zamietnutia povie agentovi, aby sa používateľa opýtal otázkou s možnosťami
+   Povoliť tento príkaz, Povoliť do konca flow a Zamietnuť. Stratus odpoveď zachytí
+   a povolí práve tento príkaz, alebo rovnaké príkazy do konca flow. Mimo flow platí
+   povolenie len pre jeden príkaz.
+
+**Kde sa schvaľuje** **[používateľ]**: všetky schválenia prebiehajú v termináli, kde
+agent čaká, a agent na odpoveď čaká bez časového limitu. Stratus do terminálu nikdy
+nepíše. Appka ukáže tú istú otázku ako kartu v sekcii „Čaká na teba“ a pošle
+upozornenie, ktoré otvorí správny terminál.
 
 ### 6.7 Záložky
 
 **Prehľad:**
 - karty bežiacich flowov s krokmi, aktuálnym krokom, úlohami a históriou zmien s dôvodmi,
-- karta plánu so stupňami a tlačidlom „Schváliť a spustiť“,
+- karta plánu so stupňami, ktoré sa dajú pred schválením upraviť (schvaľuje sa v termináli),
 - sekcia „Čaká na teba“,
 - história hotových flowov a starých workflowov len na čítanie.
 
-Karta otázky ukáže otázku aj možnosti a tlačidlo „Otvoriť terminál“. Odpovedať priamo
-v appke je doplnok. Staviteľ ho pridá, len ak to Claude Code dovolí spoľahlivo. **[návrh]**
+Karta otázky ukáže otázku aj možnosti a tlačidlo „Otvoriť terminál“. Odpovedá sa
+v termináli **[používateľ]**.
 
 ```
 ┌ Flow: Oprava exportu ───────────────────────────── Realizácia · úlohy 5/7 ┐
@@ -429,7 +484,7 @@ v appke je doplnok. Staviteľ ho pridá, len ak to Claude Code dovolí spoľahli
 │ 10:31 pridaný krok Príčina: „test exportu padá aj na main, treba príčinu“ │
 └───────────────────────────────────────────────────────────────────────────┘
 ┌ Čaká na teba ─────────────────────────────────────────────────────────────┐
-│ Koordinátor: „Push vetvy fix/export do origin?“   [Povoliť] [Zamietnuť]   │
+│ Koordinátor: „Push vetvy fix/export do origin?“   [Otvoriť terminál]      │
 │ Vedenie: otázka s 3 možnosťami                    [Otvoriť terminál]      │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
@@ -496,9 +551,9 @@ Nový stav:
 
 - Databázy projektov ostávajú a flow dostane nové tabuľky.
 - História workflowov spec a bug ostane v Prehľade len na čítanie.
-- Tabuľky odstránených funkcií zmaže migrácia, rovnako ako pri odstránení Guardiana:
-  swarm, spoločné úlohy, Insight a jeho rodina, spravované tímy a CI. Stratia sa tým ich
-  dáta. Používateľ to musí odsúhlasiť pri schvaľovaní tohto dokumentu.
+- Tabuľky odstránených funkcií zmaže migrácia v etape 1, rovnako ako pri odstránení
+  Guardiana: swarm, spoločné úlohy, Insight a jeho rodina, spravované tímy a CI. Ich
+  dáta sa tým stratia. Používateľ to odsúhlasil **[používateľ]**.
 - Pred vydaním etapy, ktorá odstráni swarm alebo pevné workflowy, appka a release notes
   vypíšu bežiace misie a workflowy. Používateľ ich dokončí alebo zruší. V deň písania
   bežali workflowy vo viacerých projektoch a jedna swarm misia.
@@ -519,6 +574,7 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
 3. **Dynamický flow (6.4):**
    - záznam flow, katalóg krokov a voľba krokov Vedením,
    - sledovanie Superpowers a Prehľad s kartou plánu a schválením,
+   - stránka Wiki po skončení flow,
    - nahradenie pevných workflowov, ich skillov, agentov a stráží.
    - Realizáciu v tejto etape ešte robí Vedenie samo cez SDD, ako dnes so Superpowers.
 4. **Roly a náročnosť (6.5, 6.6):**
@@ -545,8 +601,9 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
 3. **Etapa 3:**
    - Žiadosť o zmenu v relácii Vedenia vytvorí flow s krokmi a dôvodmi viditeľnými
      v Prehľade.
-   - Karta plánu ukáže úlohy so stupňami a kliknutie zaznamená schválenie.
+   - Karta plánu ukáže úlohy so stupňami a Stratus zaznamená odpoveď Schváliť v termináli.
    - Postup úloh zodpovedá záznamu SDD aj po jeho zmazaní.
+   - Po skončení flow pribudne vo Wiki stránka o ňom.
    - Nikto nevolá `transition_phase`, `start_task` ani `complete_task`.
 4. **Etapa 4:**
    - Schválenie otvorí záložku Koordinátora s nastaveným modelom a úrovňou uvažovania,
@@ -555,7 +612,7 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
      úlohy, čo ukáže záznam hooku.
    - Nesprávne spustenie sa zamietne s dôvodom, ktorý uvedie správne hodnoty.
    - Kontrola ani Diagnostika nezapíšu súbor.
-   - `git push` sa zamietne a po kliknutí prejde raz.
+   - `git push` sa zamietne a po odpovedi Povoliť tento príkaz prejde raz.
 
 ## 7. Čo je na staviteľovi
 
@@ -583,6 +640,10 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
 - **Skutočné diktovanie vo WebKitGTK** (na začiatku etapy 2).
 - **Formát súborov Superpowers sa môže zmeniť.** Čítanie má byť tolerantné, s testami na
   skutočných súboroch zo 7.0.2 a so zreteľnou chybou na karte, keď súbor nesedí.
+- **Koordinátor musí poslúchnuť pokyn používať agentov rolí** namiesto `general-purpose`
+  zo Superpowers. V jeho relácii to vynúti hook (6.5).
+- **Odpoveď v hooku** (na začiatku etapy 3): treba overiť, že hook PostToolUse pri
+  AskUserQuestion dostane odpoveď používateľa a že ju model nemôže podvrhnúť.
 - **Bežiaca práca pri prechode** (6.10).
 - **Proces terminálu** sa po nasadení nedá aktualizovať bez ukončenia terminálu, preto
   musí byť jeho protokol od začiatku stabilný a verziovaný.
