@@ -60,6 +60,8 @@ type Host struct {
 	cfg         config.WikiConfig
 	client      llm.Client
 	projectRoot string
+	// maintenanceEvery is maintenanceInterval; tests shorten it.
+	maintenanceEvery time.Duration
 
 	engine   *wiki_engine.WikiEngine
 	synth    *wiki_engine.Synthesizer
@@ -74,7 +76,7 @@ type Host struct {
 // New builds the wiki subsystems. client may be nil: the Host then runs only
 // the startup staleness check and its LLM calls return ErrNoLLM.
 func New(database *db.DB, cfg config.WikiConfig, client llm.Client, projectRoot string) *Host {
-	h := &Host{database: database, cfg: cfg, client: client, projectRoot: projectRoot}
+	h := &Host{database: database, cfg: cfg, client: client, projectRoot: projectRoot, maintenanceEvery: maintenanceInterval}
 
 	store := wiki_engine.NewDBWikiStore(database)
 	cfgFn := func() config.WikiConfig { return h.cfg }
@@ -89,9 +91,10 @@ func New(database *db.DB, cfg config.WikiConfig, client llm.Client, projectRoot 
 	return h
 }
 
-// Start runs the startup staleness check and, when an LLM client is
-// configured, the hourly ingest and maintenance job, the cluster ticker and
-// the inbox watcher. Call Stop once to end them all.
+// Start runs the startup staleness check and the hourly job: a wiki ingest
+// (only with an LLM client) followed by a wiki maintenance cycle, which never
+// calls the LLM. With a client it also starts the cluster ticker and the
+// inbox watcher. Call Stop once to end them all.
 func (h *Host) Start(ctx context.Context) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -101,12 +104,12 @@ func (h *Host) Start(ctx context.Context) {
 	ctx, h.cancel = context.WithCancel(ctx)
 
 	h.goRun(func() { h.checkStartupStaleness(ctx) })
+	h.goRun(func() { h.runMaintenanceLoop(ctx) })
 
 	if h.client == nil {
-		slog.Info("wikihost: no LLM configured, wiki LLM jobs are off")
+		slog.Info("wikihost: started without an LLM, only wiki maintenance runs")
 		return
 	}
-	h.goRun(func() { h.runMaintenanceLoop(ctx) })
 	h.startClusterTicker(ctx)
 	h.startInboxWatcher(ctx)
 	slog.Info("wikihost: started")
@@ -137,7 +140,7 @@ func (h *Host) goRun(fn func()) {
 // runMaintenanceLoop runs one ingest and maintenance cycle per
 // maintenanceInterval until ctx is cancelled.
 func (h *Host) runMaintenanceLoop(ctx context.Context) {
-	t := time.NewTicker(maintenanceInterval)
+	t := time.NewTicker(h.maintenanceEvery)
 	defer t.Stop()
 	for {
 		select {
@@ -149,13 +152,16 @@ func (h *Host) runMaintenanceLoop(ctx context.Context) {
 	}
 }
 
-// runMaintenanceCycle is one tick of the hourly job: a wiki ingest, then a
-// wiki maintenance cycle. Failures are logged and do not stop the loop.
+// runMaintenanceCycle is one tick of the hourly job: a wiki ingest (only with
+// an LLM client), then a wiki maintenance cycle. Failures are logged and do
+// not stop the loop.
 func (h *Host) runMaintenanceCycle(ctx context.Context) {
-	if result, err := h.engine.RunIngest(ctx); err != nil {
-		slog.Error("wikihost: wiki ingest failed", "error", err)
-	} else if result != nil {
-		slog.Info("wikihost: wiki ingest complete", "created", result.PagesCreated, "updated", result.PagesUpdated)
+	if h.client != nil {
+		if result, err := h.engine.RunIngest(ctx); err != nil {
+			slog.Error("wikihost: wiki ingest failed", "error", err)
+		} else if result != nil {
+			slog.Info("wikihost: wiki ingest complete", "created", result.PagesCreated, "updated", result.PagesUpdated)
+		}
 	}
 
 	if result, err := h.engine.RunMaintenance(ctx); err != nil {

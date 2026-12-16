@@ -3,6 +3,7 @@ package wikihost
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -32,7 +33,7 @@ func (f *fakeClient) Model() string    { return "fake-model" }
 
 func setupTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	database, err := db.Open(":memory:")
+	database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
 	}
@@ -204,4 +205,62 @@ func TestHost_Stop_CalledTwice_IsSafe(t *testing.T) {
 	h.Start(context.Background())
 	stopWithin(t, h, 10*time.Second)
 	stopWithin(t, h, time.Second)
+}
+
+// seedStalePage saves a published page whose stored staleness (0.9) differs
+// from what RunMaintenance computes for it (0.4: version 1 and no incoming
+// links), so a maintenance run is observable.
+func seedStalePage(t *testing.T, database *db.DB) *db.WikiPage {
+	t.Helper()
+	page := &db.WikiPage{PageType: "summary", Title: "Auth", Content: "c", Status: "published", StalenessScore: 0.9}
+	if err := database.SaveWikiPage(page); err != nil {
+		t.Fatalf("SaveWikiPage: %v", err)
+	}
+	return page
+}
+
+func TestHost_RunMaintenanceCycle_WithoutLLM_RunsMaintenanceOnly(t *testing.T) {
+	database := setupTestDB(t)
+	page := seedStalePage(t, database)
+	h := New(database, testWikiCfg(), nil, t.TempDir())
+
+	h.runMaintenanceCycle(context.Background())
+
+	got, err := database.GetWikiPage(page.ID)
+	if err != nil {
+		t.Fatalf("GetWikiPage: %v", err)
+	}
+	if got.StalenessScore < 0.39 || got.StalenessScore > 0.41 {
+		t.Errorf("staleness = %.2f, want 0.40 (maintenance must recompute it without an LLM)", got.StalenessScore)
+	}
+	idx, _, err := database.ListWikiPages(db.WikiPageFilters{PageType: "index", Limit: 1})
+	if err != nil {
+		t.Fatalf("ListWikiPages: %v", err)
+	}
+	if len(idx) != 0 {
+		t.Errorf("index pages = %d, want 0 (ingest must not run without an LLM)", len(idx))
+	}
+}
+
+func TestHost_Start_WithoutLLM_RunsHourlyMaintenance(t *testing.T) {
+	database := setupTestDB(t)
+	page := seedStalePage(t, database)
+	h := New(database, testWikiCfg(), nil, t.TempDir())
+	h.maintenanceEvery = 20 * time.Millisecond
+
+	h.Start(context.Background())
+	defer stopWithin(t, h, 10*time.Second)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := database.GetWikiPage(page.ID)
+		if err != nil {
+			t.Fatalf("GetWikiPage: %v", err)
+		}
+		if got.StalenessScore < 0.41 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("maintenance did not run after Start without an LLM")
 }
