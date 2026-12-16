@@ -437,8 +437,9 @@ z pravidiel, podľa ktorých SDD vyberá model:
   náročnosť známa. V relácii ich používateľ vie zmeniť cez `/model` a `/effort`.
 - Tabuľka je spoločná pre všetky projekty. Projekt ju môže prepísať, ako dnes funguje
   profil Tímu v `.stratus.json`.
-- Ponuka modelov a úrovní uvažovania ide z dnešnej kontroly `GET /api/teams/preflight`,
-  len bez Codexu a OpenCode.
+- Ponuka modelov a úrovní uvažovania ide z kontroly katalógu, ktorú etapa 4 postaví
+  podľa dnešnej `GET /api/teams/preflight`, len bez Codexu a OpenCode. Etapa 1 túto
+  cestu zmaže spolu s tímami, jej kód ostáva v histórii gitu (commit 957d8cb) **[návrh]**.
 - Tím ukáže pri každej relácii skutočný model a úroveň uvažovania a upozorní, keď ich
   prepíše premenná prostredia alebo nastavenie mimo appky (6.16).
 - Tím ukáže spotrebu tokenov podľa flowu, roly, stupňa a modelu, aby bolo vidieť, či sa
