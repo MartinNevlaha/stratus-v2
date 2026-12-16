@@ -1,8 +1,11 @@
 # Stratus ako natívna appka: upratanie, okno pre všetky projekty a dynamický flow
 
 Dátum: 2026-12-16. Stav: používateľ návrh schválil 2026-12-16. Plány sa píšu po etapách,
-prvý je pre etapu 1. Po schválení pribudli Remote Control (5, 6.1, 6.3) a hlasový režim
-(6.13, etapa 5). Pri hlasovom režime nechal používateľ otvorené otázky na môj návrh.
+prvý je pre etapu 1. Po schválení pribudli Remote Control (5, 6.1, 6.3), hlasový režim
+(6.13, etapa 5), otázky od Clauda (6.14), režimy povolení (6.15) a najlepšie postupy
+Claude Code a modelov (6.16). Pri hlasovom režime nechal používateľ otvorené otázky na môj
+návrh. Pri schvaľovaní akcií a pri modeloch používateľ súhlasí s mojím odporúčaním
+(5, 6.5, 6.6) a pri ostatnom s mojím návrhom.
 Nadväzuje na vydanie v0.25.1, v ktorom Stratus počúva len na tomto počítači.
 Nahrádza neúspešný pokus z vetvy `v3`.
 
@@ -92,7 +95,8 @@ a karty pre otázky agentov.
   Host alebo Origin nie je loopback. WebSockety terminálu a živých aktualizácií musia ísť
   cez skutočný lokálny server, lebo asset server Wails ich neprenáša.
 - **Stráže sa pri nedostupnom serveri zatvoria.** Mimo repozitára stratus-v2 zablokujú
-  prácu agentov, keď server nebeží.
+  prácu agentov, keď server nebeží. Tvrdé pravidlá sa zatvoria aj pri chybe alebo
+  vypršaní svojho hooku (6.16).
 - **Každý projekt má vlastný server, port a databázu.** Port je v `.stratus.json` projektu.
   V jednom pracovnom projekte je tento súbor v `.gitignore`, takže v git worktree chýba.
   Databáza je v `~/.stratus/data/<hash>/stratus.db` a vedľa nej `project_info.json`
@@ -178,6 +182,10 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
   | Kontrola | Opus |
   | Koordinátor | Opus |
 
+- Po prieskume najlepších postupov (6.16) používateľ súhlasí s mojím odporúčaním:
+  Diagnostika na stupni náročná predvolene beží na Fable, ostatné modely ostávajú a appka
+  ukáže spotrebu podľa flowu, roly a modelu. Explore beží na Haiku. Doplnené po schválení
+  návrhu.
 - Agenti sa riadia stupňom náročnosti tak, ako ho používateľ nastaví.
 - Codex sa odpojí. Ostanú len správy medzi Claude a Codexom.
 - Možnosť Claude Remote Control musí ostať: relácie na tomto počítači sa dajú ovládať
@@ -190,9 +198,18 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 - Cesta A.
 - Malé zmeny robí Vedenie priamo, bez flow a bez schvaľovania. Flow so schváleným plánom
   je pre väčšiu prácu a Stratus Vedeniu zápis neblokuje.
-- Plán aj push, zlúčenie a nasadenie sa schvaľujú odpoveďou v termináli. Agent sa opýta
-  otázkou s možnosťami a Stratus odpoveď zapíše. Do terminálu Stratus nikdy nepíše.
-  Appka ukáže otázku ako kartu a pošle upozornenie.
+- Plán aj push, zlúčenie a nasadenie schvaľuje používateľ v termináli. Do terminálu
+  Stratus nikdy nepíše. Appka ukáže otázku ako kartu a pošle upozornenie.
+- Po prieskume najlepších postupov používateľ súhlasí s mojím odporúčaním (doplnené po
+  schválení návrhu): akcie s následkami, teda spustenie Realizácie, push, zlúčenie
+  a nasadenie, sa schvaľujú vlastnou žiadosťou Claude Code o povolenie, nie otázkou.
+  Voľby s možnosťami ostávajú otázkou AskUserQuestion (6.6).
+- Otázky, ktoré Claude počas práce kladie, musia byť v appke (6.14). Doplnené po
+  schválení návrhu.
+- Režimy povolení Claude Code, napríklad auto a `--dangerously-skip-permissions`, sa
+  musia dať prepínať (6.15). Doplnené po schválení návrhu.
+- Najlepšie postupy Claude Code a modelov musia byť v návrhu (6.16). S tým, ako ich
+  navrhujem, používateľ súhlasí. Doplnené po schválení návrhu.
 - Dáta odstránených funkcií sa v etape 1 zmažú.
 - Tabuľku toho, čo ostane a čo odíde (časť 6.1), som navrhol ja. Používateľ proti nej
   nenamietal.
@@ -216,6 +233,8 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 | Mod mdview | ostáva | nesúvisí |
 | Claude Remote Control | ostáva | relácie v termináloch Stratusu aj relácie spustené z mobilu fungujú so Stratusom (6.3, 6.7) **[používateľ]** |
 | Hlasový režim | pribudne | rozhovor s Vedením aj Koordinátorom (6.13) **[používateľ]** |
+| Otázky od Clauda | pribudne | otázka s možnosťami v okne, odpoveď kliknutím (6.14) **[používateľ]** |
+| Režimy povolení | pribudne | prepínanie režimu relácie vrátane auto a bez povolení (6.15) **[používateľ]** |
 | Memory, Retrieve | zlúči sa | do záložky Wiki ako hľadanie a pamäť |
 | Comms (správy, kto je online) | zlúči sa | do záložky Tím |
 | Pevné workflowy spec a bug, stavový automat fáz | nahradí sa | dynamickým flow (6.4) |
@@ -228,7 +247,7 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 | Codex ako vykonávateľ | odíde | ostanú len správy (6.9) **[používateľ]** |
 | Spravované tímy (procesy spúšťané Stratusom, `team_*`) | odíde | roly bežia ako agenti Claude Code (6.5) |
 | Agenti `delivery-*` a skilly workflowov (`spec`, `spec-complex`, `bug`, `e2e`, `swarm`, `resume`, `summarize-workflow`) | nahradí sa | štyrmi agentmi rolí a inštrukciou flow |
-| Hooky `teammate_idle`, `task_completed` | odíde | slúžia tímom agentov Claude Code, ktoré nový návrh nepoužíva |
+| Hooky `teammate_idle`, `task_completed` | odíde | slúžia tímom agentov Claude Code, ktoré nový návrh nepoužíva. Udalosti TaskCreated a TaskCompleted sa môžu vrátiť ako zdroj priebehu Koordinátora (6.16) |
 
 Ostatné skilly, ktoré Stratus inštaluje, ostávajú. Ich preberanie nie je súčasťou tohto
 návrhu. Šesť z nich dnes beží ako agent `delivery-*`. Tie prejdú na agentov rolí
@@ -258,7 +277,9 @@ Pre obrazovky platí vzhľad dnešného Stratusu. Mení sa len to, čo je opísa
     `agent_needs_input`, `elicitation_dialog`, alebo otázka cez AskUserQuestion),
   - plán čaká na schválenie,
   - push alebo zlúčenie čaká na povolenie,
-  - Realizácia skončila alebo zlyhala.
+  - Realizácia skončila alebo zlyhala,
+  - relácia skončila chybou (StopFailure: `rate_limit`, `billing_error`,
+    `authentication_failed`, `server_error`) alebo sa minul limit používania (6.16).
 
   Kliknutie otvorí okno na správnom projekte a termináli.
 - **Aktualizácia.** Keď je nainštalovaná `stratus` novšia ako bežiace servery, appka
@@ -295,12 +316,17 @@ Nový stav **[návrh]**:
   **[používateľ]**.
 - Proces terminálu musí byť malý a meniť sa zriedka. Bežiaci terminál si novú verziu
   nevezme a novší server sa musí vedieť pripojiť aj k staršiemu procesu.
-- Záložka terminálu ukáže rolu (Vedenie, Koordinátor) a názov relácie Claude.
+- Záložka terminálu ukáže rolu (Vedenie, Koordinátor), názov relácie Claude a režim
+  povolení (6.15).
 - Tlačidlo `+` ponúkne „Vedenie“, ktoré spustí `claude` s modelom a úrovňou uvažovania
-  Vedenia, alebo obyčajný „Terminál“.
+  Vedenia a so zvoleným režimom povolení (6.15), alebo obyčajný „Terminál“.
 - Relácie, ktoré Stratus spúšťa (Vedenie cez `+`, Koordinátor po schválení), majú zapnuté
   Remote Control (`--remote-control` s názvom roly a projektu), aby sa dali sledovať
   a ovládať aj z mobilu **[návrh]**.
+- Remote Control potrebuje prihlásenie cez claude.ai. Nefunguje s API kľúčom, s bránou
+  cez `ANTHROPIC_BASE_URL` ani s `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`. Relácie
+  s Remote Control preto tieto premenné ani lokálne endpointy s rozhraním OpenAI
+  nedostanú a kontrola pred štartom na ne upozorní **[návrh]** (6.16).
 
 ### 6.4 Dynamický flow
 
@@ -320,9 +346,9 @@ zistí sám, takže `transition_phase`, `start_task` ani `complete_task` netreba
 |---|---|---|---|---|
 | Ujasnenie | brainstorming | Vedenie | návrh v `docs/superpowers/specs/` | návrh schváli používateľ v rozhovore; je to pravidlo skillu, Stratus ho nevynucuje |
 | Príčina | systematic-debugging | Diagnostika | správa o príčine | — |
-| Plán | writing-plans | Návrh a plán | plán s úlohami a náročnosťou v `docs/superpowers/plans/` | používateľ schváli plán **odpoveďou v termináli**, potom Stratus spustí Realizáciu |
+| Plán | writing-plans | Návrh a plán | plán s úlohami a náročnosťou v `docs/superpowers/plans/` | používateľ schváli plán **žiadosťou Claude Code o povolenie** pri volaní, ktoré spúšťa Realizáciu (6.6), potom Stratus spustí Realizáciu |
 | Realizácia | subagent-driven-development, v ňom test-driven-development a kontroly | Koordinátor, ktorý spúšťa Implementáciu a Kontrolu | commity vo vetve, záznam úloh | — |
-| Zlúčenie | finishing-a-development-branch (spúšťa ho SDD na konci) | Koordinátor | zlúčenie, PR, ponechanie alebo zahodenie vetvy | používateľ povolí push alebo zlúčenie odpoveďou v termináli (pravidlo 3) |
+| Zlúčenie | finishing-a-development-branch (spúšťa ho SDD na konci) | Koordinátor | zlúčenie, PR, ponechanie alebo zahodenie vetvy | používateľ povolí push alebo zlúčenie v žiadosti Claude Code o povolenie (pravidlo 3) |
 
 Typické poradie krokov. Vedenie ho prispôsobí úlohe:
 - nová funkcia: Ujasnenie → Plán → Realizácia → Zlúčenie
@@ -356,15 +382,21 @@ V jednom projekte môže bežať viac flowov naraz. Každé Vedenie má svoje.
 
 **Realizácia** **[návrh]**:
 1. Keď používateľ plán schváli (6.6), Stratus zaznamená schválenie a pripraví worktree
-   s vetvou pre flow.
-2. V novej záložke terminálu v tomto worktree spustí Koordinátora:
-   `claude --model <model Koordinátora> --effort <úroveň> "<pokyn: zrealizuj plán X
-   skillom subagent-driven-development, flow Y>"`.
+   s vetvou pre flow. Skopíruje doň súbory zo zoznamu `.worktreeinclude` a spustí
+   inštaláciu závislostí projektu (6.16).
+2. V novej záložke terminálu v tomto worktree spustí Koordinátora z jeho definície
+   agenta. Tá mu dá pravidlá ako systémový prompt a povolí mu len agentov rolí
+   a Explore (6.16):
+   `claude --agent koordinator --name <flow> --remote-control --model <model Koordinátora>
+   --effort <úroveň> "<pokyn: zrealizuj plán X skillom subagent-driven-development, flow Y>"`.
+   Prostredie dostane `CLAUDE_CODE_DISABLE_WORKFLOWS=1` a fast mode je vypnutý.
 3. Terminál dostane premenné prostredia s ID flow a portom servera, aby hooky trafili
    správny server, aj keď v worktree chýba `.stratus.json`.
 4. Koordinátor beží v termináli, kde ho používateľ vidí a môže mu písať.
-5. Keď Realizácia skončí, Stratus pošle Vedeniu správu s výsledkom. Doručí ju hook
-   `inbox` pri jeho ďalšom kroku.
+5. Či Realizácia skončila, určí záznam SDD a záverečná kontrola, nie udalosť Stop, lebo
+   agenti na pozadí môžu ešte bežať. Koordinátor potom pošle výsledok relácii Vedenia
+   správou medzi reláciami, ktorú Claude Code vie od verzie 2.1.224. Nečinná relácia ju
+   dostane hneď ako nový ťah. Hook `inbox` ostáva pre správy z Codexu (6.16).
 
 **Koniec flow a Wiki.** Keď flow skončí, Stratus z neho napíše stránku do Wiki, ako dnes
 krok learn. Použije návrh, plán, uložený záznam SDD a commity a dnešné doplnenie textu
@@ -383,7 +415,7 @@ dátový model. **[návrh]**
 | Vedenie | relácia používateľa v termináli | Fable | high |
 | Koordinátor | samostatná relácia v termináli, spúšťa ju Stratus po schválení plánu | Opus | medium |
 | Návrh a plán | agent | Fable | podľa náročnosti |
-| Diagnostika | agent | Opus | podľa náročnosti |
+| Diagnostika | agent | Opus, na stupni náročná Fable **[používateľ, podľa návrhu]** | podľa náročnosti |
 | Implementácia | agent | Sonnet | podľa náročnosti |
 | Kontrola | agent | Opus | podľa náročnosti |
 
@@ -397,14 +429,21 @@ z pravidiel, podľa ktorých SDD vyberá model:
 **Tabuľka v záložke Tím** **[návrh]**:
 - Pre každú rolu agenta (Návrh a plán, Diagnostika, Implementácia, Kontrola) a každý
   stupeň nastaví používateľ model a úroveň uvažovania.
-- Predvolený model je model roly na všetkých stupňoch. Predvolená úroveň uvažovania je
-  low pre jednoduchú, medium pre bežnú a high pre náročnú.
+- Predvolený model je model roly na všetkých stupňoch. Výnimkou je Diagnostika, ktorá má
+  na stupni náročná Fable **[používateľ, podľa návrhu]**. Predvolená úroveň uvažovania je
+  low pre jednoduchú, medium pre bežnú a high pre náročnú. Stratus ju pri každom spustení
+  odovzdá výslovne, lebo dokumentácia sa v predvolených hodnotách rozchádza (6.16).
 - Vedenie a Koordinátor majú po jednom nastavení, lebo sa spúšťajú skôr, ako je
   náročnosť známa. V relácii ich používateľ vie zmeniť cez `/model` a `/effort`.
 - Tabuľka je spoločná pre všetky projekty. Projekt ju môže prepísať, ako dnes funguje
   profil Tímu v `.stratus.json`.
 - Ponuka modelov a úrovní uvažovania ide z dnešnej kontroly `GET /api/teams/preflight`,
   len bez Codexu a OpenCode.
+- Tím ukáže pri každej relácii skutočný model a úroveň uvažovania a upozorní, keď ich
+  prepíše premenná prostredia alebo nastavenie mimo appky (6.16).
+- Tím ukáže spotrebu tokenov podľa flowu, roly, stupňa a modelu, aby bolo vidieť, či sa
+  Fable vo Vedení oplatí **[používateľ, podľa návrhu]**.
+- Tím nastaví aj predvolený režim povolení pre každú rolu (6.15).
 
 **Kto určí stupeň** **[návrh]**:
 - Agent Návrh a plán zapíše ku každej úlohe stupeň s dôvodom na jeden riadok, napríklad
@@ -417,12 +456,19 @@ z pravidiel, podľa ktorých SDD vyberá model:
 **Ako sa nastavenie dodrží** **[návrh]**:
 - Stratus nainštaluje definície agentov rolí. Kontrola má len nástroje na čítanie
   a spúšťanie testov, Diagnostika zapisuje len do dočasnej kópie projektu (6.6)
-  a Návrh a plán len do `docs/`.
-- Do relácií Vedenia a Koordinátora vloží pri štarte tabuľku rolí a pokyn uviesť pri
-  každom spustení agenta úlohu alebo stupeň v jednom strojovo čitateľnom riadku.
+  a Návrh a plán len do `docs/`. Pravidlo pre Návrh a plán ostane hookom, len ak nemá
+  výnimky. Tím ukáže, koľkokrát ktoré pravidlo zablokovalo (6.16).
+- Definícia Kontroly ju vedie hľadať len chyby, ktoré menia správnosť voči plánu
+  a návrhu. „Bez nálezov“ je platný výsledok. Definície Implementácie a Návrhu a plánu
+  žiadajú pokračovať, kým nie je hotovo, a overiť zmenu skutočnou kontrolou (6.16).
+- Do relácií Vedenia a Koordinátora vloží tabuľku rolí a pokyn uviesť pri každom
+  spustení agenta úlohu alebo stupeň v jednom strojovo čitateľnom riadku. Vloží ich
+  pri štarte, obnovení, `/clear` aj po kompaktovaní relácie, pokojným jazykom bez
+  MUSÍŠ a NIKDY (6.16).
 - Hook PreToolUse na nástroji Agent overí rolu, stupeň úlohy, model aj úroveň
   uvažovania. Ak nesedia, spustenie zamietne s dôvodom, ktorý povie správne hodnoty,
-  napríklad „Implementácia, úloha 6 je náročná: model sonnet, úroveň high“.
+  napríklad „Implementácia, úloha 6 je náročná: model sonnet, úroveň high“. Hook beží
+  s `onFailure: "block"` a pri chybe vstupu zamietne (6.16).
 - Ak sa ukáže, že hook úroveň uvažovania z volania nevidí, Stratus vygeneruje pre
   každú rolu a stupeň vlastnú definíciu agenta s poliami `model` a `effort`, ktoré
   dokumentácia zaručuje. Hook potom kontroluje len typ agenta.
@@ -432,11 +478,17 @@ z pravidiel, podľa ktorých SDD vyberá model:
 - Každá relácia Claude v projekte dostane pri štarte pokyn pre flow a tabuľku rolí
   a počíta sa ako Vedenie. Výnimkou sú relácie Koordinátora. Tie spúšťa Stratus
   a označí ich premennými prostredia v ich termináli.
+- Relácia spustená mimo appky beží s modelom z nastavení používateľa. Dnes je to Opus
+  s úrovňou xhigh z `~/.claude/settings.json`, nie Fable. Tím ju preto označí (6.16).
 - Superpowers 7.0.2 spúšťa všetkých svojich agentov ako `general-purpose`. Koordinátor
   preto dostane pokyn použiť namiesto nich agentov rolí. Pokyn používateľa má pred
   skillom prednosť.
-- V relácii Koordinátora smú bežať len agenti rolí a vyhľadávací agent Explore. Iného
-  agenta hook zamietne s dôvodom, ktorý povie, ktorého agenta roly použiť.
+- V relácii Koordinátora smú bežať len agenti rolí a vyhľadávací agent Explore. Povolí
+  ich už definícia agenta Koordinátora (`tools: Agent(...)`), takže iného agenta odmietne
+  sám Claude Code. Ak by sa to obišlo, hook ho zamietne s dôvodom, ktorý povie, ktorého
+  agenta roly použiť (6.16).
+- Explore beží na Haiku. Stratus nainštaluje agenta projektu s menom Explore
+  a `model: haiku` **[používateľ, podľa návrhu]**.
 - V ostatných reláciách bežia ostatní agenti (Explore, Plan, `general-purpose`,
   agenti projektu) ako dnes. Hook ich nekontroluje, záložka Agenti ukáže ich model.
 
@@ -453,10 +505,12 @@ z pravidiel, podľa ktorých SDD vyberá model:
 
 ### 6.6 Tri pevné pravidlá **[návrh, bez námietok]**
 
-1. **Väčšia práca sa bez schválenia nespustí.** Keď je plán hotový, Vedenie sa
-   používateľa opýta, či ho schvaľuje, otázkou s možnosťami Schváliť a Zamietnuť
-   (nástroj AskUserQuestion). Stratus odpoveď zachytí hookom a zapíše schválenie.
-   Koordinátora spustí až potom. Agent Implementácia sa dá spustiť len vo flow so
+1. **Väčšia práca sa bez schválenia nespustí.** Keď je plán hotový, Vedenie zavolá
+   nástroj MCP, ktorý spúšťa Realizáciu. Toto volanie má pravidlo `ask`, takže Claude Code
+   sa používateľa opýta vlastnou žiadosťou o povolenie **[používateľ, podľa návrhu]**.
+   Model ju nevie obísť ani predstierať, ukáže sa aj v auto režime a príde aj cez Remote
+   Control. Po povolení Stratus zapíše schválenie v PostToolUse a Koordinátora spustí
+   až potom. Agent Implementácia sa dá spustiť len vo flow so
    schváleným plánom. Malé zmeny robí Vedenie priamo a Stratus mu zápis neblokuje
    **[používateľ]**.
 2. **Autor nekontroluje svoj kód a kontrola kód nemení.** Kontrola nemôže zapisovať,
@@ -467,34 +521,45 @@ z pravidiel, podľa ktorých SDD vyberá model:
    Toto pravidlo nahrádza dnešnú stráž podľa fáz.
 3. **Push, zlúčenie a nasadenie len s povolením používateľa.** Pravidlo platí pre všetky relácie
    Claude v projekte. Relácie Codexu nestráži, lebo z Codexu ostávajú len správy (6.9).
-   Push v Codexe stráži jeho vlastné nastavenie schvaľovania. Hook zamietne:
+   Push v Codexe stráži jeho vlastné nastavenie schvaľovania. Hook pri týchto príkazoch
+   vráti `permissionDecision: "ask"`, takže Claude Code ukáže vlastnú žiadosť o povolenie
+   **[používateľ, podľa návrhu]**:
    - `git push`,
    - zlúčenie do hlavnej vetvy,
    - zlúčenie PR,
    - príkazy na nasadenie, ktoré si používateľ pre projekt zapíše (predvolene žiadne).
 
-   Dôvod zamietnutia povie agentovi, aby sa používateľa opýtal otázkou s možnosťami
-   Povoliť tento príkaz, Povoliť do konca flow a Zamietnuť. Stratus odpoveď zachytí
-   a povolí práve tento príkaz, alebo rovnaké príkazy do konca flow. Mimo flow platí
-   povolenie len pre jeden príkaz.
+   Model žiadosť nevie obísť ani predstierať, ukáže sa aj v auto režime a príde aj cez
+   Remote Control. Stratus povolenie zapíše v PostToolUse. Povolenie platí pre jeden
+   príkaz. Na karte v okne môže používateľ zvoliť aj „Povoliť do konca flow“ a hook
+   potom rovnaké príkazy do konca flow pustí bez žiadosti. Mimo flow platí povolenie
+   len pre jeden príkaz. Pravidlo platí v každom režime povolení vrátane režimu bez
+   povolení (6.15) a jeho hook beží s `onFailure: "block"` (6.16).
 
-**Kde sa schvaľuje** **[používateľ]**: všetky schválenia prebiehajú v termináli, kde
-agent čaká, a agent na odpoveď čaká bez časového limitu. Stratus do terminálu nikdy
-nepíše. Appka ukáže tú istú otázku ako kartu v sekcii „Čaká na teba“ a pošle
-upozornenie, ktoré otvorí správny terminál.
+**Kde sa schvaľuje** **[používateľ, podľa návrhu]**: spustenie Realizácie, push,
+zlúčenie a nasadenie sa schvaľujú vlastnou žiadosťou Claude Code o povolenie v termináli,
+kde agent čaká, alebo cez Remote Control. Voľby s možnosťami ostávajú otázkou
+AskUserQuestion a dajú sa zodpovedať aj v okne (6.14). Agent na odpoveď čaká bez
+časového limitu. Stratus nič nepovolí ani nezodpovie sám a do terminálu sám od seba
+nepíše (klávesa režimu na kliknutie používateľa je v 6.15). Appka ukáže žiadosť aj
+otázku ako kartu v sekcii „Čaká na teba“ a pošle upozornenie, ktoré otvorí správny
+terminál.
 
 ### 6.7 Záložky
 
 **Prehľad:**
 - karty bežiacich flowov s krokmi, aktuálnym krokom, úlohami a históriou zmien s dôvodmi,
-- karta plánu so stupňami, ktoré sa dajú pred schválením upraviť (schvaľuje sa v termináli),
+- karta plánu so stupňami, ktoré sa dajú pred schválením upraviť (schvaľuje sa
+  žiadosťou o povolenie v termináli alebo cez Remote Control),
 - sekcia „Čaká na teba“,
 - história hotových flowov a starých workflowov len na čítanie.
 
-Karta otázky ukáže otázku aj možnosti a tlačidlo „Otvoriť terminál“. Odpovedá sa
-v termináli **[používateľ]**. Odpovedať sa dá aj cez Remote Control na claude.ai/code
-alebo v aplikácii Claude a Stratus odpoveď zaznamená rovnako. Relácia spustená z mobilu
-nemá v Stratuse terminál, preto jej karta tlačidlo „Otvoriť terminál“ nemá **[návrh]**.
+Karta otázky ukáže otázku aj všetky možnosti a odpovedať sa dá kliknutím priamo na nej
+(6.14). Karta žiadosti o povolenie ukáže príkaz a tlačidlo „Otvoriť terminál“ a povoľuje
+sa v termináli **[používateľ, podľa návrhu]**. Odpovedať aj povoliť sa dá aj cez Remote
+Control na claude.ai/code alebo v aplikácii Claude a Stratus odpoveď zaznamená rovnako.
+Relácia spustená z mobilu nemá v Stratuse terminál, preto jej karta tlačidlo „Otvoriť
+terminál“ nemá **[návrh]**.
 
 ```
 ┌ Flow: Oprava exportu ───────────────────────────── Realizácia · úlohy 5/7 ┐
@@ -504,7 +569,7 @@ nemá v Stratuse terminál, preto jej karta tlačidlo „Otvoriť terminál“ n
 └───────────────────────────────────────────────────────────────────────────┘
 ┌ Čaká na teba ─────────────────────────────────────────────────────────────┐
 │ Koordinátor: „Push vetvy fix/export do origin?“   [Otvoriť terminál]      │
-│ Vedenie: otázka s 3 možnosťami                    [Otvoriť terminál]      │
+│ Vedenie: „Ktorú verziu API použiť?“  [v2] [v3] [Iná odpoveď…]             │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -513,14 +578,16 @@ uvažovania, úloha, posledný krok, ktorý sa priebežne mení, a čas. Pod tý
 agenti s výsledkom. Vzhľad ostáva dnešný.
 
 **Tím:**
-- tabuľka rolí a stupňov (6.5),
+- tabuľka rolí a stupňov (6.5) s predvoleným režimom povolení pre každú rolu (6.15),
+- skutočný model a úroveň uvažovania relácií, upozornenie na prepísanie a spotreba
+  podľa flowu, roly a modelu (6.5, 6.16),
 - Správy: správy medzi reláciami vrátane Codexu, zoznam relácií online a možnosť
   napísať správu.
 
 ```
 Rola            jednoduchá        bežná             náročná
 Návrh a plán    fable · low       fable · medium    fable · high
-Diagnostika     opus · low        opus · medium     opus · high
+Diagnostika     opus · low        opus · medium     fable · high
 Implementácia   sonnet · low      sonnet · medium   sonnet · high
 Kontrola        opus · low        opus · medium     opus · high
 Vedenie         fable · high      (jedno nastavenie)
@@ -579,6 +646,10 @@ Nový stav:
   bežali workflowy vo viacerých projektoch a jedna swarm misia.
 - `stratus refresh` v projektoch nahradí agentov `delivery-*` a skilly workflowov
   agentmi rolí a vymaže súbory OpenCode, ktoré kedysi zapísal.
+- `stratus refresh` prepíše aj pravidlá a texty, ktoré žiadajú starý workflow:
+  `rules/workflow-governance.md`, inštrukcie MCP servera stratus a riadok SessionStart
+  „Register a workflow before delegating“. Inak by každá relácia odporovala tomu, že
+  `transition_phase` nikto nevolá (6.12, 6.16).
 
 ### 6.11 Etapy
 
@@ -591,21 +662,35 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
    - Terminály prežijú reštart (6.3) a Vexor sa opraví (6.8).
 2. **Natívne okno (6.2):** všetky projekty, lišta, upozornenia, servery spúšťané appkou,
    aktualizácia s reštartom serverov, logo a overené diktovanie.
+   - Režim povolení v ponuke „+“ a na záložke s prepínaním (6.15).
+   - Upozornenia na StopFailure a minutý limit a kontrola prostredia pre Remote Control
+     (6.16, body 4 a 11).
 3. **Dynamický flow (6.4):**
    - záznam flow, katalóg krokov a voľba krokov Vedením,
    - sledovanie Superpowers a Prehľad s kartou plánu a schválením,
    - stránka Wiki po skončení flow,
-   - nahradenie pevných workflowov, ich skillov, agentov a stráží.
+   - nahradenie pevných workflowov, ich skillov, agentov a stráží,
+   - otázky od Clauda v okne s odpoveďou kliknutím (6.14),
+   - schválenie plánu žiadosťou o povolenie pri spustení Realizácie (6.6),
+   - pokyn pre flow pri každom štarte, obnovení a kompaktovaní relácie, pokojné texty
+     a prepísanie starých pravidiel workflowov pri refreshi (6.16, body 1, 12 a 15).
    - Realizáciu v tejto etape ešte robí Vedenie samo cez SDD, ako dnes so Superpowers.
 4. **Roly a náročnosť (6.5, 6.6):**
    - tabuľka v Tíme, agenti rolí a Koordinátor spúšťaný po schválení,
    - kontrola modelu a úrovne uvažovania a pravidlá 2 a 3,
-   - záložka Agenti s rolami.
+   - záložka Agenti s rolami,
+   - predvolený režim povolení podľa roly a tvrdé pravidlá v každom režime (6.15),
+   - Koordinátor z definície agenta, správy medzi reláciami, worktree s `.worktreeinclude`,
+     kontrolný zoznam s popostrčením, Kontrola bez štýlových nálezov, odseky pre nízku
+     úroveň, hooky pravidiel s `onFailure: "block"`, Explore na Haiku, skutočný model
+     a spotreba v Tíme (6.16, body 2 až 10, 13, 14, 16 a 17).
 5. **Hlasový režim (6.13):**
    - prepínač pri termináloch s Claudom, počúvanie s rozpoznaním reči a ticha, prepis cez STT,
    - čítanie odpovedí cez nastaviteľný hlasový endpoint a nastavenie hlasu,
-   - nástroj so stavom agentov a pokyn na krátke odpovede.
-   - Potrebuje len natívne okno (etapa 2), takže môže ísť aj skôr.
+   - nástroj so stavom agentov a pokyn na krátke odpovede,
+   - odpoveď hlasom na otázku od Clauda (6.14).
+   - Potrebuje len natívne okno (etapa 2), takže môže ísť aj skôr. Odpoveď hlasom na
+     otázku potrebuje 6.14 z etapy 3.
 
 ### 6.12 Ako overiť, že je hotovo
 
@@ -625,11 +710,18 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
    - Keď relácia čaká, zobrazí sa upozornenie.
    - Po ukončení appky servery aj relácie bežia ďalej.
    - Aktualizácia reštartuje servery bez ukončenia relácií.
+   - Režim povolení zvolený v ponuke „+“ má relácia od štartu. Prepnutie zo záložky
+     zmení režim relácie a záložka ukáže nový režim, ktorý potvrdí udalosť hooku.
+   - Keď relácia skončí chybou StopFailure, príde upozornenie.
 3. **Etapa 3:**
    - Žiadosť o zmenu v relácii Vedenia vytvorí flow s krokmi a dôvodmi viditeľnými
      v Prehľade.
-   - Karta plánu ukáže úlohy so stupňami a Stratus zaznamená odpoveď Schváliť v termináli.
-   - Odpoveď Schváliť poslaná cez Remote Control sa zaznamená rovnako.
+   - Karta plánu ukáže úlohy so stupňami. Realizácia sa spustí až po povolení v žiadosti
+     Claude Code a Stratus povolenie zaznamená.
+   - Povolenie cez Remote Control sa zaznamená rovnako.
+   - Otázka s možnosťami sa ukáže v okne a kliknutie na možnosť ju zodpovie. Relácia
+     pokračuje s touto odpoveďou (6.14).
+   - Po kompaktovaní relácie má Vedenie znova tabuľku rolí a pokyn pre flow.
    - Postup úloh zodpovedá záznamu SDD aj po jeho zmazaní.
    - Po skončení flow pribudne vo Wiki stránka o ňom.
    - Nikto nevolá `transition_phase`, `start_task` ani `complete_task`.
@@ -640,7 +732,10 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
      úlohy, čo ukáže záznam hooku.
    - Nesprávne spustenie sa zamietne s dôvodom, ktorý uvedie správne hodnoty.
    - Kontrola ani Diagnostika nezapíšu súbor.
-   - `git push` sa zamietne a po odpovedi Povoliť tento príkaz prejde raz.
+   - `git push` vyvolá žiadosť Claude Code o povolenie a prejde len po povolení, aj
+     v auto režime a v režime bez povolení (6.15).
+   - Keď hook pravidla zlyhá, akcia sa zablokuje.
+   - Relácia spustená s iným modelom, než je v tabuľke, je v Tíme označená.
 5. **Etapa 5:**
    - Po zapnutí hlasového režimu príde povedaná veta relácii (Vedeniu alebo Koordinátorovi)
      a jej prepis je v okne.
@@ -649,8 +744,9 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
      nezaznejú.
    - Na otázku, čo robia agenti, relácia odpovie zo stavu, ktorý Stratus zbiera, kým
      agenti bežia na pozadí.
-   - Kým je v termináli otvorená otázka, povedaná veta sa nepošle a schváliť sa dá len
-     výberom.
+   - Kým je otvorená otázka od Clauda, povedaná veta ju zodpovie a okno ukáže zvolenú
+     možnosť. Kým je otvorená žiadosť o povolenie, veta sa podrží a povoliť sa dá len
+     v termináli alebo cez Remote Control.
    - Prepis aj hlas fungujú s lokálnym endpointom s rozhraním OpenAI.
    - Vypnutý hlasový režim mikrofón uvoľní.
 
@@ -684,13 +780,17 @@ Ako to funguje:
   STT a odošle ju do relácie ako správu používateľa, rovnako ako dnešné tlačidlo STT,
   len aj s odoslaním. Prepis každej odoslanej vety sa ukáže v okne. Stratus sám do
   terminálu ďalej nepíše **[návrh]**.
-- **Otvorená otázka v termináli:** kým relácia čaká na odpoveď na otázku alebo na
-  povolenie, povedaná veta sa nepošle, lebo jej Enter by vybral zvýraznenú možnosť.
-  Podrží sa v okne, kým otázka nezmizne alebo kým ju používateľ nezahodí **[návrh]**.
+- **Otvorená otázka:** kým relácia čaká na odpoveď na otázku od Clauda, povedaná veta
+  je odpoveďou na ňu. Okno ukáže, ktorú možnosť veta zvolila, a ak žiadnu, pošle ju ako
+  vlastnú odpoveď. Odpoveď ide cez hook, nie do terminálu (6.14) **[návrh]**.
+- **Otvorená žiadosť o povolenie:** kým relácia čaká na povolenie, povedaná veta sa
+  nepošle, lebo jej Enter by vybral zvýraznenú možnosť. Podrží sa v okne, kým žiadosť
+  nezmizne alebo kým ju používateľ nezahodí **[návrh]**.
 - **Čo zaznie** **[používateľ, podľa návrhu]**:
   - odpovede na vety povedané hlasom,
-  - schvaľovacie otázky; schváliť sa dá len výberom v termináli alebo cez Remote Control,
-    lebo zle počuté slovo nesmie nič schváliť ani pushnúť,
+  - otázky od Clauda aj s možnosťami (6.14),
+  - žiadosti o povolenie; povoliť sa dá len v termináli alebo cez Remote Control, lebo
+    zle počuté slovo nesmie nič schváliť ani pushnúť,
   - keď relácia čaká na používateľa (tá istá udalosť ako upozornenie z etapy 2) a keď
     skončí flow (od etapy 3). Tieto krátke vety skladá Stratus sám, nie model.
   - Priebežné hlásenia medzi krokmi nezaznejú.
@@ -704,8 +804,8 @@ Ako to funguje:
 - **„Čo robia agenti?“:** relácia dostane nástroj MCP so stavom svojich agentov (rola,
   úloha, posledný krok, čas). Stratus tieto údaje už zbiera pre záložku Agenti
   **[návrh]**.
-- **Usmernenie:** relácia pošle pokyn bežiacemu agentovi správou alebo agenta zastaví
-  a zadá úlohu nanovo **[návrh]**.
+- **Usmernenie:** relácia pošle pokyn bežiacemu agentovi správou (SendMessage podľa jeho
+  ID alebo mena) alebo agenta zastaví a zadá úlohu nanovo **[návrh]** (6.16).
 - **Endpointy:** prepis aj hlas idú na ľubovoľný endpoint s rozhraním OpenAI
   (`/v1/audio/transcriptions` a `/v1/audio/speech`), napríklad na lokálne modely
   používateľa **[používateľ]**. V Nastaveniach je adresa, model, hlas a voliteľný kľúč.
@@ -714,6 +814,163 @@ Ako to funguje:
   nedostane **[návrh]**.
 - **Poradie:** hlasový režim potrebuje len natívne okno (etapa 2). Je očíslovaný ako
   etapa 5, ale môže ísť aj skôr **[návrh]**.
+
+### 6.14 Otázky od Clauda **[doplnené po schválení]**
+
+Keď sa Claude počas práce pýta, otázka musí byť v appke **[používateľ]**. Ako to funguje
+**[návrh]**:
+- **Kedy:** relácia zavolá nástroj AskUserQuestion. Ten nesie jednu až štyri otázky,
+  každú s možnosťami, niektoré s výberom viacerých.
+- **Kde sa ukáže:** v sekcii „Čaká na teba“ a pri termináli relácie, so všetkými otázkami
+  a možnosťami. Príde aj upozornenie ako pri každom čakaní (6.2).
+- **Ako sa odpovedá:** kliknutím na možnosť alebo vlastnou odpoveďou v okne, v termináli
+  alebo cez Remote Control.
+- **Odpoveď z okna:** kým je okno appky otvorené, hook PreToolUse pri AskUserQuestion
+  otázku podrží a čaká na odpoveď z okna. Vráti ju v `updatedInput` a relácia pokračuje,
+  ako keby odpovedala v termináli. Stratus do terminálu nepíše a sám nikdy neodpovie.
+- **Kým hook čaká,** otázka ešte nie je v termináli ani cez Remote Control. Hook ju preto
+  pustí ďalej, keď je okno zatvorené, keď používateľ na karte zvolí „Odpovedať
+  v termináli“ alebo keď v okne nikto neodpovie do nastaviteľného času, predvolene
+  60 sekúnd. V hlasovom režime čaká dlhšie. Potom sa odpovedá v termináli alebo cez
+  Remote Control a karta ponúkne „Otvoriť terminál“.
+- **Ak Claude Code nedovolí hooku odpoveď dodať,** okno otázku len ukáže s možnosťami
+  a tlačidlom „Otvoriť terminál“. Overí to prvý krok etapy 3.
+- **Hlasový režim:** okno otázku aj možnosti prečíta. Povedaná veta je odpoveďou: okno
+  ukáže, ktorú možnosť zvolila, a ak žiadnu, pošle ju ako vlastnú odpoveď (6.13).
+- **Otázka nič neschvaľuje.** Spustenie Realizácie, push, zlúčenie a nasadenie sa
+  schvaľujú žiadosťou Claude Code o povolenie, ktorú okno len ukáže (6.6). Model by totiž
+  mohol odpovede do AskUserQuestion vyplniť sám (8).
+
+### 6.15 Režimy povolení **[doplnené po schválení]**
+
+Režimy povolení Claude Code sa musia dať prepínať, aj auto a režim bez povolení
+(`--dangerously-skip-permissions`) **[používateľ]**. Ako to funguje **[návrh]**:
+- **Režimy:** predvolený, prijímať úpravy, plán, auto a bez povolení.
+- **Pri štarte:** počiatočný režim sa volí v ponuke „+“ (6.3). Tím nastaví predvolený
+  režim pre každú rolu (6.5). Každá relácia, ktorú appka spustí, dostane
+  `--allow-dangerously-skip-permissions`, aby sa dal režim bez povolení zapnúť aj neskôr.
+- **Na záložke:** záložka terminálu ukáže aktuálny režim podľa `permission_mode`
+  z udalostí hookov. Režim bez povolení je červený.
+- **Prepnutie počas práce:** ponuka režimu na záložke pošle do terminálu klávesu na zmenu
+  režimu (Shift+Tab). Urobí to len na kliknutie používateľa a len keď nie je otvorená
+  otázka ani žiadosť o povolenie. Nový režim potvrdí ďalšia udalosť hooku a ak nesedí,
+  ponuka to ukáže. Používateľ môže stlačiť Shift+Tab aj priamo v termináli. Prepnúť sa dá
+  aj cez Remote Control, ak to podporuje.
+- **Klávesa nie je zápis Stratusu.** Stratus do terminálu sám od seba nepíše. Pošle len
+  klávesu, ktorú používateľ práve zvolil, rovnako ako diktovanie pošle len to, čo
+  používateľ povedal.
+- **Tvrdé pravidlá platia v každom režime** vrátane režimu bez povolení: Kontrola
+  nezapisuje a push, zlúčenie a nasadenie potrebujú súhlas používateľa. Ak režim bez
+  povolení žiadosť o povolenie preskočí, hook akciu zablokuje, kým ju používateľ
+  nepovolí na karte v okne. Z mobilu sa vtedy povoliť nedá, akcia počká na okno.
+  Overí to staviteľ (7).
+
+### 6.16 Najlepšie postupy Claude Code a modelov **[doplnené po schválení]**
+
+Používateľ chce, aby návrh obsahoval najlepšie postupy Claude Code a modelov
+**[používateľ]**. Prieskum z 2026-12-16 čerpal len z oficiálnych stránok Claude Code
+a platformy Claude. Návrh už spĺňa: Koordinátor na Opuse s pracovníkmi na Sonnete,
+Kontrola na Opuse, Návrh a plán na Fable, plán sa realizuje v čerstvej relácii, autor
+a kontrolór sú oddelení, push stráži pevný hook, model a úroveň sa odovzdávajú pri
+každom volaní a schvaľovať sa dá aj cez Remote Control.
+
+Doplnené postupy **[návrh]**:
+1. **Pravidlá prežijú kompaktovanie.** Text z hookov sa pri kompaktovaní len zhrnie,
+   systémový prompt a pravidlá bez `paths:` sa načítajú znova. Tabuľku rolí preto vkladá
+   SessionStart pri `startup`, `resume`, `clear` aj `compact` a Koordinátor dostane
+   pravidlá ako systémový prompt (bod 3). Mení 6.4 a 6.5. Zdroj:
+   https://code.claude.com/docs/en/context-window,
+   https://code.claude.com/docs/en/permission-modes
+2. **Tvrdé pravidlá sa pri chybe hooku zatvoria.** Hooky pravidiel 2 a 3 a hook modelu
+   agenta majú `onFailure: "block"` a pri chybe vstupu zamietnu, na rozdiel od ostatných
+   hookov Stratusu. Mení 3 a 6.6. Zdroj: https://code.claude.com/docs/en/best-practices
+3. **Koordinátor z definície agenta.** `claude --agent koordinator --name <flow>
+   --remote-control` a v definícii `tools: Agent(<agenti rolí>, Explore)`, takže iného
+   agenta odmietne sám Claude Code. Prostredie dostane `CLAUDE_CODE_DISABLE_WORKFLOWS=1`,
+   aby dynamické workflowy neobišli hook nástroja Agent. Mení 6.4 a 6.5. Zdroj:
+   https://code.claude.com/docs/en/sub-agents, https://code.claude.com/docs/en/hooks,
+   https://code.claude.com/docs/en/workflows
+4. **Práca bez dozoru.** Opus 5.5 niekedy skončí správou skôr, než je práca hotová.
+   Koordinátor dostane kontrolný zoznam, menší model overí, či je hotovo, a Stratus ho
+   potom najviac dva- až trikrát popostrčí (hook Stop alebo `/goal`). Koniec Realizácie
+   určí záznam SDD a záverečná kontrola, nie udalosť Stop. StopFailure (`rate_limit`,
+   `billing_error`, `authentication_failed`, `server_error`) a minutý limit pošlú
+   upozornenie. Mení 6.2 a 6.4. Zdroj:
+   https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5,
+   https://code.claude.com/docs/en/goal, https://code.claude.com/docs/en/hooks
+5. **Správy medzi reláciami.** Claude Code ich vie od verzie 2.1.224 a sú zapnuté
+   predvolene. Nečinná relácia správu dostane ako nový ťah a SendMessage obnoví agenta
+   podľa ID alebo mena. Koordinátor tak pošle výsledok Vedeniu a relácia tak pošle pokyn
+   bežiacemu agentovi. Každá doručená správa sa započíta do spotreby. Mení 6.4 (krok 5)
+   a 6.13. Zdroj: https://code.claude.com/docs/en/cross-session-messaging
+6. **Kontrola hľadá len chyby, ktoré menia správnosť.** Kontrolór, ktorý má nájsť
+   problémy, nájde vždy niečo. Kontrola preto porovná úlohu s plánom a návrhom, „bez
+   nálezov“ je platný výsledok a opravu spustí len nález must_fix. Mení 6.5. Zdroj:
+   https://code.claude.com/docs/en/best-practices
+7. **Nízka úroveň uvažovania.** Sonnet 5.5 pri low môže vynechať overenie zmeny a pri
+   low a medium skôr zastaví a pýta sa. Fable 5.2 pri low a medium končí skôr. Definície
+   Implementácie a Návrhu a plánu preto dostanú odseky z príručiek: pokračovať, kým nie
+   je všetko hotové, a zmenu overiť skutočnou kontrolou. Mení 6.5. Zdroj:
+   https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-5,
+   https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2
+8. **Worktree so všetkým, čo treba.** Do worktree flowu sa skopírujú súbory zo
+   `.worktreeinclude` a pred štartom Koordinátora prebehne inštalácia závislostí. Bez nich
+   Sonnet testy preskakuje. Mení 6.4 a 7. Zdroj: https://code.claude.com/docs/en/worktrees
+9. **Tiché prepísanie modelu a úrovne.** `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`,
+   `CLAUDE_CODE_EFFORT_LEVEL` a `ANTHROPIC_DEFAULT_*_MODEL` prepíšu nastavenie a `/status`
+   to neukáže. Tím ich skontroluje, označí relácie, ktorých model alebo úroveň zo
+   SessionStart nesedí s tabuľkou, a zapíše PostModelSwitch. Hook vidí len požadovaný
+   model, preto skutočný model v 6.5 potrebuje iný zdroj. `~/.claude/settings.json`
+   používateľa nastavuje model opus a úroveň xhigh pre Opus 5.5 aj Fable 5.2, takže
+   relácia spustená mimo appky beží na Opuse s xhigh, hoci sa počíta ako Vedenie.
+   Mení 6.5 a 6.7. Zdroj: https://code.claude.com/docs/en/model-config,
+   https://code.claude.com/docs/en/sub-agents
+10. **Spotreba.** Tokeny podľa flowu, roly, stupňa a modelu zo spotreby v PostToolUse
+    nástroja Agent. Tím ukáže aj, či sa Fable účtuje z kreditov, a stav fast mode.
+    Koordinátor štartuje s vypnutým fast mode, lebo fast mode pretrváva medzi reláciami
+    a nie je určený na dlhú prácu bez dozoru. Mení 6.5 a 6.7. Zdroj:
+    https://code.claude.com/docs/en/costs, https://code.claude.com/docs/en/fast-mode
+11. **Remote Control potrebuje prihlásenie cez claude.ai.** Nefunguje s API kľúčom,
+    s bránou `ANTHROPIC_BASE_URL` ani s `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
+    Relácie s `--remote-control` tieto premenné ani lokálne endpointy nedostanú a kontrola
+    pred štartom na ne upozorní. Mení 6.3. Zdroj:
+    https://code.claude.com/docs/en/remote-control
+12. **Pokojné texty.** Fable 5.2 berie „nikdy“ doslovne a dôraz vedie k prehnanému
+    uplatňovaniu pravidla. Tabuľka rolí a všetko, čo Stratus vkladá, bude písané pokojne,
+    bez MUSÍŠ a NIKDY. Tvrdé hranice ostanú v hookoch. Mení 6.5. Zdroj:
+    https://code.claude.com/docs/en/best-practices,
+    https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2
+13. **Málo vynucovaných pravidiel.** Hook je len na tvrdé hranice. Pravidlo „Návrh a plán
+    len do `docs/`“ (184 blokov v časti 1) ostane hookom, len ak naozaj nemá výnimky,
+    inak prejde do inštrukcie. Tím ukáže, koľko blokov má ktoré pravidlo. Mení 6.5.
+    Zdroj: https://code.claude.com/docs/en/best-practices
+14. **Explore na Haiku.** Agent projektu s menom Explore a `model: haiku` nahradí
+    predvoleného, ktorý by bežal na modeli rodiča **[používateľ, podľa návrhu]**.
+    Mení 6.5. Zdroj: https://code.claude.com/docs/en/sub-agents,
+    https://code.claude.com/docs/en/best-practices
+15. **Refresh prepíše staré pravidlá workflowov:** `rules/workflow-governance.md`,
+    inštrukcie MCP servera stratus a riadok SessionStart „Register a workflow before
+    delegating“. Pravidlá bez `paths:` sa načítajú v každej relácii, takže inak by každá
+    relácia odporovala tomu, že `transition_phase` nikto nevolá. Mení 6.10 a 6.12.
+    Zdroj: https://code.claude.com/docs/en/memory
+16. **TaskCreated a TaskCompleted** chodia pri každom agentovi, ktorý zmení úlohu cez
+    TaskUpdate, nielen v tímoch. Ak ich SDD používa, sú zdrojom priebehu v relácii
+    Koordinátora. Dnešné obsluhy pre tímy v etape 1 aj tak odídu. Mení 6.1 a 6.4.
+    Zdroj: https://code.claude.com/docs/en/hooks
+17. **Úroveň uvažovania vždy výslovne.** Dokumentácia sa v predvolených hodnotách
+    rozchádza: Claude Code uvádza medium pre všetky štyri modely, stránka API uvádza high
+    pre Fable 5.2 a Sonnet 5.5. Mení 6.5. Zdroj:
+    https://platform.claude.com/docs/en/build-with-claude/effort
+
+**Modely** **[používateľ, podľa návrhu]**. Podľa dokumentácie sa Fable najviac oplatí pri
+hľadaní príčin chýb (https://code.claude.com/docs/en/model-config). Opus ako koordinátor
+so Sonnetom ako pracovníkom dosiahol takmer rovnaký výsledok o tretinu lacnejšie
+(https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence)
+a väčšina práce má začínať na Opuse
+(https://platform.claude.com/docs/en/about-claude/models/choosing-a-model). Fable je
+určený na úlohy väčšie ako jedno sedenie a môže sa účtovať z kreditov. Diagnostika preto
+na stupni náročná beží na Fable, ostatné modely ostávajú podľa zadania používateľa a Tím
+ukáže spotrebu (5, 6.5).
 
 ## 7. Čo je na staviteľovi
 
@@ -726,7 +983,8 @@ Ako to funguje:
 - Ako relácie vo worktree nájdu server projektu (premenná prostredia, `.stratus.json`
   hlavného worktree alebo oboje). Patria sem aj relácie, ktoré
   `claude remote-control --spawn=worktree` spúšťa vo vlastných worktree.
-- Kde vzniká worktree flow. Dnes sú worktree swarmu v `.stratus/worktrees/`.
+- Kde vzniká worktree flow. Dnes sú worktree swarmu v `.stratus/worktrees/`. Čo do neho
+  patrí, rieši `.worktreeinclude` a inštalácia závislostí (6.16).
 - Úprava statusline a HUD na flow.
 - Ktoré hooky a nástroje MCP po etapách 3 a 4 zaniknú. Princíp: odíde všetko, čo
   slúžilo len pevným fázam, swarmu, spoločným úlohám, Codexu ako vykonávateľovi
@@ -736,8 +994,25 @@ Ako to funguje:
 - Hlasový režim: ako okno rozpozná reč a ticho (knižnica alebo prah hlasitosti) a aké
   dlhé ticho ukončí vetu, ako Stratus pozná otvorenú otázku alebo povolenie v termináli
   (napríklad hooky PreToolUse pri AskUserQuestion a Notification), ako priradí text zo
-  záznamu relácie k vete povedanej hlasom, ako z neho vynechá kód a výpisy a ako relácia
-  odovzdá pokyn bežiacemu agentovi.
+  záznamu relácie k vete povedanej hlasom a ako z neho vynechá kód a výpisy. Pokyn
+  bežiacemu agentovi ide cez SendMessage (6.16).
+- **Overiť skúškou na začiatku príslušnej etapy** (6.14, 6.15, 6.16):
+  - či hook vidí `effort` v `tool_input` nástroja Agent a či úroveň z `modelSettings`
+    používateľa platí aj pre agentov,
+  - či PreToolUse pri nástroji Agent beží aj pre agentov z dynamických workflowov,
+  - či agenti na pozadí bežia ďalej, keď sa ťah Koordinátora v interaktívnej relácii skončí,
+  - či model vie sám vyplniť odpovede do AskUserQuestion,
+  - či hook PreToolUse vie dodať odpovede pre AskUserQuestion cez `updatedInput`,
+  - ako pravidlo `ask` spolupracuje s `allow` z hooku (pre „Povoliť do konca flow“),
+  - či sa žiadosť `ask` ukáže aj v režime bez povolení,
+  - ako sa správa klávesa na zmenu režimu (Shift+Tab): poradie režimov, či medzi nimi je
+    režim bez povolení a čo urobí pri otvorenej otázke,
+  - kde sa zapisuje skutočný model agenta, lebo formát záznamu relácie nie je
+    zdokumentovaný,
+  - či SDD 7.0.2 používa TaskCreate a TaskUpdate,
+  - či sa dá `/goal` nastaviť z úvodnej správy,
+  - či `.worktreeinclude` platí aj pre `remote-control --spawn=worktree`,
+  - či fast mode platí aj pre agentov.
 
 ## 8. Riziká a čo overiť najprv
 
@@ -750,8 +1025,20 @@ Ako to funguje:
 - **Koordinátor musí poslúchnuť pokyn používať agentov rolí** namiesto `general-purpose`
   zo Superpowers. V jeho relácii to vynúti hook (6.5).
 - **Odpoveď v hooku** (na začiatku etapy 3): treba overiť, že hook PostToolUse pri
-  AskUserQuestion dostane odpoveď používateľa a že ju model nemôže podvrhnúť. Overiť to
-  aj pri odpovedi cez Remote Control.
+  AskUserQuestion dostane odpoveď používateľa, aj pri odpovedi cez Remote Control.
+  Schválenia na nej už nezávisia (6.6).
+- **Model vyplní odpovede do AskUserQuestion sám.** Ak to ide, otázka nie je dôkaz
+  súhlasu. Preto sa akcie schvaľujú žiadosťou o povolenie a otázka nič neschvaľuje
+  (6.6, 6.14).
+- **Hook drží otázku pre okno.** Kým čaká na odpoveď z okna, otázka nie je v termináli
+  ani cez Remote Control. Preto ju pustí ďalej, keď je okno zatvorené, keď o to
+  používateľ požiada alebo po krátkom čase (6.14).
+- **Prepínanie režimu klávesou.** Klávesa môže prísť v zlej chvíli a poradie režimov sa
+  môže s verziou Claude Code zmeniť. Preto ide len na kliknutie, len bez otvorenej
+  otázky alebo žiadosti a nový režim potvrdí udalosť hooku (6.15).
+- **Režim bez povolení preskočí žiadosť o povolenie.** Push by potom prešiel bez súhlasu.
+  Hook pravidla 3 preto v tomto režime akciu zablokuje, kým ju používateľ nepovolí
+  v okne (6.15). Overiť skúškou na začiatku etapy 4.
 - **Bežiaca práca pri prechode** (6.10).
 - **Proces terminálu** sa po nasadení nedá aktualizovať bez ukončenia terminálu, preto
   musí byť jeho protokol od začiatku stabilný a verziovaný.
