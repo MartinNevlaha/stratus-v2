@@ -12,15 +12,113 @@ import (
 	"time"
 )
 
-// Protocol v1 between the server and a `stratus pty-host` holder, over the
-// holder's Unix socket. A running holder never takes a new version, so every
-// later server must keep speaking v1 (spec §6.3, §8).
+// ProtocolVersion is the version of the protocol between the server and a
+// terminal's holder process (`stratus pty-host`) on the holder's Unix socket.
+// A running holder never changes, so every later server must speak v1 while
+// holders started by older binaries can be alive (spec §6.3, §8). This
+// comment is the v1 contract.
+//
+// # Frames
 //
 // A frame is one type byte, a 4-byte big-endian payload length and the
-// payload, at most maxFramePayload bytes. A longer length is a protocol error
-// and closes the connection. Unknown frame types are ignored by both sides.
-
-// ProtocolVersion is the holder protocol version this package speaks.
+// payload, at most 1 MiB (exactly 1 MiB is allowed); a sender splits larger
+// data. After the handshake each side ignores frame types it does not know.
+// Unknown JSON fields are ignored.
+//
+//	0x01 hello        server → holder  {"version":1}
+//	0x02 hello reply  holder → server  {"version":1,"id":"…","pid":123,"started_at":"…","last_detached_at":"…"}
+//	0x03 attach       server → holder  empty
+//	0x04 detach       server → holder  empty
+//	0x05 input        server → holder  raw bytes for the PTY
+//	0x06 resize       server → holder  {"rows":24,"cols":80}
+//	0x07 replay       holder → server  the scrollback, at most the last 256 KiB
+//	0x08 output       holder → server  raw PTY output
+//	0x09 exit         holder → server  {"code":0}
+//	0x0A kill         server → holder  empty
+//	0x0B error        holder → server  {"message":"…"}
+//
+// pid is the shell's PID. started_at (when the shell started) and
+// last_detached_at are RFC 3339 times in UTC.
+//
+// # Handshake
+//
+// The first frame must be hello, within 10 seconds; a connection without a
+// complete first frame by then is closed. Any other first frame, known or
+// unknown, and a hello that does not decode or has a version below 1, get an
+// error frame and the connection closes. Such a connection never affects the
+// current client.
+//
+// A hello with version 1 or higher gets a hello reply with version 1. The
+// reply describes the holder as the connection found it: last_detached_at is
+// when the last attach ended, omitted if none has yet or if another client is
+// attached at that moment. Right after writing the reply, the holder makes the
+// connection its client and closes the previous client without notice, which
+// counts as that client's detach. So the end of a connection, EOF or a reset,
+// does not prove that the shell is gone; only an exit frame does. The
+// takeover does not wait for the client to read the reply: a client that then
+// finds it cannot speak version 1 has still replaced the previous client. A
+// second hello on a connection is ignored.
+//
+// # The client
+//
+// Only the current client is heard; frames from a replaced connection are
+// ignored. A client's frames are handled in order. Input, resize and kill work
+// attached or not.
+//
+// Every attach, also one sent while attached, gets one replay frame (possibly
+// empty) with the scrollback at that moment. Output frames follow, carrying
+// exactly the bytes produced after it, until a detach, a takeover or a close.
+// Output produced while detached only goes into the scrollback. Output frames
+// the holder sent before it read a detach arrive after the client sent it, so
+// a client that detaches and attaches again on one connection must drop the
+// output frames that arrive before the replay; the replay supersedes them.
+//
+// Flow control: the holder never drops output for an attached client. A
+// client that stops reading stalls the PTY, and with it the shell and every
+// program in the terminal, until it reads again or its connection closes. A
+// detach stops further output frames but not one already being written, and
+// nothing confirms it, so the server must keep reading its connection,
+// detached or not, or close it.
+//
+// Resize sets the PTY size; rows and cols are uint16, passed through, 0
+// included. A resize payload that does not decode is ignored.
+//
+// An input write blocks while the shell does not read and the PTY's input
+// buffer is full, and the client's later frames wait behind it, kill
+// included. To kill then, send hello and kill on a new connection.
+//
+// A frame longer than 1 MiB gets an error frame, and the connection closes
+// without its payload being read. The holder sends error frames only right
+// before it closes a connection. When it closes a connection with client data
+// still unread, the client reads the frames sent before and then may get a
+// reset instead of EOF (Linux does this).
+//
+// # End
+//
+// The holder ends when the shell exits or on kill, never because no client is
+// attached. Kill sends SIGKILL to the shell and closes the PTY. As the shell
+// dies, the kernel sends SIGHUP to the terminal's foreground process group
+// and to stopped jobs. Running background jobs are not ended, neither by kill
+// nor by the holder's exit; they only lose the terminal when its master side
+// closes.
+//
+// After the shell has exited, the holder waits up to 2 seconds for its last
+// output. Then it takes no new client, removes its log, closes its socket,
+// which frees the path, sends exit to the current client, attached or not,
+// and closes every connection and the PTY. Other connections get no exit
+// frame, even one whose hello reply was written then. An exit frame means that
+// the id's socket path is free and its log is gone: a new holder for the id
+// can start at once. code is the shell's exit status, or 128 plus the signal
+// number when a signal ended the shell (kill gives 137), or -1 if unknown.
+// The exit frame's write gives up after 5 seconds if the client is not reading.
+//
+// # Files
+//
+// The socket's folder is created with mode 0700 when it is missing; the
+// socket has mode 0600. When the socket path exists, the holder fails and
+// touches neither it nor the log. The log is the socket path with .log in
+// place of .sock, mode 0600, truncated at start. It holds only the holder's
+// own diagnostics, never terminal input or output.
 const ProtocolVersion = 1
 
 // Frame types.

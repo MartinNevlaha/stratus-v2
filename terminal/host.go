@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	// helloTimeout is how long a new connection has to send its hello.
-	helloTimeout = 10 * time.Second
+	// defaultHelloTimeout is how long a new connection has to send its hello.
+	defaultHelloTimeout = 10 * time.Second
 	// shellOutputGrace is how long the holder waits, after the shell exited,
 	// for the shell's last output: until no other process holds the terminal.
 	shellOutputGrace = 2 * time.Second
@@ -33,16 +33,19 @@ type HostOptions struct {
 	Socket string // the socket's folder is created with mode 0700 when missing
 	ID     string
 	Shell  string // "" means $SHELL, else /bin/bash
+
+	helloTimeout time.Duration // tests shorten it; 0 means defaultHelloTimeout
 }
 
 // host is the state of one holder process.
 type host struct {
-	id        string
-	pid       int
-	startedAt time.Time
-	cmd       *exec.Cmd
-	ptmx      *os.File
-	log       *log.Logger
+	id           string
+	pid          int
+	startedAt    time.Time
+	cmd          *exec.Cmd
+	ptmx         *os.File
+	log          *log.Logger
+	helloTimeout time.Duration
 
 	// mu orders scrollback writes with the frames that carry them: the replay
 	// snapshot and its frame, and each output chunk and its frame, happen
@@ -140,13 +143,17 @@ func RunHost(opts HostOptions) error {
 		return fmt.Errorf("pty-host: start shell %s: %w", shell, err)
 	}
 	h := &host{
-		id:        opts.ID,
-		pid:       cmd.Process.Pid,
-		startedAt: time.Now().UTC(),
-		cmd:       cmd,
-		ptmx:      ptmx,
-		log:       logger,
-		conns:     make(map[*hostConn]struct{}),
+		id:           opts.ID,
+		pid:          cmd.Process.Pid,
+		startedAt:    time.Now().UTC(),
+		cmd:          cmd,
+		ptmx:         ptmx,
+		log:          logger,
+		helloTimeout: opts.helloTimeout,
+		conns:        make(map[*hostConn]struct{}),
+	}
+	if h.helloTimeout == 0 {
+		h.helloTimeout = defaultHelloTimeout
 	}
 	logger.Printf("terminal %s: shell %s started, pid %d", h.id, shell, h.pid)
 
@@ -170,18 +177,25 @@ func RunHost(opts HostOptions) error {
 	case <-time.After(shellOutputGrace):
 		logger.Printf("another process still holds the terminal; ending without its output")
 	}
-	h.finish(code)
 
+	// This order makes an exit frame mean that the id is free: the log goes
+	// while the socket still holds the id, then the socket, and only then exit.
+	client, conns := h.stop()
+	if err := os.Remove(logPath); err != nil {
+		logger.Printf("remove log: %v", err)
+	}
 	if err := ln.Close(); err != nil {
 		logger.Printf("close socket: %v", err)
+	}
+	h.sendExit(client, code)
+	for _, c := range conns {
+		c.abort()
 	}
 	if err := ptmx.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
 		logger.Printf("close pty: %v", err)
 	}
-	logger.Printf("ended")
-	// Nothing is left to report a failure to: the log is what goes away.
+	// The log file is already removed; nothing is left to report a failure to.
 	_ = logFile.Close()
-	_ = os.Remove(logPath)
 	return nil
 }
 
@@ -256,7 +270,7 @@ func (h *host) serve(conn net.Conn) {
 	}
 	defer h.release(c)
 
-	if err := conn.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(h.helloTimeout)); err != nil {
 		h.log.Printf("set hello deadline: %v", err)
 		return
 	}
@@ -438,24 +452,22 @@ func (h *host) kill() {
 	}
 }
 
-// finish stops taking clients, sends the exit frame to the client and closes
-// every connection.
-func (h *host) finish(code int) {
+// stop makes the holder take no new client. It returns the client and every
+// open connection, the client included.
+func (h *host) stop() (client *hostConn, conns []*hostConn) {
 	h.connMu.Lock()
+	defer h.connMu.Unlock()
 	h.ended = true
-	client := h.client
+	client = h.client
 	h.client, h.attached = nil, nil
-	var others []*hostConn
 	for c := range h.conns {
-		if c != client {
-			others = append(others, c)
-		}
+		conns = append(conns, c)
 	}
-	h.connMu.Unlock()
+	return client, conns
+}
 
-	for _, c := range others {
-		c.abort()
-	}
+// sendExit sends client the exit frame, after the last output frame.
+func (h *host) sendExit(client *hostConn, code int) {
 	if client == nil {
 		return
 	}
@@ -465,9 +477,8 @@ func (h *host) finish(code int) {
 		h.log.Printf("set exit deadline: %v", err)
 	}
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if err := client.send(frameExit, mustMarshal(exitMsg{Code: code})); err != nil {
 		h.log.Printf("send exit: %v", err)
 	}
-	h.mu.Unlock()
-	client.abort()
 }

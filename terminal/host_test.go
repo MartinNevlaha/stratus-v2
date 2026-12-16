@@ -42,13 +42,18 @@ func startHost(t *testing.T) *testHost {
 	return startHostAt(t, SocketPath(filepath.Join(shortTempDir(t), "pty"), "t1"))
 }
 
-// startHostAt runs RunHost with /bin/sh on sock and kills the holder when the
-// test ends.
+// startHostAt runs RunHost with /bin/sh on sock.
 func startHostAt(t *testing.T, sock string) *testHost {
 	t.Helper()
-	h := &testHost{sock: sock, done: make(chan struct{})}
+	return startHostWith(t, HostOptions{Socket: sock, ID: "t1", Shell: "/bin/sh"})
+}
+
+// startHostWith runs RunHost with opts and kills the holder when the test ends.
+func startHostWith(t *testing.T, opts HostOptions) *testHost {
+	t.Helper()
+	h := &testHost{sock: opts.Socket, done: make(chan struct{})}
 	go func() {
-		h.err = RunHost(HostOptions{Socket: sock, ID: "t1", Shell: "/bin/sh"})
+		h.err = RunHost(opts)
 		close(h.done)
 	}()
 	t.Cleanup(func() { h.stop(t) })
@@ -201,6 +206,24 @@ func exitCodeOf(t *testing.T, payload []byte) int {
 		t.Fatalf("exit payload %q: %v", payload, err)
 	}
 	return *e.Code
+}
+
+// assertRejected expects an error frame with a message, then EOF.
+func assertRejected(t *testing.T, c net.Conn) {
+	t.Helper()
+	typ, payload := nextFrame(t, c)
+	if typ != frameError {
+		t.Fatalf("got frame 0x%02x %q, want an error", typ, payload)
+	}
+	var e struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(payload, &e); err != nil || e.Message == "" {
+		t.Fatalf("error payload %q: %v", payload, err)
+	}
+	if _, _, err := tryNextFrame(c); !errors.Is(err, io.EOF) {
+		t.Fatalf("after the error frame: %v, want EOF", err)
+	}
 }
 
 // assertGone fails unless every path is missing.
@@ -406,6 +429,30 @@ func TestRunHost_KillEndsShell(t *testing.T) {
 	assertGone(t, h.sock, hostLog(h.sock))
 }
 
+func TestRunHost_ExitFrameMeansTheIDIsFree(t *testing.T) {
+	h := startHost(t)
+	c := h.dial(t)
+	hostHello(t, c)
+	sendFrame(t, c, frameInput, "exit 0\n")
+	for {
+		typ, payload := nextFrame(t, c)
+		if typ == frameExit {
+			break
+		}
+		if typ != frameOutput {
+			t.Fatalf("got frame 0x%02x %q, want exit", typ, payload)
+		}
+	}
+
+	// On receiving exit, the log and the socket are already gone,
+	assertGone(t, hostLog(h.sock), h.sock)
+	// and a new holder for the id can start on the same socket at once.
+	hostHello(t, startHostAt(t, h.sock).dial(t))
+	if err := h.wait(t); err != nil {
+		t.Fatalf("RunHost = %v, want nil", err)
+	}
+}
+
 func TestRunHost_KeepsShellWithoutClient(t *testing.T) {
 	h := startHost(t)
 	c := h.dial(t)
@@ -489,6 +536,16 @@ func TestRunHost_IgnoresUnknownFrames(t *testing.T) {
 	readOutput(t, c, printed("after-unknown"))
 }
 
+func TestRunHost_ResizeSetsTerminalSize(t *testing.T) {
+	h := startHost(t)
+	c := h.dial(t)
+	hostHello(t, c)
+	hostAttach(t, c)
+	sendFrame(t, c, frameResize, `{"rows":33,"cols":101}`)
+	sendFrame(t, c, frameInput, "stty size\n")
+	readOutput(t, c, func(s string) bool { return strings.Contains(s, "33 101") })
+}
+
 func TestRunHost_RejectsHelloBelowVersion1(t *testing.T) {
 	h := startHost(t)
 	c := h.dial(t)
@@ -509,6 +566,48 @@ func TestRunHost_RejectsHelloBelowVersion1(t *testing.T) {
 	}
 	// The holder keeps serving clients that speak version 1.
 	hostHello(t, h.dial(t))
+}
+
+func TestRunHost_RejectsFirstFrameOtherThanHello(t *testing.T) {
+	h := startHost(t)
+	client := h.dial(t)
+	hostHello(t, client)
+	hostAttach(t, client)
+
+	for _, typ := range []byte{frameAttach, 0x7F} { // known and unknown
+		c := h.dial(t)
+		sendFrame(t, c, typ, `{"version":1}`) // a valid hello payload, of the wrong type
+		assertRejected(t, c)
+	}
+	// The rejected connections did not affect the client.
+	sendFrame(t, client, frameInput, "echo still-the-client\n")
+	readOutput(t, client, printed("still-the-client"))
+}
+
+func TestRunHost_RejectsOversizedFrame(t *testing.T) {
+	h := startHost(t)
+	c := h.dial(t)
+	hostHello(t, c)
+	// Only the header of a 1 MiB + 1 frame: the holder must not read its payload.
+	if _, err := c.Write([]byte{frameInput, 0x00, 0x10, 0x00, 0x01}); err != nil {
+		t.Fatal(err)
+	}
+	assertRejected(t, c)
+	hostHello(t, h.dial(t)) // the holder keeps serving
+}
+
+func TestRunHost_ClosesConnectionWithoutHello(t *testing.T) {
+	sock := SocketPath(filepath.Join(shortTempDir(t), "pty"), "t1")
+	h := startHostWith(t, HostOptions{Socket: sock, ID: "t1", Shell: "/bin/sh", helloTimeout: 200 * time.Millisecond})
+	c := h.dial(t)
+	start := time.Now()
+	if _, _, err := tryNextFrame(c); !errors.Is(err, io.EOF) {
+		t.Fatalf("silent connection: %v, want EOF", err)
+	}
+	if d := time.Since(start); d < 100*time.Millisecond {
+		t.Fatalf("closed after %v, before the hello deadline", d)
+	}
+	hostHello(t, h.dial(t)) // the holder keeps serving
 }
 
 func TestValidSessionID(t *testing.T) {
