@@ -125,6 +125,9 @@ DROP TABLE IF EXISTS managed_teams;
 DROP TABLE IF EXISTS codex_agent_roles;
 DROP TABLE IF EXISTS integration_event_receipts;
 
+-- The shared task board. messages.task_id stays as a plain column for the history.
+DROP TABLE IF EXISTS shared_tasks;
+
 -- The removed Guardian monitor stored its alerts here.
 DROP TABLE IF EXISTS guardian_alerts;
 
@@ -622,16 +625,4 @@ CREATE TABLE IF NOT EXISTS message_recipients (
 );
 
 CREATE INDEX IF NOT EXISTS idx_message_recipients_inbox ON message_recipients(session_key, delivered_at);
-
-CREATE TABLE IF NOT EXISTS shared_tasks (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    title       TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    status      TEXT NOT NULL DEFAULT 'open',
-    created_by  TEXT NOT NULL,
-    assignee    TEXT,
-    result      TEXT NOT NULL DEFAULT '',
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
-);
 `

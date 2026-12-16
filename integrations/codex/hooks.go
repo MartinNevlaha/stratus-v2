@@ -40,7 +40,7 @@ func Run(kind string, input io.Reader, stdout, stderr io.Writer) int {
 		notice := commsSessionNotice(newComms(base), h.SessionID, cfg.ProjectRoot)
 		if notice == "" {
 			// Keep the session id: the message tools need it once the API is back.
-			notice = fmt.Sprintf("Stratus comms: the Stratus API did not answer at session start. Pass session_id %q to the message_*, peer_* and shared_task_* tools once it is back.", h.SessionID)
+			notice = fmt.Sprintf("Stratus comms: the Stratus API did not answer at session start. Pass session_id %q to the message_* and peer_* tools once it is back.", h.SessionID)
 		}
 		emit(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "SessionStart", "additionalContext": notice}})
 	case "inbox":

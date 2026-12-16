@@ -20,10 +20,8 @@ func runtimeServer(t *testing.T, h http.HandlerFunc) *Server {
 func TestCodexRuntime_RegistersOnlyCommsTools(t *testing.T) {
 	s := &Server{tools: map[string]Tool{}}
 	RegisterToolsForRuntime(s, "http://127.0.0.1:1", http.DefaultClient, RuntimeOptions{Runtime: "codex"})
-	// shared_task_* leaves with Task 6 of the stage 1 plan.
 	allowed := map[string]bool{
 		"peers_list": true, "peer_rename": true, "message_send": true, "message_inbox": true, "message_wait": true,
-		"shared_task_create": true, "shared_task_list": true, "shared_task_update": true,
 	}
 	for name := range s.tools {
 		if !allowed[name] {

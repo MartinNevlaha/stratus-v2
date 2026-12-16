@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +11,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/db"
 )
 
-// Comms: messages and a shared task board between Claude Code and Codex sessions.
+// Comms: messages between Claude Code and Codex sessions.
 
 const (
 	defaultWaitSeconds = 50
@@ -47,14 +46,14 @@ func (s *Server) commsError(w http.ResponseWriter, op string, err error, caller 
 			"active_peers": handles,
 			"hint":         "address a handle, a runtime (claude-code, codex), '*' or 'user'",
 		})
-	case errors.Is(err, db.ErrPeerNotFound), errors.Is(err, db.ErrTaskNotFound):
+	case errors.Is(err, db.ErrPeerNotFound):
 		jsonErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, db.ErrProjectScope):
 		jsonErr(w, http.StatusForbidden, err.Error())
-	case errors.Is(err, db.ErrHandleTaken), errors.Is(err, db.ErrTaskTaken):
+	case errors.Is(err, db.ErrHandleTaken):
 		jsonErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, db.ErrInvalidHandle), errors.Is(err, db.ErrInvalidKind), errors.Is(err, db.ErrEmptyBody),
-		errors.Is(err, db.ErrInvalidTaskStatus), errors.Is(err, db.ErrEmptyTitle), errors.Is(err, db.ErrTooLong), errors.Is(err, db.ErrInvalidProjectRoot):
+		errors.Is(err, db.ErrTooLong), errors.Is(err, db.ErrInvalidProjectRoot):
 		jsonErr(w, http.StatusBadRequest, err.Error())
 	default:
 		log.Printf("comms %s: %v", op, err)
@@ -142,11 +141,10 @@ func (s *Server) handleRenamePeer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		From   string `json:"from"`
-		To     string `json:"to"`
-		Kind   string `json:"kind"`
-		Body   string `json:"body"`
-		TaskID *int64 `json:"task_id"`
+		From string `json:"from"`
+		To   string `json:"to"`
+		Kind string `json:"kind"`
+		Body string `json:"body"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid JSON body")
@@ -156,7 +154,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "from and to are required")
 		return
 	}
-	m, recipients, err := s.db.SendMessage(body.From, body.To, body.Kind, body.Body, body.TaskID)
+	m, recipients, err := s.db.SendMessage(body.From, body.To, body.Kind, body.Body)
 	if err != nil {
 		s.commsError(w, "send message", err, body.From)
 		return
@@ -256,87 +254,4 @@ func (s *Server) handleWaitInbox(w http.ResponseWriter, r *http.Request) {
 		case <-tick.C:
 		}
 	}
-}
-
-func (s *Server) handleCreateSharedTask(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		CreatedBy   string `json:"created_by"`
-		Title       string `json:"title"`
-		Description string `json:"description"`
-		Assignee    string `json:"assignee"`
-	}
-	if err := decodeBody(r, &body); err != nil {
-		jsonErr(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-	if strings.TrimSpace(body.CreatedBy) == "" {
-		jsonErr(w, http.StatusBadRequest, "created_by is required")
-		return
-	}
-	var t *db.SharedTask
-	var err error
-	if body.CreatedBy == db.UserKey && s.projectRoot != "" {
-		t, err = s.db.CreateSharedTaskInProject(body.CreatedBy, body.Title, body.Description, body.Assignee, s.projectRoot)
-	} else {
-		t, err = s.db.CreateSharedTask(body.CreatedBy, body.Title, body.Description, body.Assignee)
-	}
-	if err != nil {
-		s.commsError(w, "create shared task", err, body.CreatedBy)
-		return
-	}
-	s.hub.BroadcastJSON("shared_task_updated", t)
-	if body.Assignee != "" {
-		s.hub.BroadcastJSON("message_sent", map[string]any{"task_id": t.ID})
-	}
-	json200(w, t)
-}
-
-func (s *Server) handleListSharedTasks(w http.ResponseWriter, r *http.Request) {
-	status := r.URL.Query().Get("status")
-	if status != "" && !slices.Contains(db.SharedTaskStatuses, status) {
-		jsonErr(w, http.StatusBadRequest, "status must be one of "+strings.Join(db.SharedTaskStatuses, ", "))
-		return
-	}
-	var tasks []db.SharedTask
-	var err error
-	if key := r.URL.Query().Get("session_id"); key != "" {
-		tasks, err = s.db.ListSharedTasksForSession(key, status)
-	} else {
-		tasks, err = s.db.ListSharedTasks(status)
-	}
-	if err != nil {
-		s.commsError(w, "list shared tasks", err)
-		return
-	}
-	json200(w, map[string]any{"tasks": tasks})
-}
-
-func (s *Server) handleUpdateSharedTask(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		jsonErr(w, http.StatusBadRequest, "invalid task id")
-		return
-	}
-	var body struct {
-		Actor    string  `json:"actor"`
-		Status   *string `json:"status"`
-		Result   *string `json:"result"`
-		Assignee *string `json:"assignee"`
-	}
-	if err := decodeBody(r, &body); err != nil {
-		jsonErr(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-	if strings.TrimSpace(body.Actor) == "" {
-		jsonErr(w, http.StatusBadRequest, "actor is required")
-		return
-	}
-	t, err := s.db.UpdateSharedTask(id, body.Actor, db.SharedTaskUpdate{Status: body.Status, Result: body.Result, Assignee: body.Assignee})
-	if err != nil {
-		s.commsError(w, "update shared task", err, body.Actor)
-		return
-	}
-	s.hub.BroadcastJSON("shared_task_updated", t)
-	s.hub.BroadcastJSON("message_sent", map[string]any{"task_id": t.ID})
-	json200(w, t)
 }

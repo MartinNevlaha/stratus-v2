@@ -26,6 +26,7 @@ var removedToolPrefixes = []string{
 	"team_",     // managed teams
 	"swarm_",
 	"bind_", // bind_agent_role and bind_workflow_session of the Codex adapter
+	"shared_task_",
 }
 
 // removedInstructionWords holds words that the server instructions must no longer
@@ -34,6 +35,7 @@ var removedInstructionWords = []string{
 	"guardian",
 	"OpenCode",
 	"swarm",
+	"shared_task",
 }
 
 func TestToolsList_ExcludesRemovedTools(t *testing.T) {

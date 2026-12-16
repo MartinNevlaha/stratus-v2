@@ -373,8 +373,7 @@ export type Language = 'sk' | 'en'
 
 // Comms: cross-runtime agent messaging
 export type CommsRuntime = 'claude-code' | 'codex'
-export type MessageKind = 'text' | 'done' | 'question' | 'task_assigned' | 'task_update' | 'task_done'
-export type SharedTaskStatus = 'open' | 'claimed' | 'done' | 'cancelled'
+export type MessageKind = 'text' | 'done' | 'question'
 
 export interface Peer {
   session_key: string
@@ -395,7 +394,6 @@ export interface CommsMessage {
   to: string
   kind: MessageKind
   body: string
-  task_id?: number
   created_at: string
   recipients?: string[]
 }
@@ -403,27 +401,6 @@ export interface CommsMessage {
 export interface SendMessageResult {
   message: CommsMessage
   recipients: number
-}
-
-export interface SharedTask {
-  id: number
-  title: string
-  description: string
-  status: SharedTaskStatus
-  created_by: string
-  created_by_handle: string
-  assignee?: string
-  assignee_handle?: string
-  result: string
-  created_at: string
-  updated_at: string
-}
-
-export interface SharedTaskPatch {
-  actor: string
-  status?: SharedTaskStatus
-  result?: string
-  assignee?: string
 }
 
 export interface CiFailureRun {

@@ -36,6 +36,10 @@ var removedRoutes = []struct{ method, path string }{
 	{"POST", "/api/integrations/codex/events"},
 	{"GET", "/api/integrations/codex/agents/role"},
 	{"GET", "/api/integrations/codex/workflows"},
+	// The shared task board.
+	{"GET", "/api/shared-tasks"},
+	{"POST", "/api/shared-tasks"},
+	{"PATCH", "/api/shared-tasks/1"},
 }
 
 const testIndexHTML = "<!doctype html><title>stratus</title>"

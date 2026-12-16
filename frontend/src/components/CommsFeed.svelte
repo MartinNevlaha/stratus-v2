@@ -85,7 +85,6 @@
   .kind { font-size: 10px; padding: 0 6px; border-radius: 10px; border: 1px solid #30363d; color: #8b949e; }
   .kind-done { color: #3fb950; border-color: #238636; background: #0f2a17; }
   .kind-question { color: #d29922; border-color: #9e6a03; background: #2d2208; }
-  .kind-task { color: #bc8cff; border-color: #6e40c9; background: #271a4a; }
   .body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; font-size: 13px; }
   .rcpt { font-size: 11px; color: #8b949e; margin-top: 4px; }
   form { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }

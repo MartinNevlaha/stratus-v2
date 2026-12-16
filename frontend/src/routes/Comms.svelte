@@ -1,16 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { listPeers, listCommsMessages, listSharedTasks } from '$lib/api'
+  import { listPeers, listCommsMessages } from '$lib/api'
   import { wsClient } from '$lib/ws'
   import { debounce } from '$lib/comms'
   import CommsPeers from '../components/CommsPeers.svelte'
   import CommsFeed from '../components/CommsFeed.svelte'
-  import CommsTasks from '../components/CommsTasks.svelte'
-  import type { Peer, CommsMessage, SharedTask } from '$lib/types'
+  import type { Peer, CommsMessage } from '$lib/types'
 
   let peers = $state<Peer[]>([])
   let messages = $state<CommsMessage[]>([])
-  let tasks = $state<SharedTask[]>([])
   let selected = $state<string | null>(null)
   let showEnded = $state(false)
   let loading = $state(true)
@@ -27,11 +25,9 @@
   }
   const loadPeers = () => load(listPeers, (v) => (peers = v))
   const loadMessages = () => load(() => listCommsMessages(selected ?? undefined), (v) => (messages = v))
-  const loadTasks = () => load(listSharedTasks, (v) => (tasks = v))
 
   const refreshPeers = debounce(loadPeers, 200)
   const refreshMessages = debounce(loadMessages, 200)
-  const refreshTasks = debounce(loadTasks, 200)
 
   function select(key: string | null) {
     selected = key
@@ -39,15 +35,14 @@
   }
 
   onMount(() => {
-    Promise.all([loadPeers(), loadMessages(), loadTasks()]).finally(() => (loading = false))
+    Promise.all([loadPeers(), loadMessages()]).finally(() => (loading = false))
     const offs = [
       wsClient.on('peer_updated', refreshPeers.call),
       wsClient.on('message_sent', refreshMessages.call),
-      wsClient.on('shared_task_updated', refreshTasks.call),
     ]
     return () => {
       offs.forEach((off) => off())
-      for (const d of [refreshPeers, refreshMessages, refreshTasks]) d.cancel()
+      for (const d of [refreshPeers, refreshMessages]) d.cancel()
     }
   })
 </script>
@@ -60,14 +55,13 @@
     <div class="grid">
       <CommsPeers {peers} {selected} {showEnded} onselect={select} ontoggleended={(v) => (showEnded = v)} onchanged={loadPeers} />
       <CommsFeed {messages} {peers} {filterLabel} onclearfilter={() => select(null)} onsent={loadMessages} />
-      <CommsTasks {tasks} {peers} onchanged={loadTasks} />
     </div>
   {/if}
 </div>
 
 <style>
   .comms { height: 100%; display: flex; flex-direction: column; }
-  .grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 1fr) minmax(320px, 2fr) minmax(260px, 1.2fr); gap: 14px; }
+  .grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 1fr) minmax(320px, 2fr); gap: 14px; }
   .loading { text-align: center; padding: 48px; color: #8b949e; }
   .error-banner { padding: 8px 14px; margin-bottom: 12px; background: rgba(248,81,73,0.1); border: 1px solid #f85149; border-radius: 6px; color: #f85149; font-size: 13px; }
   @media (max-width: 900px) {

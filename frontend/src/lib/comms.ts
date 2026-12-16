@@ -1,26 +1,17 @@
-import type { Peer, SharedTask } from './types'
+import type { Peer } from './types'
 
 export const RUNTIMES = ['claude-code', 'codex'] as const
-export const MESSAGE_KINDS = ['text', 'done', 'question', 'task_assigned', 'task_update', 'task_done'] as const
+export const MESSAGE_KINDS = ['text', 'done', 'question'] as const
 
-/** Highlight classes: done, question and task_* kinds stand out from plain text. */
+/** Highlight classes: done and question stand out from plain text; any other kind (old task_* messages too) is plain. */
 export function kindClass(kind: string): string {
-  if (kind === 'done' || kind === 'task_done') return 'kind-done'
+  if (kind === 'done') return 'kind-done'
   if (kind === 'question') return 'kind-question'
-  if (kind.startsWith('task_')) return 'kind-task'
   return 'kind-text'
 }
 
 export function toOptions(peers: Peer[]): string[] {
   return [...peers.filter((p) => p.active).map((p) => p.handle), ...RUNTIMES, '*']
-}
-
-export function groupTasks(tasks: SharedTask[]): { open: SharedTask[]; claimed: SharedTask[]; done: SharedTask[] } {
-  return {
-    open: tasks.filter((t) => t.status === 'open'),
-    claimed: tasks.filter((t) => t.status === 'claimed'),
-    done: tasks.filter((t) => t.status === 'done' || t.status === 'cancelled'),
-  }
 }
 
 /** Human-readable text for an API failure (UNKNOWN_RECIPIENT errors already list the active peers). */

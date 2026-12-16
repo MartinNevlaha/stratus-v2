@@ -269,7 +269,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
 	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 
-	// Comms: cross-runtime agent messaging + shared task board
+	// Comms: cross-runtime agent messaging
 	mux.HandleFunc("POST /api/peers", s.handleRegisterPeer)
 	mux.HandleFunc("GET /api/peers", s.handleListPeers)
 	mux.HandleFunc("PATCH /api/peers/{key}", s.handleRenamePeer)
@@ -278,9 +278,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/peers/{key}/inbox/wait", s.handleWaitInbox)
 	mux.HandleFunc("POST /api/messages", s.handleSendMessage)
 	mux.HandleFunc("GET /api/messages", s.handleListMessages)
-	mux.HandleFunc("POST /api/shared-tasks", s.handleCreateSharedTask)
-	mux.HandleFunc("GET /api/shared-tasks", s.handleListSharedTasks)
-	mux.HandleFunc("PATCH /api/shared-tasks/{id}", s.handleUpdateSharedTask)
 
 	// Retrieval
 	mux.HandleFunc("GET /api/retrieve", s.handleRetrieve)

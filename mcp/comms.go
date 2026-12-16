@@ -22,7 +22,7 @@ const (
 var waitTimeoutGrace = 10 * time.Second
 
 // commsInstructions is appended to the server instructions.
-const commsInstructions = "- Comms: peers_list, message_send, message_inbox and message_wait let this session talk to other agent sessions (Claude Code, Codex) and the user; shared_task_* is a task board all of them share. Pass the session_id from the \"Stratus comms\" context line."
+const commsInstructions = "- Comms: peers_list, message_send, message_inbox and message_wait let this session talk to other agent sessions (Claude Code, Codex) and the user. Pass the session_id from the \"Stratus comms\" context line."
 
 // sessionMapper turns the session_id an agent passes into the peer session key.
 type sessionMapper func(sessionID string) (string, error)
@@ -118,13 +118,12 @@ func registerCommsTools(s *Server, apiBase string, httpClient *http.Client, mapS
 		Name: "message_send",
 		Description: "Send a message to another agent session or the user. " +
 			"`to` is a peer handle (see peers_list), a runtime name (claude-code or codex: every active session of that runtime except you), '*' (all active sessions except you) or 'user' (shown in the dashboard only). " +
-			"`kind` is text (default), done (you finished what was asked), question (you need an answer) or task_update; task_assigned and task_done are sent by shared_task_*. " +
+			"`kind` is text (default), done (you finished what was asked), question (you need an answer). " +
 			"Replies arrive in the recipient's inbox; use message_inbox or message_wait to read yours.",
 		InputSchema: obj(sessionField,
 			req("to", "string", "Handle, runtime name, '*' or 'user'"),
 			req("body", "string", "Message text"),
-			opt("kind", "string", "text (default) | done | question | task_update"),
-			opt("task_id", "integer", "Shared task this message relates to"),
+			opt("kind", "string", "text (default) | done | question"),
 		),
 		Handler: withSession(func(key string, args map[string]any) (any, error) {
 			to, _ := args["to"].(string)
@@ -135,9 +134,6 @@ func registerCommsTools(s *Server, apiBase string, httpClient *http.Client, mapS
 			payload := map[string]any{"from": key, "to": to, "body": body}
 			if kind, _ := args["kind"].(string); kind != "" {
 				payload["kind"] = kind
-			}
-			if id := intArg(args, "task_id", 0); id > 0 {
-				payload["task_id"] = id
 			}
 			return c.post("/api/messages", payload)
 		}),
@@ -178,59 +174,6 @@ func registerCommsTools(s *Server, apiBase string, httpClient *http.Client, mapS
 			return long.post(peerPath(key, "/inbox/wait")+inboxQuery(args, extra), map[string]any{})
 		}),
 	})
-
-	s.Register(Tool{
-		Name:        "shared_task_create",
-		Description: "Add a task to the board shared by all agent sessions. With `assignee` (handle) that agent is notified.",
-		InputSchema: obj(sessionField,
-			req("title", "string", "Task title"),
-			opt("description", "string", "Details"),
-			opt("assignee", "string", "Handle of the agent who should do it"),
-		),
-		Handler: withSession(func(key string, args map[string]any) (any, error) {
-			title, _ := args["title"].(string)
-			if strings.TrimSpace(title) == "" {
-				return nil, fmt.Errorf("title is required")
-			}
-			payload := map[string]any{"created_by": key, "title": title}
-			copyStringArgs(payload, args, "description", "assignee")
-			return c.post("/api/shared-tasks", payload)
-		}),
-	})
-
-	s.Register(Tool{
-		Name:        "shared_task_list",
-		ReadOnly:    true,
-		Description: "List the shared task board, optionally filtered by status (open, claimed, done, cancelled).",
-		InputSchema: obj(sessionField, opt("status", "string", "open | claimed | done | cancelled")),
-		Handler: withSession(func(key string, args map[string]any) (any, error) {
-			params := neturl.Values{"session_id": {key}}
-			if st, _ := args["status"].(string); st != "" {
-				params.Set("status", st)
-			}
-			return c.get("/api/shared-tasks", params)
-		}),
-	})
-
-	s.Register(Tool{
-		Name:        "shared_task_update",
-		Description: "Update a shared task: claim it (status=claimed, assigns you), finish it (status=done with a `result`), cancel it, or reassign it. The task's creator is notified of status changes.",
-		InputSchema: obj(sessionField,
-			req("task_id", "integer", "Shared task id"),
-			opt("status", "string", "open | claimed | done | cancelled"),
-			opt("result", "string", "Outcome, when done"),
-			opt("assignee", "string", "Handle to assign the task to"),
-		),
-		Handler: withSession(func(key string, args map[string]any) (any, error) {
-			id := intArg(args, "task_id", 0)
-			if id <= 0 {
-				return nil, fmt.Errorf("task_id is required")
-			}
-			payload := map[string]any{"actor": key}
-			copyStringArgs(payload, args, "status", "result", "assignee")
-			return c.patch(fmt.Sprintf("/api/shared-tasks/%d", id), payload)
-		}),
-	})
 }
 
 // inboxQuery builds the "?from=&kind=" suffix for inbox calls, plus any extra params.
@@ -250,14 +193,6 @@ func copyStringParams(dst neturl.Values, args map[string]any, keys ...string) {
 	for _, k := range keys {
 		if v, _ := args[k].(string); v != "" {
 			dst.Set(k, v)
-		}
-	}
-}
-
-func copyStringArgs(dst, args map[string]any, keys ...string) {
-	for _, k := range keys {
-		if v, _ := args[k].(string); v != "" {
-			dst[k] = v
 		}
 	}
 }

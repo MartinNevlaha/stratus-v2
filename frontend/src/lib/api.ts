@@ -35,8 +35,6 @@ import type {
   Peer,
   CommsMessage,
   SendMessageResult,
-  SharedTask,
-  SharedTaskPatch,
   CiFailureResponse,
 } from './types'
 
@@ -304,7 +302,7 @@ export const getLanguage = () => get<{ language: string }>('/config/language')
 export const setLanguage = (lang: 'sk' | 'en') =>
   put<{ language: string }>('/config/language', { language: lang })
 
-// Comms (agent messaging + shared task board)
+// Comms (agent messaging)
 export class CommsApiError extends Error {
   constructor(
     message: string,
@@ -341,12 +339,3 @@ export const listCommsMessages = async (peer?: string, limit = 200): Promise<Com
 
 export const sendCommsMessage = (to: string, kind: string, body: string) =>
   commsRequest<SendMessageResult>('POST', '/messages', { from: 'user', to, kind, body })
-
-export const listSharedTasks = async (): Promise<SharedTask[]> =>
-  (await commsRequest<{ tasks: SharedTask[] }>('GET', '/shared-tasks')).tasks
-
-export const createSharedTask = (title: string, description: string, assignee?: string) =>
-  commsRequest<SharedTask>('POST', '/shared-tasks', { created_by: 'user', title, description, assignee: assignee || undefined })
-
-export const updateSharedTask = (id: number, patch: Omit<SharedTaskPatch, 'actor'>) =>
-  commsRequest<SharedTask>('PATCH', `/shared-tasks/${id}`, { actor: 'user', ...patch })

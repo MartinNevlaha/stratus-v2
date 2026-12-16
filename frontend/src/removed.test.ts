@@ -19,6 +19,9 @@ const removedComponents: string[] = [
   'SignalBus.svelte',
   'EvidenceTrail.svelte',
   'MissionHandoff.svelte',
+  // The shared task board.
+  'CommsTasks.svelte',
+  'CommsTaskCard.svelte',
 ]
 
 const removedApiExports: string[] = [
@@ -41,6 +44,9 @@ const removedApiExports: string[] = [
   'deleteMission',
   'getMissionSignals',
   'getTicketEvidence',
+  'listSharedTasks',
+  'createSharedTask',
+  'updateSharedTask',
 ]
 
 describe('removed features', () => {

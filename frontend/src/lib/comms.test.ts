@@ -1,37 +1,27 @@
 import { describe, it, expect, vi } from 'vitest'
-import { kindClass, toOptions, groupTasks, describeCommsError, debounce } from './comms'
+import { kindClass, toOptions, describeCommsError, debounce } from './comms'
 import { CommsApiError } from './api'
-import type { Peer, SharedTask } from './types'
+import type { Peer } from './types'
 
 const peer = (handle: string, active: boolean): Peer => ({
   session_key: handle, runtime: 'codex', handle, project: '', started_at: '', last_seen_at: '', active,
 })
-const task = (id: number, status: SharedTask['status']): SharedTask => ({
-  id, title: 't', description: '', status, created_by: 'user', created_by_handle: 'user', result: '', created_at: '', updated_at: '',
-})
 
 describe('kindClass', () => {
-  it('should highlight done, question and task kinds when kind is special', () => {
+  it('should highlight done and question kinds when kind is special', () => {
     expect(kindClass('done')).toBe('kind-done')
-    expect(kindClass('task_done')).toBe('kind-done')
     expect(kindClass('question')).toBe('kind-question')
-    expect(kindClass('task_assigned')).toBe('kind-task')
     expect(kindClass('text')).toBe('kind-text')
+  })
+  it('should render plain text when kind is an old task kind', () => {
+    expect(kindClass('task_done')).toBe('kind-text')
+    expect(kindClass('task_assigned')).toBe('kind-text')
   })
 })
 
 describe('toOptions', () => {
   it('should list active handles, runtimes and wildcard when peers include ended ones', () => {
     expect(toOptions([peer('codex-aa', true), peer('old-one', false)])).toEqual(['codex-aa', 'claude-code', 'codex', '*'])
-  })
-})
-
-describe('groupTasks', () => {
-  it('should put cancelled tasks in the done column when grouping', () => {
-    const g = groupTasks([task(1, 'open'), task(2, 'claimed'), task(3, 'done'), task(4, 'cancelled')])
-    expect(g.open.map((t) => t.id)).toEqual([1])
-    expect(g.claimed.map((t) => t.id)).toEqual([2])
-    expect(g.done.map((t) => t.id)).toEqual([3, 4])
   })
 })
 
