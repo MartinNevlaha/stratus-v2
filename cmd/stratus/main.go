@@ -190,18 +190,6 @@ func cmdServe() {
 	vexorClient := vexor.New(cfg.Vexor.BinaryPath, cfg.Vexor.Model, cfg.Vexor.TimeoutSec, cfg.Vexor.IndexTimeoutSec).WithRoot(cfg.ProjectRoot)
 	hub := api.NewHub()
 
-	// Bind the port before the terminal manager starts: it takes the project's
-	// live terminals over, so a second server in the project must fail first.
-	configuredPort := cfg.Port
-	ln, actualPort, err := listenAutoPort(configuredPort)
-	if err != nil {
-		log.Fatalf("server error: %v", err)
-	}
-	cfg.Port = actualPort
-	if cfg.DevMode {
-		log.Printf("stratus running in DEV mode — open http://localhost:5173 for frontend")
-	}
-
 	termMgr, err := terminal.NewManager(filepath.Join(cfg.ProjectDataDir(), "pty"))
 	if err != nil {
 		log.Fatalf("terminal manager: %v", err)
@@ -335,6 +323,21 @@ func cmdServe() {
 		termMgr.Disconnect()
 		os.Exit(0)
 	}()
+
+	// Bind the port last, right before Serve: a port that is bound but not yet
+	// served makes hooks and MCP clients wait for their timeouts while the
+	// startup above (terminal takeover, STT) runs. Without STRATUS_PORT the bind
+	// may fall through to the next free port, so it does not refuse a second
+	// server; the terminal manager's lock does.
+	configuredPort := cfg.Port
+	ln, actualPort, err := listenAutoPort(configuredPort)
+	if err != nil {
+		log.Fatalf("server error: %v", err)
+	}
+	cfg.Port = actualPort
+	if cfg.DevMode {
+		log.Printf("stratus running in DEV mode — open http://localhost:5173 for frontend")
+	}
 
 	// Only a server that has started records its port: one that failed above
 	// must not point the project's hooks and MCP clients at a dead port.
