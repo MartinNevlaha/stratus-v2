@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -43,6 +44,9 @@ type Manager struct {
 	sessions map[string]*Session
 	createMu sync.Mutex // one Create at a time, so a socket path has one starter
 	claimMu  sync.Mutex // makes "pick a detached session + attach" atomic in Adopt
+	// disconnecting is set by Disconnect: a connection that ends from then on
+	// ends no session.
+	disconnecting atomic.Bool
 }
 
 // NewManager returns the manager of the terminals whose holder sockets are in
@@ -171,7 +175,7 @@ func (m *Manager) add(s *Session) {
 	m.mu.Lock()
 	m.sessions[s.id] = s
 	m.mu.Unlock()
-	go s.read(func() {
+	go s.read(m.disconnecting.Load, func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if m.sessions[s.id] == s {
@@ -273,8 +277,10 @@ func dialHolder(sock string, exited <-chan struct{}) (net.Conn, error) {
 
 // Disconnect closes the connection to every holder without a kill frame, so
 // the terminals keep running for the next server, and then releases the
-// folder's lock for that server. Their sessions end here.
+// folder's lock for that server. The sessions do not end: their shells live
+// on, so Exited stays open and no browser is told that its terminal ended.
 func (m *Manager) Disconnect() {
+	m.disconnecting.Store(true) // before any connection closes
 	m.mu.RLock()
 	sessions := make([]*Session, 0, len(m.sessions))
 	for _, s := range m.sessions {

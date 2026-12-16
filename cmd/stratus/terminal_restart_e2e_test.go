@@ -130,6 +130,20 @@ func TestTerminal_SurvivesServerRestart(t *testing.T) {
 	readOutputUntil(t, c1, func(s string) bool { return maxTick(s) > last+1 })
 
 	stop(first)
+	// The terminal outlives the server, so the browser must not hear that it
+	// ended: its WebSocket just closes.
+	for {
+		var msg terminalMsg
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := wsjson.Read(ctx, c1, &msg)
+		cancel()
+		if err != nil {
+			break
+		}
+		if msg.Type == "exit" {
+			t.Fatal("the stopped server told the browser that the terminal ended")
+		}
+	}
 	c1.CloseNow()
 	serve()
 

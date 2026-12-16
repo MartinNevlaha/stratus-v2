@@ -23,7 +23,7 @@ type Session struct {
 	sock string // the holder's socket
 	pid  int    // the shell's PID, from the hello reply
 	conn net.Conn
-	done chan struct{} // closed once conn has ended
+	done chan struct{} // closed once the session has ended (see Exited)
 
 	// wmu sends one frame at a time on conn. Attach and detach hold it while
 	// they change the subscription, so their frames go out in that order.
@@ -94,19 +94,25 @@ func hello(conn net.Conn) (helloReplyMsg, error) {
 }
 
 // read handles the holder's frames until the connection ends, then calls
-// forget and closes done. It reads whether a subscriber is attached or not: a
-// holder whose client stops reading stalls the shell.
-func (s *Session) read(forget func()) {
+// forget and closes done, unless the connection ended while the manager
+// disconnects (disconnecting reports true): that shell keeps running for the
+// next server, so the session does not end. It reads whether a subscriber is
+// attached or not: a holder whose client stops reading stalls the shell.
+func (s *Session) read(disconnecting func() bool, forget func()) {
+	ended := true
 	defer func() {
 		_ = s.conn.Close() // closing twice is harmless
-		forget()
-		close(s.done)
+		if ended {
+			forget()
+			close(s.done)
+		}
 	}()
 	for {
 		typ, payload, err := readFrame(s.conn)
 		if err != nil {
 			// The end of the connection does not prove that the shell is gone:
 			// another client may have taken the holder over.
+			ended = !disconnecting()
 			return
 		}
 		switch typ {
@@ -208,9 +214,10 @@ func (s *Session) Attach(sub func([]byte)) (replay []byte, detach func()) {
 	return replay, detach
 }
 
-// Exited returns a channel closed once the connection to the holder has ended,
-// after its last output: the shell exited, or the connection was lost or
-// closed by Disconnect.
+// Exited returns a channel closed once the session has ended, after its last
+// output: the shell exited, or the connection to the holder was lost. When
+// Disconnect closes the connection, the shell keeps running for the next
+// server, and the channel stays open.
 func (s *Session) Exited() <-chan struct{} {
 	return s.done
 }

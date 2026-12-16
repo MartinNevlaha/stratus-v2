@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -117,6 +118,42 @@ func TestServeWS_Disconnect_KeepsSessionAlive(t *testing.T) {
 	default:
 	}
 	_ = sess.Close()
+}
+
+func TestServeWS_ManagerDisconnect_SendsNoExit(t *testing.T) {
+	m := newTestManager(t)
+	srv := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+	defer srv.Close()
+
+	c := dialTerminal(t, srv)
+	defer c.Close(websocket.StatusNormalClosure, "bye")
+	sendMsg(t, c, MsgCreate, map[string]string{"id": "stays"})
+	readUntil(t, c, func(s, _ string) bool { return s != "" })
+	sess, ok := m.Get("stays")
+	if !ok {
+		t.Fatal("no session after create")
+	}
+
+	m.Disconnect()
+
+	// The shell keeps running for the next server, so the browser must not be
+	// told that it ended.
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	for {
+		var msg struct {
+			Type string `json:"type"`
+		}
+		if err := wsjson.Read(ctx, c, &msg); err != nil {
+			break // nothing more within the window
+		}
+		if msg.Type == MsgExit {
+			t.Fatal("the browser got exit after the manager disconnected")
+		}
+	}
+	if err := syscall.Kill(sess.PID(), 0); err != nil {
+		t.Fatalf("shell %d: kill(pid, 0) = %v, want it alive", sess.PID(), err)
+	}
 }
 
 func TestServeWS_DistinctIDs_AreIndependentSessions(t *testing.T) {

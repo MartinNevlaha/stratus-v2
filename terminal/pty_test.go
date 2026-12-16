@@ -314,7 +314,6 @@ func TestManager_ReattachesAfterRestart(t *testing.T) {
 	pid := s1.PID()
 
 	m1.Disconnect()
-	waitDone(t, s1)
 
 	m2, err := NewManager(m1.dir)
 	if err != nil {
@@ -369,7 +368,6 @@ func TestNewManager_RefusesDirInUse(t *testing.T) {
 	waitFor(t, func() bool { return printed("still-mine")(out.String()) })
 
 	m1.Disconnect()
-	waitDone(t, s1)
 	m2, err := NewManager(m1.dir)
 	if err != nil {
 		t.Fatalf("NewManager after Disconnect: %v", err)
