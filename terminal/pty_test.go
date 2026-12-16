@@ -726,10 +726,14 @@ func TestSession_CloseLeavesAnotherShellAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The holder dies without cleaning up, and a new one takes the id's path.
-	if err := syscall.Kill(readProcStat(t, s1.PID()).ppid, syscall.SIGKILL); err != nil {
+	holder := readProcStat(t, s1.PID()).ppid
+	if err := syscall.Kill(holder, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	waitDone(t, s1)
+	// The end of the session's connection can come before the kernel releases
+	// the dead holder's listener; once the manager has reaped it, all is gone.
+	waitFor(t, func() bool { return syscall.Kill(holder, 0) == syscall.ESRCH })
 	s2, err := m.Create("t1")
 	if err != nil {
 		t.Fatal(err)
