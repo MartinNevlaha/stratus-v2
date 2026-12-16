@@ -72,19 +72,4 @@ func (s *Scheduler) tick(ctx context.Context) {
 			"workflows_promoted", synResult.WorkflowsPromoted,
 			"workflows_rejected", synResult.WorkflowsRejected)
 	}
-
-	// Wiki ingest and maintenance
-	if s.engine.wikiCfg.Enabled {
-		if result, err := s.engine.RunWikiIngest(ctx); err != nil {
-			slog.Error("insight: wiki ingest failed", "error", err)
-		} else if result != nil {
-			slog.Info("insight: wiki ingest complete", "created", result.PagesCreated, "updated", result.PagesUpdated)
-		}
-
-		if mResult, err := s.engine.RunWikiMaintenance(ctx); err != nil {
-			slog.Error("insight: wiki maintenance failed", "error", err)
-		} else if mResult != nil {
-			slog.Info("insight: wiki maintenance complete", "scored", mResult.PagesScored, "stale", mResult.PagesMarkedStale)
-		}
-	}
 }

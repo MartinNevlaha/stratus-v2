@@ -31,6 +31,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/onboarding"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/prompts"
 	wiki_engine "github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
+	"github.com/MartinNevlaha/stratus-v2/internal/wikihost"
 	"github.com/MartinNevlaha/stratus-v2/mcp"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
@@ -253,7 +254,6 @@ func cmdServe() {
 		if eventBus != nil {
 			insightEngine.SetEventBus(eventBus)
 		}
-		insightEngine.SetProjectRoot(cfg.ProjectRoot)
 		ctx, cancel := context.WithCancel(context.Background())
 		insightCancel = cancel
 		if err := insightEngine.Start(ctx); err != nil {
@@ -271,6 +271,21 @@ func cmdServe() {
 
 	// bgCtx stops the background loops started below on shutdown.
 	bgCtx, bgCancel := context.WithCancel(context.Background())
+
+	// Wiki runtime: LLM ingest/maintenance/cluster jobs, the inbox watcher and
+	// the startup staleness check, switched by wiki.enabled. Without a working
+	// LLM client the host still runs the staleness check.
+	var wikiHost *wikihost.Host
+	if cfg.Wiki.Enabled {
+		wikiClient, err := wikihost.NewLLMClient(cfg.LLM, database, cfg.DailyTokenBudget)
+		if err != nil {
+			log.Printf("warning: wiki LLM client unavailable, wiki LLM jobs are off: %v", err)
+			wikiClient = nil
+		}
+		wikiHost = wikihost.New(database, cfg.Wiki, wikiClient, cfg.ProjectRoot)
+		wikiHost.Start(bgCtx)
+		srv.SetWikiHost(wikiHost)
+	}
 
 	// Wire optional LLM enricher for wiki autodoc (learn→complete) and wiki link
 	// suggestions. Fail-open: if no top-level provider is configured or the
@@ -358,6 +373,9 @@ func cmdServe() {
 		<-sigCh
 		log.Println("stratus shutting down…")
 		bgCancel()
+		if wikiHost != nil {
+			wikiHost.Stop()
+		}
 		if insightEngine != nil {
 			insightEngine.Stop()
 		}

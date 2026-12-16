@@ -1,12 +1,18 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/ingest"
+	"github.com/MartinNevlaha/stratus-v2/internal/wikihost"
 )
+
+// errWikiOff is the 503 answer of every wiki endpoint that needs the wiki
+// runtime when wiki.enabled is false.
+const errWikiOff = "wiki runtime is off (set wiki.enabled in .stratus.json)"
 
 // POST /api/ingest
 // Accepts a raw source (file path or URL) and feeds it into the Karpathy-style
@@ -39,8 +45,8 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.insight == nil {
-		jsonErr(w, http.StatusServiceUnavailable, "insight engine not initialized")
+	if s.wiki == nil {
+		jsonErr(w, http.StatusServiceUnavailable, errWikiOff)
 		return
 	}
 
@@ -49,12 +55,16 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		autoSynth = *req.AutoSynthesize
 	}
 
-	res, err := s.insight.Ingest(r.Context(), req.Source, ingest.Options{
+	res, err := s.wiki.Ingest(r.Context(), req.Source, ingest.Options{
 		Tags:            req.Tags,
 		Title:           req.Title,
 		AutoSynthesize:  autoSynth,
 		SkipLinkSuggest: req.SkipLinkSuggest,
 	})
+	if errors.Is(err, wikihost.ErrNoLLM) {
+		jsonErr(w, http.StatusServiceUnavailable, wikihost.ErrNoLLM.Error())
+		return
+	}
 	if err != nil {
 		jsonErr(w, http.StatusUnprocessableEntity, fmt.Sprintf("ingest failed: %v", err))
 		return
@@ -80,11 +90,15 @@ func (s *Server) handleVaultPull(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/wiki/cluster/run — force a cluster synthesis pass.
 func (s *Server) handleClusterRun(w http.ResponseWriter, r *http.Request) {
-	if s.insight == nil {
-		jsonErr(w, http.StatusServiceUnavailable, "insight engine not initialized")
+	if s.wiki == nil {
+		jsonErr(w, http.StatusServiceUnavailable, errWikiOff)
 		return
 	}
-	res, err := s.insight.RunClusterSynthesis(r.Context())
+	res, err := s.wiki.RunClusterSynthesis(r.Context())
+	if errors.Is(err, wikihost.ErrNoLLM) {
+		jsonErr(w, http.StatusServiceUnavailable, wikihost.ErrNoLLM.Error())
+		return
+	}
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, fmt.Sprintf("cluster synthesis: %v", err))
 		return

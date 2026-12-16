@@ -2,16 +2,19 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
-	"github.com/MartinNevlaha/stratus-v2/insight"
+	"github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
+	"github.com/MartinNevlaha/stratus-v2/internal/wikihost"
 )
 
 func newWikiPage(id, pageType, title, status string, tags []string) *db.WikiPage {
@@ -380,12 +383,12 @@ func TestHandleSearchWikiPages(t *testing.T) {
 	})
 }
 
-func TestHandleWikiQuery_NoInsight(t *testing.T) {
+func TestHandleWikiQuery_WikiOff_Returns503(t *testing.T) {
 	database := setupTestDB(t)
 	defer database.Close()
 
-	// insight is nil — should return 503
-	server := &Server{db: database, insight: nil}
+	// wiki is nil (wiki.enabled is false) — should return 503
+	server := &Server{db: database, wiki: nil}
 
 	body := map[string]any{
 		"query":       "What is the wiki about?",
@@ -402,13 +405,17 @@ func TestHandleWikiQuery_NoInsight(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("expected 503, got %d", w.Code)
 	}
+	want := `{"error":"wiki runtime is off (set wiki.enabled in .stratus.json)"}`
+	if got := strings.TrimSpace(w.Body.String()); got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
 }
 
 func TestHandleWikiQuery_Validation(t *testing.T) {
 	database := setupTestDB(t)
 	defer database.Close()
 
-	server := &Server{db: database, insight: nil}
+	server := &Server{db: database, wiki: nil}
 
 	t.Run("empty query returns 400", func(t *testing.T) {
 		body := map[string]any{"query": ""}
@@ -628,40 +635,72 @@ func TestHandleVaultSync_LastSyncPersistsBetweenCalls(t *testing.T) {
 	}
 }
 
-// TestHandleWikiQuery_WithInsightEngine_CallsSynthesize verifies that when
-// insight is non-nil the handler delegates to SynthesizeWikiAnswer and does NOT
-// return 503. (With no LLM configured, the synthesizer returns an error which
-// the handler translates to 500 — not 503.)
-func TestHandleWikiQuery_WithInsightEngine_CallsSynthesize(t *testing.T) {
+func TestHandleWikiQuery_NoLLM_Returns503(t *testing.T) {
 	database := setupTestDB(t)
 	defer database.Close()
 
-	// NewEngine without LLM — wikiSynth stays nil → SynthesizeWikiAnswer returns error.
-	insightCfg := config.InsightConfig{Enabled: true, Interval: 1}
-	eng := insight.NewEngine(database, insightCfg)
+	// The wiki runtime is on but no LLM is configured.
+	host := wikihost.New(database, config.WikiConfig{Enabled: true}, nil, t.TempDir())
+	server := &Server{db: database, wiki: host}
 
-	server := &Server{db: database, insight: eng}
-
-	body := map[string]any{
-		"query":       "What is the architecture?",
-		"persist":     false,
-		"max_sources": 5,
-	}
-	bodyBytes, _ := json.Marshal(body)
-
+	bodyBytes, _ := json.Marshal(map[string]any{"query": "What is the architecture?"})
 	req := httptest.NewRequest("POST", "/api/wiki/query", bytes.NewReader(bodyBytes))
 	w := httptest.NewRecorder()
 
 	server.handleWikiQuery(w, req)
 
-	// insight is non-nil, so handler must NOT return 503 "insight engine not initialized".
-	// wikiSynth is nil on a default engine → returns error → handler returns 500.
-	if w.Code == http.StatusServiceUnavailable {
-		t.Errorf("expected handler to delegate to SynthesizeWikiAnswer (not return 503 insight-not-initialized), got 503: %s", w.Body.String())
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", w.Code, w.Body.String())
 	}
-	// Should be 500 because synthesizer is not initialized inside the engine.
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected 500 from nil synthesizer error, got %d: %s", w.Code, w.Body.String())
+	var resp map[string]string
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["error"] != wikihost.ErrNoLLM.Error() {
+		t.Errorf("error = %q, want %q", resp["error"], wikihost.ErrNoLLM.Error())
+	}
+}
+
+// fakeWikiLLM answers every completion with a fixed text.
+type fakeWikiLLM struct{ answer string }
+
+func (f fakeWikiLLM) Complete(_ context.Context, _ llm.CompletionRequest) (*llm.CompletionResponse, error) {
+	return &llm.CompletionResponse{Content: f.answer}, nil
+}
+func (fakeWikiLLM) Provider() string { return "fake" }
+func (fakeWikiLLM) Model() string    { return "fake" }
+
+func TestHandleWikiQuery_CallsWikiHost(t *testing.T) {
+	database := setupTestDB(t)
+	defer database.Close()
+
+	page := &db.WikiPage{
+		PageType: "concept", Title: "Quokka", Status: "published",
+		Content: "## Habitat\nThe quokka lives on Rottnest Island.",
+	}
+	if err := database.SaveWikiPage(page); err != nil {
+		t.Fatalf("SaveWikiPage: %v", err)
+	}
+	host := wikihost.New(database, config.WikiConfig{Enabled: true}, fakeWikiLLM{answer: "On Rottnest Island."}, t.TempDir())
+	server := &Server{db: database, wiki: host}
+
+	bodyBytes, _ := json.Marshal(map[string]any{"query": "quokka", "max_sources": 5})
+	req := httptest.NewRequest("POST", "/api/wiki/query", bytes.NewReader(bodyBytes))
+	w := httptest.NewRecorder()
+
+	server.handleWikiQuery(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Answer string `json:"answer"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Answer != "On Rottnest Island." {
+		t.Errorf("answer = %q, want the host's synthesized answer", resp.Answer)
 	}
 }
 

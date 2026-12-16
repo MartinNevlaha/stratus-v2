@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,19 +14,16 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/events"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/artifacts"
-	"github.com/MartinNevlaha/stratus-v2/internal/insight/ingest"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/knowledge_engine"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/product_intelligence"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/trajectory_engine"
-	"github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/workflow_synthesis"
 )
 
 type Engine struct {
 	database            *db.DB
 	config              config.InsightConfig
-	wikiCfg             config.WikiConfig
 	dailyTokenBudget    int
 	lang                string
 	scheduler           *Scheduler
@@ -42,19 +37,11 @@ type Engine struct {
 	trajectoryAnalyzer  *trajectory_engine.TrajectoryAnalyzer
 	workflowSynthesizer *workflow_synthesis.Synthesizer
 	productIntelligence *product_intelligence.Engine
-	wikiEngine          *wiki_engine.WikiEngine
-	wikiSynth           *wiki_engine.Synthesizer
-	wikiLinker          *wiki_engine.Linker
-	wikiLinkSuggester   *wiki_engine.LinkSuggester
-	wikiCluster         *wiki_engine.ClusterSynthesizer
-	ingester            *ingest.Ingester
-	inboxWatcherCancel  context.CancelFunc
 
-	ctx         context.Context
-	cancel      context.CancelFunc
-	running     bool
-	mu          sync.Mutex
-	projectRoot string
+	ctx     context.Context
+	cancel  context.CancelFunc
+	running bool
+	mu      sync.Mutex
 }
 
 func NewEngine(database *db.DB, cfg config.InsightConfig) *Engine {
@@ -72,14 +59,15 @@ func NewEngine(database *db.DB, cfg config.InsightConfig) *Engine {
 	return e
 }
 
-// NewEngineWithConfig creates an Engine with an explicit WikiConfig and daily
-// LLM token budget, enabling the WikiEngine subsystem.
-// Language defaults to "en". Use NewEngineWithFullConfig to specify a language.
+// NewEngineWithConfig creates an Engine with an explicit daily LLM token budget.
+// The wiki runtime no longer lives here (see internal/wikihost), so wikiCfg is
+// ignored. Language defaults to "en". Use NewEngineWithFullConfig to specify a language.
 func NewEngineWithConfig(database *db.DB, cfg config.InsightConfig, wikiCfg config.WikiConfig, dailyTokenBudget int) *Engine {
 	return NewEngineWithFullConfig(database, cfg, wikiCfg, dailyTokenBudget, "en")
 }
 
-// NewEngineWithFullConfig creates an Engine with all subsystem configs.
+// NewEngineWithFullConfig creates an Engine with all subsystem configs. wikiCfg
+// is ignored: the wiki runtime lives in internal/wikihost.
 // lang is the UI language code ("en", "sk"); pass an empty string to default to "en".
 func NewEngineWithFullConfig(database *db.DB, cfg config.InsightConfig, wikiCfg config.WikiConfig, dailyTokenBudget int, lang string) *Engine {
 	if lang == "" {
@@ -88,7 +76,6 @@ func NewEngineWithFullConfig(database *db.DB, cfg config.InsightConfig, wikiCfg 
 	e := &Engine{
 		database:         database,
 		config:           cfg,
-		wikiCfg:          wikiCfg,
 		dailyTokenBudget: dailyTokenBudget,
 		lang:             lang,
 	}
@@ -99,7 +86,6 @@ func NewEngineWithFullConfig(database *db.DB, cfg config.InsightConfig, wikiCfg 
 	e.initTrajectoryEngine()
 	e.initWorkflowSynthesizer()
 	e.initProductIntelligence()
-	e.initWikiEngine()
 	return e
 }
 
@@ -182,28 +168,6 @@ func (e *Engine) initProductIntelligence() {
 	e.productIntelligence = product_intelligence.NewEngine(store, cfg, e.llmClient)
 }
 
-func (e *Engine) initWikiEngine() {
-	wikiStore := wiki_engine.NewDBWikiStore(e.database)
-	wikiCfgFn := func() config.WikiConfig { return e.wikiCfg }
-	e.wikiEngine = wiki_engine.NewWikiEngine(wikiStore, e.llmClient, wikiCfgFn)
-	e.wikiSynth = wiki_engine.NewSynthesizer(wikiStore, e.llmClient)
-	e.wikiLinker = wiki_engine.NewLinker(wikiStore)
-	e.wikiLinkSuggester = wiki_engine.NewLinkSuggester(wikiStore, e.llmClient)
-	e.wikiCluster = wiki_engine.NewClusterSynthesizer(wikiStore, e.llmClient, wiki_engine.ClusterConfig{
-		MinSources: e.wikiCfg.ClusterMinSources,
-	})
-	e.ingester = ingest.New(wikiStore, e.wikiEngine, wikiCfgFn, e.wikiLinkSuggester)
-}
-
-// Ingester exposes the ingest pipeline.
-func (e *Engine) Ingester() *ingest.Ingester { return e.ingester }
-
-// ClusterSynthesizer exposes the cluster subsystem.
-func (e *Engine) ClusterSynthesizer() *wiki_engine.ClusterSynthesizer { return e.wikiCluster }
-
-// LinkSuggester exposes the link suggester subsystem.
-func (e *Engine) LinkSuggester() *wiki_engine.LinkSuggester { return e.wikiLinkSuggester }
-
 func (e *Engine) Start(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -214,9 +178,6 @@ func (e *Engine) Start(ctx context.Context) error {
 
 	e.ctx, e.cancel = context.WithCancel(ctx)
 	e.running = true
-
-	// Non-blocking startup staleness check — failures are logged and ignored.
-	go e.checkStartupStaleness()
 
 	go func() {
 		defer func() {
@@ -240,56 +201,8 @@ func (e *Engine) Start(ctx context.Context) error {
 		}
 	}
 
-	e.startInboxWatcher()
-	e.startClusterTicker()
-
 	slog.Info("insight: engine started")
 	return nil
-}
-
-// startClusterTicker runs ClusterSynthesizer periodically if configured.
-func (e *Engine) startClusterTicker() {
-	if !e.wikiCfg.ClusterSynthesisEnabled || e.wikiCluster == nil {
-		return
-	}
-	interval := time.Duration(e.wikiCfg.ClusterIntervalMinutes) * time.Minute
-	if interval < 5*time.Minute {
-		interval = 6 * time.Hour
-	}
-	go func() {
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-e.ctx.Done():
-				return
-			case <-t.C:
-				if _, err := e.wikiCluster.SynthesizeClusters(e.ctx); err != nil {
-					slog.Warn("insight: cluster synthesis tick failed", "err", err)
-				}
-			}
-		}
-	}()
-}
-
-// startInboxWatcher spins up the Obsidian-inbox file watcher if config allows.
-// It is a best-effort subsystem; errors are logged and do not fail Start.
-func (e *Engine) startInboxWatcher() {
-	if e.wikiCfg.VaultPath == "" || !e.wikiCfg.InboxWatcherEnabled || e.ingester == nil {
-		return
-	}
-	ctx, cancel := context.WithCancel(e.ctx)
-	e.inboxWatcherCancel = cancel
-	w := wiki_engine.NewInboxWatcher(wiki_engine.InboxWatcherConfig{
-		VaultPath: e.wikiCfg.VaultPath,
-		InboxDir:  e.wikiCfg.InboxDir,
-		Ingester:  e.ingester,
-	})
-	go func() {
-		if err := w.Run(ctx); err != nil && err != context.Canceled {
-			slog.Warn("insight: inbox watcher stopped", "err", err)
-		}
-	}()
 }
 
 func (e *Engine) Stop() {
@@ -302,11 +215,6 @@ func (e *Engine) Stop() {
 
 	if e.trajectoryRecorder != nil {
 		e.trajectoryRecorder.Stop()
-	}
-
-	if e.inboxWatcherCancel != nil {
-		e.inboxWatcherCancel()
-		e.inboxWatcherCancel = nil
 	}
 
 	if e.eventBus != nil && e.subscriptionID != 0 {
@@ -326,113 +234,6 @@ func (e *Engine) IsRunning() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.running
-}
-
-// SetProjectRoot configures the directory used for git-based staleness checks
-// at startup. Must be called before Start().
-func (e *Engine) SetProjectRoot(dir string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.projectRoot = dir
-}
-
-// runGitCmd executes a git command in the given directory and returns its stdout.
-func runGitCmd(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w", args[0], err)
-	}
-	return string(out), nil
-}
-
-// checkStartupStaleness compares the stored HEAD SHA against the current one
-// and boosts the staleness score of any wiki pages whose source files changed.
-func (e *Engine) checkStartupStaleness() {
-	if e.database == nil {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	// Get current HEAD.
-	currentSHA, err := runGitCmd(ctx, e.projectRoot, "rev-parse", "HEAD")
-	if err != nil {
-		slog.Warn("startup staleness: git rev-parse failed, skipping", "err", err)
-		return
-	}
-	currentSHA = strings.TrimSpace(currentSHA)
-
-	// Get stored HEAD.
-	storedSHA, err := e.database.GetBaseline("wiki_last_head_sha")
-	if err != nil {
-		slog.Warn("startup staleness: get baseline failed", "err", err)
-	}
-
-	// Always update stored HEAD before returning.
-	defer func() {
-		if setErr := e.database.SetBaseline("wiki_last_head_sha", currentSHA); setErr != nil {
-			slog.Warn("startup staleness: set baseline failed", "err", setErr)
-		}
-	}()
-
-	// First run or same SHA — nothing to diff.
-	if storedSHA == "" || storedSHA == currentSHA {
-		return
-	}
-
-	// Get changed files.
-	diffCtx, diffCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer diffCancel()
-
-	diffOutput, err := runGitCmd(diffCtx, e.projectRoot, "diff", "--name-only", storedSHA, currentSHA)
-	if err != nil {
-		slog.Warn("startup staleness: git diff failed", "storedSHA", storedSHA, "err", err)
-		return
-	}
-
-	changedFiles := strings.Split(strings.TrimSpace(diffOutput), "\n")
-	if len(changedFiles) == 0 || (len(changedFiles) == 1 && changedFiles[0] == "") {
-		return
-	}
-
-	// Cap at 500 files to avoid query bloat.
-	if len(changedFiles) > 500 {
-		changedFiles = changedFiles[:500]
-	}
-
-	// Find wiki pages that reference any of the changed files.
-	pageIDs, err := e.database.FindPagesBySourceFiles(changedFiles)
-	if err != nil {
-		slog.Warn("startup staleness: find pages failed", "err", err)
-		return
-	}
-
-	if len(pageIDs) == 0 {
-		return
-	}
-
-	// Boost staleness for each affected page.
-	for _, id := range pageIDs {
-		page, getErr := e.database.GetWikiPage(id)
-		if getErr != nil || page == nil {
-			continue
-		}
-		newScore := page.StalenessScore + 0.3
-		if newScore > 1.0 {
-			newScore = 1.0
-		}
-		if updateErr := e.database.UpdateWikiPageStaleness(id, newScore); updateErr != nil {
-			slog.Warn("startup staleness: update failed", "page_id", id, "err", updateErr)
-		}
-	}
-
-	slog.Info("startup staleness: updated wiki pages",
-		"changed_files", len(changedFiles),
-		"affected_pages", len(pageIDs),
-	)
 }
 
 func (e *Engine) HandleEvent(ctx context.Context, event events.Event) {
@@ -892,79 +693,6 @@ func knowledgeArtifactDataFromDB(a db.Artifact) knowledge_engine.ArtifactData {
 		Metadata:        a.Metadata,
 		CreatedAt:       parseTime(a.CreatedAt),
 	}
-}
-
-// WikiEngine returns the WikiEngine subsystem. It is nil when the engine was
-// created without wiki configuration (via NewEngine or NewEngineWithEvents).
-func (e *Engine) WikiEngine() *wiki_engine.WikiEngine { return e.wikiEngine }
-
-// WikiSynthesizer returns the wiki Synthesizer subsystem.
-func (e *Engine) WikiSynthesizer() *wiki_engine.Synthesizer { return e.wikiSynth }
-
-// RunWikiIngest runs a wiki ingest cycle. It returns nil, nil when the wiki
-// engine has not been initialised.
-func (e *Engine) RunWikiIngest(ctx context.Context) (*wiki_engine.IngestResult, error) {
-	if e.wikiEngine == nil {
-		return nil, nil
-	}
-	result, err := e.wikiEngine.RunIngest(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("wiki ingest: %w", err)
-	}
-	return result, nil
-}
-
-// Ingest runs a single ingest pass via the ingester. Returns ErrNotConfigured
-// when the wiki engine was not initialised.
-func (e *Engine) Ingest(ctx context.Context, source string, opts ingest.Options) (*ingest.Result, error) {
-	if e.ingester == nil {
-		return nil, fmt.Errorf("insight: ingester not initialized")
-	}
-	return e.ingester.Ingest(ctx, source, opts)
-}
-
-// RunClusterSynthesis triggers the cluster job on demand.
-func (e *Engine) RunClusterSynthesis(ctx context.Context) (*wiki_engine.ClusterResult, error) {
-	if e.wikiCluster == nil {
-		return nil, fmt.Errorf("insight: cluster synthesizer not initialized")
-	}
-	return e.wikiCluster.SynthesizeClusters(ctx)
-}
-
-// RunVaultPull pulls externally-edited vault files back into the DB. Returns
-// nil, nil if vault sync is not configured on the server layer.
-func (e *Engine) RunVaultPull(ctx context.Context, vs *wiki_engine.VaultSync) (*wiki_engine.PullStatus, error) {
-	if vs == nil {
-		return nil, fmt.Errorf("insight: vault sync not configured")
-	}
-	return vs.PullAll(ctx)
-}
-
-// RunWikiMaintenance runs a wiki maintenance cycle. It returns nil, nil when
-// the wiki engine has not been initialised.
-func (e *Engine) RunWikiMaintenance(ctx context.Context) (*wiki_engine.MaintenanceResult, error) {
-	if e.wikiEngine == nil {
-		return nil, nil
-	}
-	result, err := e.wikiEngine.RunMaintenance(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("wiki maintenance: %w", err)
-	}
-	return result, nil
-}
-
-// SynthesizeWikiAnswer uses the wiki synthesizer to answer a natural-language
-// query from existing wiki pages. An error is returned when the synthesizer has
-// not been initialised.
-func (e *Engine) SynthesizeWikiAnswer(ctx context.Context, query string, maxSources int, persist bool) (*wiki_engine.SynthesisResult, error) {
-	if e.wikiSynth == nil {
-		return nil, fmt.Errorf("wiki synthesizer not initialized")
-	}
-	result, err := e.wikiSynth.SynthesizeAnswer(ctx, query, maxSources, persist)
-	if err != nil {
-		return nil, fmt.Errorf("synthesize wiki answer: %w", err)
-	}
-	return result, nil
 }
 
 func parseTime(s string) time.Time {

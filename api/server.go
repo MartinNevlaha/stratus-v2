@@ -19,6 +19,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/onboarding"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/product_intelligence"
 	wiki_engine "github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
+	"github.com/MartinNevlaha/stratus-v2/internal/wikihost"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
@@ -50,6 +51,7 @@ type Server struct {
 	syncedVersion string   // version when assets were last refreshed to disk
 	skippedFiles  []string // asset files skipped in last refresh (user-customized)
 	insight       *insight.Engine
+	wiki          *wikihost.Host // nil when wiki.enabled is false
 	eventBus      events.EventBus
 	piEngine      *product_intelligence.Engine
 	llmClient     insightllm.Client // shared LLM client for wiki link suggestions
@@ -140,6 +142,12 @@ func (s *Server) rebuildVaultSync() {
 	s.vaultSyncMu.Lock()
 	defer s.vaultSyncMu.Unlock()
 	s.vaultSync = newVaultSyncForConfig(s.cfg, s.db)
+}
+
+// SetWikiHost sets the wiki runtime behind the wiki query, ingest and cluster
+// endpoints. Leave it unset when wiki.enabled is false.
+func (s *Server) SetWikiHost(h *wikihost.Host) {
+	s.wiki = h
 }
 
 // SetSTTStarter sets how a transcription that finds the STT endpoint down

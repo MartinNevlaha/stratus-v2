@@ -1,12 +1,12 @@
-package insight
+package wikihost
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
-	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
 )
 
@@ -67,11 +67,9 @@ func TestCheckStartupStaleness_FirstRun_StoresCurrentHead(t *testing.T) {
 	sha := initGitRepo(t, dir)
 
 	database := setupTestDB(t)
-	cfg := config.InsightConfig{Enabled: true, Interval: 1}
-	e := NewEngine(database, cfg)
-	e.SetProjectRoot(dir)
+	h := New(database, testWikiCfg(), nil, dir)
 
-	e.checkStartupStaleness()
+	h.checkStartupStaleness(context.Background())
 
 	stored, err := database.GetBaseline("wiki_last_head_sha")
 	if err != nil {
@@ -87,9 +85,7 @@ func TestCheckStartupStaleness_SameSha_NoUpdate(t *testing.T) {
 	sha := initGitRepo(t, dir)
 
 	database := setupTestDB(t)
-	cfg := config.InsightConfig{Enabled: true, Interval: 1}
-	e := NewEngine(database, cfg)
-	e.SetProjectRoot(dir)
+	h := New(database, testWikiCfg(), nil, dir)
 
 	// Pre-store the current SHA so we simulate "same SHA at startup".
 	if err := database.SetBaseline("wiki_last_head_sha", sha); err != nil {
@@ -105,7 +101,7 @@ func TestCheckStartupStaleness_SameSha_NoUpdate(t *testing.T) {
 		t.Fatalf("SaveWikiPage: %v", err)
 	}
 
-	e.checkStartupStaleness()
+	h.checkStartupStaleness(context.Background())
 
 	// Staleness score must remain unchanged.
 	got, err := database.GetWikiPage(page.ID)
@@ -123,11 +119,9 @@ func TestCheckStartupStaleness_DifferentSha_BoostsStaleness(t *testing.T) {
 	newSHA := addFileCommit(t, dir, "foo.go", "package main")
 
 	database := setupTestDB(t)
-	cfg := config.InsightConfig{Enabled: true, Interval: 1}
-	e := NewEngine(database, cfg)
-	e.SetProjectRoot(dir)
+	h := New(database, testWikiCfg(), nil, dir)
 
-	// Store the old SHA so the engine sees a diff.
+	// Store the old SHA so the host sees a diff.
 	if err := database.SetBaseline("wiki_last_head_sha", oldSHA); err != nil {
 		t.Fatalf("SetBaseline: %v", err)
 	}
@@ -147,7 +141,7 @@ func TestCheckStartupStaleness_DifferentSha_BoostsStaleness(t *testing.T) {
 		t.Fatalf("SaveWikiPageRef: %v", err)
 	}
 
-	e.checkStartupStaleness()
+	h.checkStartupStaleness(context.Background())
 
 	// Staleness must be boosted by 0.3 → 0.5.
 	got, err := database.GetWikiPage(page.ID)
@@ -175,9 +169,7 @@ func TestCheckStartupStaleness_StalenessClampedAt1(t *testing.T) {
 	addFileCommit(t, dir, "bar.go", "package main")
 
 	database := setupTestDB(t)
-	cfg := config.InsightConfig{Enabled: true, Interval: 1}
-	e := NewEngine(database, cfg)
-	e.SetProjectRoot(dir)
+	h := New(database, testWikiCfg(), nil, dir)
 
 	if err := database.SetBaseline("wiki_last_head_sha", oldSHA); err != nil {
 		t.Fatalf("SetBaseline: %v", err)
@@ -198,7 +190,7 @@ func TestCheckStartupStaleness_StalenessClampedAt1(t *testing.T) {
 		t.Fatalf("SaveWikiPageRef: %v", err)
 	}
 
-	e.checkStartupStaleness()
+	h.checkStartupStaleness(context.Background())
 
 	got, err := database.GetWikiPage(page.ID)
 	if err != nil {
@@ -216,12 +208,10 @@ func TestCheckStartupStaleness_NotGitRepo_Skips(t *testing.T) {
 	dir := t.TempDir() // no git init
 
 	database := setupTestDB(t)
-	cfg := config.InsightConfig{Enabled: true, Interval: 1}
-	e := NewEngine(database, cfg)
-	e.SetProjectRoot(dir)
+	h := New(database, testWikiCfg(), nil, dir)
 
 	// Should not panic or return an error — just silently skip.
-	e.checkStartupStaleness()
+	h.checkStartupStaleness(context.Background())
 
 	stored, err := database.GetBaseline("wiki_last_head_sha")
 	if err != nil {
@@ -234,7 +224,7 @@ func TestCheckStartupStaleness_NotGitRepo_Skips(t *testing.T) {
 }
 
 func TestCheckStartupStaleness_NilDB_Skips(t *testing.T) {
-	e := &Engine{database: nil}
+	h := &Host{}
 	// Must not panic.
-	e.checkStartupStaleness()
+	h.checkStartupStaleness(context.Background())
 }
