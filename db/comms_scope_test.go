@@ -105,7 +105,7 @@ func TestCommsTaskClaimsAreAtomic(t *testing.T) {
 	d := openCommsDB(t)
 	a := mustPeer(t, d, "a", "claude-code")
 	b := mustPeer(t, d, "b", "codex")
-	c := mustPeer(t, d, "c", "opencode")
+	c := mustPeer(t, d, "c", "claude-code")
 	task, err := d.CreateSharedTask(a.SessionKey, "claim once", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestCommsTaskCannotBeStolenByExplicitAssignment(t *testing.T) {
 	d := openCommsDB(t)
 	a := mustPeer(t, d, "a", "claude-code")
 	b := mustPeer(t, d, "b", "codex")
-	c := mustPeer(t, d, "c", "opencode")
+	c := mustPeer(t, d, "c", "claude-code")
 	task, err := d.CreateSharedTask(a.SessionKey, "assigned task", "", b.Handle)
 	if err != nil {
 		t.Fatal(err)

@@ -12,7 +12,6 @@ import (
 
 type agentsResponse struct {
 	ClaudeCode []*agents.AgentDef `json:"claude_code"`
-	OpenCode   []*agents.AgentDef `json:"opencode"`
 }
 
 // validName matches the agent and skill names the dashboard may create, change or delete:
@@ -40,19 +39,9 @@ func (s *Server) ccSkillDir(name string) string {
 }
 
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
-	ccDir := s.projectRoot + "/.claude/agents"
-	ocDir := s.projectRoot + "/.opencode/agents"
+	ccAgents, _ := agents.ListAgentFiles(s.projectRoot + "/.claude/agents")
 
-	ccAgents, _ := agents.ListAgentFiles(ccDir)
-	ocAgents, _ := agents.ListAgentFiles(ocDir)
-
-	models := agents.ReadOpenCodeConfig(s.projectRoot)
-	agents.EnrichOpenCodeAgents(ocAgents, models)
-
-	json200(w, agentsResponse{
-		ClaudeCode: ccAgents,
-		OpenCode:   ocAgents,
-	})
+	json200(w, agentsResponse{ClaudeCode: ccAgents})
 }
 
 func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +54,6 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 	type agentDetail struct {
 		Name       string           `json:"name"`
 		ClaudeCode *agents.AgentDef `json:"claude_code,omitempty"`
-		OpenCode   *agents.AgentDef `json:"opencode,omitempty"`
 	}
 
 	detail := agentDetail{Name: name}
@@ -76,18 +64,7 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ocPath := s.projectRoot + "/.opencode/agents/" + name + ".md"
-	if a, err := agents.ParseAgentFile(ocPath); err == nil {
-		models := agents.ReadOpenCodeConfig(s.projectRoot)
-		if models != nil {
-			if m, ok := models[name]; ok && a.Model == "" {
-				a.Model = m
-			}
-		}
-		detail.OpenCode = a
-	}
-
-	if detail.ClaudeCode == nil && detail.OpenCode == nil {
+	if detail.ClaudeCode == nil {
 		jsonErr(w, http.StatusNotFound, "agent not found")
 		return
 	}
@@ -143,16 +120,12 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, "write claude code agent: "+err.Error())
 		return
 	}
-	if err := agents.WriteAgentOpenCode(s.projectRoot+"/.opencode/agents", agent, s.cfg.Port); err != nil {
-		jsonErr(w, http.StatusInternalServerError, "write opencode agent: "+err.Error())
-		return
-	}
 
 	w.WriteHeader(http.StatusCreated)
 	json200(w, map[string]string{
 		"status":  "created",
 		"name":    req.Name,
-		"message": "Agent created in both .claude/agents/ and .opencode/agents/",
+		"message": "Agent created in .claude/agents/",
 	})
 }
 
@@ -179,31 +152,18 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ccDir := s.ccAgentDir(name)
-	ocDir := s.projectRoot + "/.opencode/agents"
-
-	ccExists := ccDir != ""
-	ocExists := pathExists(ocDir + "/" + name + ".md")
-
-	if !ccExists && !ocExists {
+	if ccDir == "" {
 		jsonErr(w, http.StatusNotFound, "agent not found")
 		return
 	}
 
-	if ccExists {
-		// The dashboard does not edit effort or color; keep what the file has.
-		if existing, err := agents.ParseAgentFile(ccDir + "/" + name + ".md"); err == nil {
-			agent.Effort, agent.Color = existing.Effort, existing.Color
-		}
-		if err := agents.WriteAgentClaudeCode(ccDir, agent); err != nil {
-			jsonErr(w, http.StatusInternalServerError, "update claude code: "+err.Error())
-			return
-		}
+	// The dashboard does not edit effort or color; keep what the file has.
+	if existing, err := agents.ParseAgentFile(ccDir + "/" + name + ".md"); err == nil {
+		agent.Effort, agent.Color = existing.Effort, existing.Color
 	}
-	if ocExists {
-		if err := agents.WriteAgentOpenCode(ocDir, agent, s.cfg.Port); err != nil {
-			jsonErr(w, http.StatusInternalServerError, "update opencode: "+err.Error())
-			return
-		}
+	if err := agents.WriteAgentClaudeCode(ccDir, agent); err != nil {
+		jsonErr(w, http.StatusInternalServerError, "update claude code: "+err.Error())
+		return
 	}
 
 	json200(w, map[string]string{"status": "updated", "name": name})
@@ -216,27 +176,19 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var deleted []string
-	ocDir := s.projectRoot + "/.opencode/agents"
-
-	if ccDir := s.ccAgentDir(name); ccDir != "" {
-		if err := agents.DeleteAgent(ccDir, name); err == nil {
-			deleted = append(deleted, "claude-code")
-		}
-	}
-	if err := agents.DeleteAgent(ocDir, name); err == nil {
-		deleted = append(deleted, "opencode")
-	}
-
-	if len(deleted) == 0 {
+	ccDir := s.ccAgentDir(name)
+	if ccDir == "" {
 		jsonErr(w, http.StatusNotFound, "agent not found")
+		return
+	}
+	if err := agents.DeleteAgent(ccDir, name); err != nil {
+		jsonErr(w, http.StatusInternalServerError, "delete claude code agent: "+err.Error())
 		return
 	}
 
 	json200(w, map[string]interface{}{
-		"status":  "deleted",
-		"name":    name,
-		"formats": deleted,
+		"status": "deleted",
+		"name":   name,
 	})
 }
 
@@ -258,38 +210,19 @@ func (s *Server) handleAssignSkills(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ccDir := s.ccAgentDir(name)
-	ocDir := s.projectRoot + "/.opencode/agents"
-
-	ocPath := ocDir + "/" + name + ".md"
-
-	var updated []string
-
-	if ccDir != "" {
-		if err := agents.UpdateAgentSkills(ccDir, name, req.Skills, "claude-code"); err != nil {
-			jsonErr(w, http.StatusInternalServerError, "update claude code skills: "+err.Error())
-			return
-		}
-		updated = append(updated, "claude-code")
-	}
-
-	if pathExists(ocPath) {
-		if err := agents.UpdateAgentSkills(ocDir, name, req.Skills, "opencode"); err != nil {
-			jsonErr(w, http.StatusInternalServerError, "update opencode skills: "+err.Error())
-			return
-		}
-		updated = append(updated, "opencode")
-	}
-
-	if len(updated) == 0 {
+	if ccDir == "" {
 		jsonErr(w, http.StatusNotFound, "agent not found")
+		return
+	}
+	if err := agents.UpdateAgentSkills(ccDir, name, req.Skills); err != nil {
+		jsonErr(w, http.StatusInternalServerError, "update claude code skills: "+err.Error())
 		return
 	}
 
 	json200(w, map[string]interface{}{
-		"status":  "skills_updated",
-		"name":    name,
-		"skills":  req.Skills,
-		"formats": updated,
+		"status": "skills_updated",
+		"name":   name,
+		"skills": req.Skills,
 	})
 }
 

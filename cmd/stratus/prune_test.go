@@ -241,10 +241,7 @@ func TestShippedAssets_CoversEveryEmbeddedTree(t *testing.T) {
 	// Every root shippedAssets walks must contribute at least one key; a tree
 	// that goes missing from the list makes prune delete its installed files.
 	// A task that removes a root from the walk removes it here too.
-	for _, root := range []string{
-		"skills", "agents", "rules", "mods", "codex-assets",
-		"agents-opencode", "commands-opencode", "plugins-opencode", "prompts-opencode",
-	} {
+	for _, root := range []string{"skills", "agents", "rules", "mods", "codex-assets"} {
 		var found bool
 		for key := range got {
 			if strings.HasPrefix(key, root+"/") {
@@ -272,7 +269,10 @@ func TestShippedAssets_CoversDotDirectoriesOfMods(t *testing.T) {
 
 // removedAssetPrefixes lists embedded trees of removed features; removal
 // tasks append to it so the test below proves the tree is gone.
-var removedAssetPrefixes = []string{"skills/learn/", "skills/team/"}
+var removedAssetPrefixes = []string{
+	"skills/learn/", "skills/team/",
+	"agents-opencode/", "commands-opencode/", "plugins-opencode/", "prompts-opencode/",
+}
 
 func TestShippedAssets_ExcludesRemovedTrees(t *testing.T) {
 	for key := range shippedAssets() {

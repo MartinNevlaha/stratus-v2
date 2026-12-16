@@ -381,7 +381,6 @@ export interface AgentDef {
   model?: string
   skills: string[]
   body: string
-  format: 'claude-code' | 'opencode'
   file_path: string
 }
 
@@ -398,13 +397,11 @@ export interface SkillDef {
 
 export interface AgentsResponse {
   claude_code: AgentDef[]
-  opencode: AgentDef[]
 }
 
 export interface AgentDetail {
   name: string
   claude_code?: AgentDef
-  opencode?: AgentDef
 }
 
 export interface SkillsResponse {
@@ -594,7 +591,7 @@ export interface OnboardingResult {
 export type Language = 'sk' | 'en'
 
 // Comms: cross-runtime agent messaging
-export type CommsRuntime = 'claude-code' | 'opencode' | 'codex'
+export type CommsRuntime = 'claude-code' | 'codex'
 export type MessageKind = 'text' | 'done' | 'question' | 'task_assigned' | 'task_update' | 'task_done'
 export type SharedTaskStatus = 'open' | 'claimed' | 'done' | 'cancelled'
 

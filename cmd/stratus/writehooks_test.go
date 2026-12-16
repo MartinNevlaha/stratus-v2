@@ -173,24 +173,6 @@ func hasStratusHook(groups []any, command string) bool {
 	return false
 }
 
-func TestWriteOpenCodeConfig_DropsUnusedStratusExecutor(t *testing.T) {
-	root := t.TempDir()
-	existing := `{"mcp": {"stratus": {"type": "local", "command": ["stratus", "mcp-serve"], "enabled": true, "environment": {"STRATUS_EXECUTOR": "oc"}}}}`
-	if err := os.WriteFile(filepath.Join(root, "opencode.json"), []byte(existing), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeOpenCodeConfig(root); err != nil {
-		t.Fatalf("writeOpenCodeConfig: %v", err)
-	}
-	data, err := os.ReadFile(filepath.Join(root, "opencode.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "STRATUS_EXECUTOR") {
-		t.Fatalf("opencode.json still has STRATUS_EXECUTOR:\n%s", data)
-	}
-}
-
 func writePluginHooks(t *testing.T, root string) {
 	t.Helper()
 	path := filepath.Join(root, pluginDir, "hooks", "hooks.json")

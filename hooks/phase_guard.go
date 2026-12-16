@@ -35,8 +35,7 @@ const (
 	resolutionGlobal         = "global_fallback"
 )
 
-// workflowIDPattern is the shape of a workflow ID (spec-/bug-/e2e- prefixed slug). Mirrors
-// the OpenCode plugin so both runtimes resolve identically.
+// workflowIDPattern is the shape of a workflow ID (spec-/bug-/e2e- prefixed slug).
 const workflowIDPattern = `(?:bug|spec|e2e)-[a-z0-9][a-z0-9-]{0,120}`
 
 // labeledWorkflowIDRe matches the `Workflow ID: <id>` / `workflow_id: <id>` line the

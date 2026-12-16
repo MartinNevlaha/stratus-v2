@@ -5,7 +5,7 @@
 <h1 align="center">stratus v2</h1>
 
 <p align="center">
-  <strong>A production-grade AI development framework for Codex, Claude Code, and OpenCode.</strong><br/>
+  <strong>A production-grade AI development framework for Codex and Claude Code.</strong><br/>
   Persistent memory · semantic retrieval · spec-driven orchestration · multi-agent swarms · Playwright E2E testing · voice input · live dashboard.
 </p>
 
@@ -17,11 +17,11 @@
 
 ## What it is
 
-Stratus gives your AI coding assistant a persistent brain, a structured workflow engine, and the ability to coordinate multiple agents working in parallel — all visible from a live dashboard. It runs as a local server and exposes MCP tools for memory, retrieval, and coordination. [Managed project teams](#managed-project-teams) can run Codex, Claude Code, and OpenCode sessions and attach an existing Codex desktop chat.
+Stratus gives your AI coding assistant a persistent brain, a structured workflow engine, and the ability to coordinate multiple agents working in parallel — all visible from a live dashboard. It runs as a local server and exposes MCP tools for memory, retrieval, and coordination. [Managed project teams](#managed-project-teams) can run Codex and Claude Code sessions and attach an existing Codex desktop chat.
 
 ### Why it matters
 
-Out of the box, Claude Code and OpenCode have no memory across sessions, no structure for complex multi-phase features, and no way to run multiple agents coordinating on the same codebase. Stratus fills all three gaps:
+Out of the box, Claude Code has no memory across sessions, no structure for complex multi-phase features, and no way to run multiple agents coordinating on the same codebase. Stratus fills all three gaps:
 
 | Without Stratus | With Stratus |
 |-----------------|--------------|
@@ -68,15 +68,8 @@ Out of the box, Claude Code and OpenCode have no memory across sessions, no stru
 - Merge queue (Forge) collects completed branches for integration
 - Heartbeat monitoring — stale workers automatically detected and flagged
 
-**OpenCode** — sequential workers on the same branch:
-- Same mission/ticket/worker tracking, full dashboard visibility
-- Workers execute as `@agent-name` delegations, one at a time
-- File reservations prevent edit conflicts between sequential workers
-- Checkpoints after each worker — resume interrupted missions from last checkpoint
-- Decomposition strategy tracking: `file-based` / `feature-based` / `risk-based` / `domain-based`
-
 ### Delivery Agents (14)
-Pre-configured, automatically written to `.claude/agents/` or `.opencode/agents/`:
+Pre-configured, automatically written to `.claude/agents/`:
 
 | Agent | Speciality |
 |-------|-----------|
@@ -97,7 +90,7 @@ Pre-configured, automatically written to `.claude/agents/` or `.opencode/agents/
 
 ### Playwright Test Agents (E2E)
 
-Autonomous end-to-end test creation and maintenance using [Playwright Test Agents](https://playwright.dev/docs/test-agents). Registered in `opencode.json` during `stratus init --target opencode`:
+Autonomous end-to-end test creation and maintenance using [Playwright Test Agents](https://playwright.dev/docs/test-agents):
 
 | Agent | Role |
 |-------|------|
@@ -112,8 +105,6 @@ The `/e2e` command orchestrates the full flow:
 3. **Generate** — delegates to generator agent for each scenario (creates one test file per scenario)
 4. **Heal** — delegates to healer agent which runs all tests and fixes failures (loops back to generate if needed)
 5. **Complete** — reports summary with pass/fail status
-
-Each agent runs as an OpenCode subagent with fine-grained Playwright MCP tool permissions. The `playwright-test` MCP server (`npx playwright run-test-mcp-server`) provides browser control, verification, and test execution tools.
 
 ### Learning Pipeline
 1. **Detect** — agents save pattern candidates via MCP (`detection_type`, `confidence`, `files`)
@@ -229,9 +220,8 @@ make install     # builds frontend + Go binary → GOPATH/bin
 ```bash
 # 1. Initialize in your project
 cd your-project
-stratus init                       # Claude Code and OpenCode (default)
+stratus init                       # Claude Code (default)
 stratus init --target claude-code  # Claude Code only
-stratus init --target opencode     # OpenCode only
 stratus init --target codex        # Codex adapter
 
 # 2. Start the server (dashboard + API on :41777)
@@ -241,10 +231,6 @@ stratus serve
 open http://localhost:41777
 
 # 4. Start coding — in Claude Code:
-/spec add JWT authentication
-/swarm implement full auth system with refresh tokens
-
-# Or in OpenCode:
 /spec add JWT authentication
 /swarm implement full auth system with refresh tokens
 /e2e create tests for the login flow
@@ -266,14 +252,14 @@ Stratus starts workers when they have work. It routes messages and waits without
 
 ### Attach an existing Codex chat
 
-1. Install the current Stratus binary using the [install command](#install) and run `stratus serve` with that binary from the chat's project root. In the same project, run `stratus init --target codex` for first-time setup or `stratus refresh --target codex` to update an existing adapter. See [Codex adapter](#codex-adapter) if the project also has OpenCode configured.
+1. Install the current Stratus binary using the [install command](#install) and run `stratus serve` with that binary from the chat's project root. In the same project, run `stratus init --target codex` for first-time setup or `stratus refresh --target codex` to update an existing adapter. See [Codex adapter](#codex-adapter).
 2. In Codex desktop, reload the project's MCP configuration and enable Stratus MCP in the trusted project. The app must make its native app-tools connector available to the chat. An existing standalone Codex CLI chat cannot attach through this connector.
 3. In the chat you want to keep using, say **“Connect this chat to the Stratus team.”** It leads a new project team if there is no active team. Otherwise it joins as a member. You can switch the lead from **Tím** with **Viesť tím z tohto chatu** (Lead from this chat) when the team's work allows it.
 4. Give the chat a team task. A member forwards the task to the lead, and Stratus delivers the final result to the original chat, waking it when needed. Its history and model carry over.
 
 To detach, say **“Disconnect this chat from the Stratus team”** or click **Odpojiť od tímu** (Detach from team). You can keep working in the chat. After a server restart, ask to join again in the same chat and use **Pokračovať** (Resume) if the team is paused.
 
-Stratus can launch new managed sessions in Codex, Claude Code, and OpenCode. Attaching an existing chat currently requires Codex desktop with the app-tools connector. See the [managed teams guide](docs/usage/managed-teams.md) for model profiles, approvals, and recovery.
+Stratus can launch new managed sessions in Codex and Claude Code. Attaching an existing chat currently requires Codex desktop with the app-tools connector. See the [managed teams guide](docs/usage/managed-teams.md) for model profiles, approvals, and recovery.
 
 ---
 
@@ -301,23 +287,11 @@ Stratus can launch new managed sessions in Codex, Claude Code, and OpenCode. Att
 | `/governance-db` | Governance document management |
 | `/sync-stratus` | Health check: audits agents, skills, rules, hooks |
 
-### OpenCode Commands (`/command-name`)
-
-| Command | Description |
-|---------|-------------|
-| `/spec` | Spec-driven delivery (sequential, same branch) |
-| `/spec-complex` | Full-phase spec workflow |
-| `/bug` | Bug-fixing workflow |
-| `/swarm` | Multi-agent coordination with file reservations + checkpointing |
-| `/e2e` | Playwright E2E testing: setup → plan → generate → heal |
-| `/team` | Team coordination and handoff |
-| `/sync-stratus` | Installation health check |
-
 ---
 
 ## MCP Tools
 
-`stratus init` registers MCP in `.mcp.json` (Claude Code), `opencode.json` (OpenCode), or `.codex/config.toml` (Codex), depending on the target. Core tools include:
+`stratus init` registers MCP in `.mcp.json` (Claude Code) or `.codex/config.toml` (Codex), depending on the target. Core tools include:
 
 | Tool | Description |
 |------|-------------|
@@ -596,19 +570,6 @@ The `/swarm` skill:
 9. Code review + governance check before marking complete
 10. Learn phase: saves strategy outcome, generates rule proposals
 
-### OpenCode — Sequential Execution with Full Tracking
-
-```
-/swarm implement user authentication with OAuth2 and JWT
-```
-
-Same 4-phase structure (plan → implement → verify → learn), but:
-- Workers execute sequentially via `@agent-name` delegations
-- All on the same branch — no worktrees, no merge conflicts
-- **File reservations** prevent overlapping edits between sequential workers (atomic CAS in SQLite)
-- **Checkpoints** after each worker — crash or kill the session, resume with `/swarm recover`
-- **Decomposition strategy** tracked per mission; outcomes feed future strategy selection
-
 ### Worker Lifecycle
 
 ```
@@ -722,8 +683,8 @@ GOOS=darwin GOARCH=arm64 go build -o stratus-darwin-arm64 ./cmd/stratus
 | Databases | 4 SQLite, 18+ tables | 1 SQLite, 16 tables |
 | Deployment | Python + pip + venv | Single binary (~15 MB) |
 | State | JSON files on disk | DB-backed state machine |
-| AI clients | Claude Code only | Claude Code + OpenCode |
-| Swarm | — | Parallel (CC) + Sequential (OC) |
+| AI clients | Claude Code only | Claude Code + Codex |
+| Swarm | — | Parallel workers in git worktrees |
 | Voice | — | Local STT via faster-whisper |
 | Learning | — | Candidate → proposal pipeline |
 | File locking | — | Atomic reservations (SQLite tx) |
@@ -731,12 +692,10 @@ GOOS=darwin GOARCH=arm64 go build -o stratus-darwin-arm64 ./cmd/stratus
 
 ## Codex adapter
 
-Use `stratus init --target codex` to add the standalone Codex adapter, including to an existing Stratus project. Update its resources with `stratus refresh --target codex`. Both commands preserve shared configuration and customized Codex instructions, including when init is called with `--force`. Existing default targets and `--target both` still install Claude Code plus OpenCode only.
-
-If OpenCode is already installed, first refresh its Stratus plugin using the current binary with `stratus refresh --target opencode`. An older or customized installed plugin causes a prerequisite conflict rather than being overwritten by the Codex installer. Review customized files through the existing sync process.
+Use `stratus init --target codex` to add the standalone Codex adapter, including to an existing Stratus project. Update its resources with `stratus refresh --target codex`. Both commands preserve shared configuration and customized Codex instructions, including when init is called with `--force`.
 
 Run `stratus serve` in the project and open it in Codex. Review its project MCP and hook definitions through Codex's normal trust flow. To connect an existing desktop chat, follow [Attach an existing Codex chat](#attach-an-existing-codex-chat). The adapter stores its files under `.codex/` and sync metadata in `.stratus.json`.
 
 Open `http://localhost:<configured-port>/?view=dashboard` in Codex's native browser for status without an embedded terminal. Obtain the port with `stratus port`. Native instructions live under `.codex/stratus/`. SessionStart supplies the native session ID for workflow registration; use `bind_workflow_session` to continue a Codex-owned workflow in a new session.
 
-Codex monitoring uses supported lifecycle hooks. Missing per-tool agent attribution, reports, or token counts are shown as unavailable. It does not parse Codex transcripts. To disable the adapter, disable only its `mcp_servers.stratus` entry and remove only `stratus codex-hook ...` handlers from `.codex/hooks.json`; retain user hooks and customized instruction files. Existing Claude Code and OpenCode integrations continue through their own adapters.
+Codex monitoring uses supported lifecycle hooks. Missing per-tool agent attribution, reports, or token counts are shown as unavailable. It does not parse Codex transcripts. To disable the adapter, disable only its `mcp_servers.stratus` entry and remove only `stratus codex-hook ...` handlers from `.codex/hooks.json`; retain user hooks and customized instruction files. The Claude Code integration continues through its own adapter.

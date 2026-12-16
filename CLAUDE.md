@@ -37,7 +37,7 @@ make eval-plugin ARGS="--runs 1 --ablation none --max-cost-usd 5"
 
 ## Architecture
 
-Stratus is a single-binary Claude Code extension framework. The binary embeds five things via `go:embed` in `cmd/stratus/main.go`: the Svelte frontend (built to `cmd/stratus/static/`), skills (`cmd/stratus/skills/`), agents (`cmd/stratus/agents/`), governance rules (`cmd/stratus/rules/`), and Claude Code plugins (`cmd/stratus/mods/`: the `stratus` plugin's manifest and hooks, and the `mdview` and `stratus-hud` mods). For Claude Code, `init`/`refresh` write skills to `.claude/skills/`, agents to `.claude/agents/`, and the plugins into `.claude/skills/<plugin>/` as skills-directory plugins (the `stratus` plugin carries only the hooks); OpenCode reads the same `.claude/skills/`.
+Stratus is a single-binary Claude Code extension framework. The binary embeds five things via `go:embed` in `cmd/stratus/main.go`: the Svelte frontend (built to `cmd/stratus/static/`), skills (`cmd/stratus/skills/`), agents (`cmd/stratus/agents/`), governance rules (`cmd/stratus/rules/`), and Claude Code plugins (`cmd/stratus/mods/`: the `stratus` plugin's manifest and hooks, and the `mdview` and `stratus-hud` mods). For Claude Code, `init`/`refresh` write skills to `.claude/skills/`, agents to `.claude/agents/`, and the plugins into `.claude/skills/<plugin>/` as skills-directory plugins (the `stratus` plugin carries only the hooks).
 
 **Key architectural points:**
 

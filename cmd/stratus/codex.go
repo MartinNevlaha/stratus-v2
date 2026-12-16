@@ -166,15 +166,6 @@ func installCodex(root string, refresh bool) error {
 		return e
 	}
 	_ = refresh // Both entry points preserve customizations.
-	legacyPath := filepath.Join(root, ".opencode/plugin/stratus.ts")
-	if b, e := readOptional(legacyPath); e != nil {
-		return e
-	} else if b != nil {
-		compatible, _ := pluginsOpenCodeFS.ReadFile("plugins-opencode/stratus.ts")
-		if !bytes.Equal(b, compatible) {
-			return fmt.Errorf("existing OpenCode Stratus plugin needs stratus refresh --target opencode; customized files must be reviewed through sync-stratus before installing Codex")
-		}
-	}
 	configPath := filepath.Join(root, ".codex/config.toml")
 	hookPath := filepath.Join(root, ".codex/hooks.json")
 	sharedPath := filepath.Join(root, ".stratus.json")

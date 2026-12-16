@@ -15,6 +15,7 @@ var removedToolPrefixes = []string{
 // use. Matching is case-insensitive.
 var removedInstructionWords = []string{
 	"guardian",
+	"OpenCode",
 }
 
 func TestToolsList_ExcludesRemovedTools(t *testing.T) {

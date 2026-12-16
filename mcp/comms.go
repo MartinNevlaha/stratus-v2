@@ -24,7 +24,7 @@ const (
 var waitTimeoutGrace = 10 * time.Second
 
 // commsInstructions is appended to the server instructions.
-const commsInstructions = "- Comms: peers_list, message_send, message_inbox and message_wait let this session talk to other agent sessions (Claude Code, OpenCode, Codex) and the user; shared_task_* is a task board all of them share. Pass the session_id from the \"Stratus comms\" context line."
+const commsInstructions = "- Comms: peers_list, message_send, message_inbox and message_wait let this session talk to other agent sessions (Claude Code, Codex) and the user; shared_task_* is a task board all of them share. Pass the session_id from the \"Stratus comms\" context line."
 
 // sessionMapper turns the session_id an agent passes into the peer session key.
 type sessionMapper func(sessionID string) (string, error)
@@ -114,7 +114,7 @@ func registerCommsTools(s *Server, apiBase string, httpClient *http.Client, mapS
 	s.Register(Tool{
 		Name: "message_send",
 		Description: "Send a message to another agent session or the user. " +
-			"`to` is a peer handle (see peers_list), a runtime name (claude-code, opencode or codex: every active session of that runtime except you), '*' (all active sessions except you) or 'user' (shown in the dashboard only). " +
+			"`to` is a peer handle (see peers_list), a runtime name (claude-code or codex: every active session of that runtime except you), '*' (all active sessions except you) or 'user' (shown in the dashboard only). " +
 			"`kind` is text (default), done (you finished what was asked), question (you need an answer) or task_update; task_assigned and task_done are sent by shared_task_*. " +
 			"Replies arrive in the recipient's inbox; use message_inbox or message_wait to read yours.",
 		InputSchema: obj(sessionField,

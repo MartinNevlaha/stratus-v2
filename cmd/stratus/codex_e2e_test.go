@@ -203,14 +203,14 @@ func TestCodexE2E_MCPAndEvents(t *testing.T) {
 }
 func TestCodexE2E_MixedRuntimes(t *testing.T) {
 	f := newCodexE2E(t)
-	for _, id := range []string{"spec-claude", "spec-opencode"} {
+	for _, id := range []string{"spec-claude", "spec-other"} {
 		f.coordinator.Start(id, orchestration.WorkflowSpec, orchestration.ComplexitySimple, id)
 		f.coordinator.SetSessionID(id, id+"-session")
 	}
 	m := f.mcp(t, "codex")
 	m.tool(t, "register_workflow", map[string]any{"id": "spec-codex", "type": "spec", "title": "Codex", "session_id": "s1"})
 	legacy := f.mcp(t, "")
-	for _, id := range []string{"spec-claude", "spec-opencode"} {
+	for _, id := range []string{"spec-claude", "spec-other"} {
 		v := legacy.tool(t, "delivery_dispatch", map[string]any{"session_id": id + "-session"})
 		b, _ := json.Marshal(v)
 		if !bytes.Contains(b, []byte(id)) {
@@ -241,10 +241,10 @@ func TestCodexE2E_StopDoesNotComplete(t *testing.T) {
 }
 func TestCodexE2E_DisableLeavesLegacyUsable(t *testing.T) {
 	f := newCodexE2E(t)
-	f.command(t, "init", "--target", "both", "--force")
+	f.command(t, "init", "--target", "claude-code", "--force")
 	snapshot := func() map[string]string {
 		out := map[string]string{}
-		for _, dir := range []string{".claude", ".opencode"} {
+		for _, dir := range []string{".claude"} {
 			filepath.WalkDir(filepath.Join(f.root, dir), func(p string, d fs.DirEntry, e error) error {
 				if e != nil {
 					return e
@@ -274,7 +274,7 @@ func TestCodexE2E_DisableLeavesLegacyUsable(t *testing.T) {
 }
 func TestCodexE2E_CLITargetMatrix(t *testing.T) {
 	f := newCodexE2E(t)
-	for _, target := range []string{"default", "both", "claude-code", "opencode", "codex"} {
+	for _, target := range []string{"default", "claude-code", "codex"} {
 		root := t.TempDir()
 		ff := *f
 		ff.root = root
@@ -295,12 +295,31 @@ func TestCodexE2E_CLITargetMatrix(t *testing.T) {
 		ff.command(t, args...)
 		for _, dir := range []string{".claude", ".opencode", ".codex"} {
 			_, e := os.Stat(filepath.Join(root, dir))
-			want := target == "default" || target == "both" || target == "claude-code" && dir == ".claude" || target == "opencode" && (dir == ".claude" || dir == ".opencode") || target == "codex" && dir == ".codex"
-			if dir == ".codex" && target != "codex" {
-				want = false
-			}
+			want := (target != "codex" && dir == ".claude") || (target == "codex" && dir == ".codex")
 			if (e == nil) != want {
 				t.Fatalf("target=%s dir=%s exists=%v want=%v", target, dir, e == nil, want)
+			}
+		}
+	}
+}
+
+func TestCodexE2E_CLIRejectsOpenCodeTargets(t *testing.T) {
+	f := newCodexE2E(t)
+	for _, target := range []string{"opencode", "both", "x"} {
+		for _, verb := range []string{"init", "refresh"} {
+			root := t.TempDir()
+			cmd := exec.Command(f.bin, verb, "--target", target)
+			cmd.Dir = root
+			cmd.Env = append(f.env, "PATH="+filepath.Dir(f.bin))
+			out, e := cmd.CombinedOutput()
+			if e == nil {
+				t.Errorf("%s --target %s succeeded:\n%s", verb, target, out)
+			}
+			if !strings.Contains(string(out), "error:") {
+				t.Errorf("%s --target %s printed no error:\n%s", verb, target, out)
+			}
+			if _, e := os.Stat(filepath.Join(root, ".stratus.json")); e == nil {
+				t.Errorf("%s --target %s wrote .stratus.json", verb, target)
 			}
 		}
 	}
@@ -317,7 +336,7 @@ func TestCodexE2E_LiveBrowser(t *testing.T) {
 	if out, err := git.CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
-	f.command(t, "init", "--target", "both", "--force")
+	f.command(t, "init", "--target", "claude-code", "--force")
 	f.command(t, "init", "--target", "codex")
 	f.coordinator.StartOwned("spec-browser-smoke", orchestration.WorkflowSpec, orchestration.ComplexitySimple, "Codex adapter live dashboard", orchestration.WorkflowOwner{Runtime: "codex", NativeSessionID: "browser-session"})
 	t.Log("isolated dashboard:", f.api.URL)

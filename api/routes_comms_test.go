@@ -263,11 +263,11 @@ func TestHandleUpdateSharedTask_ClaimTakenConflicts(t *testing.T) {
 	s := commsTestServer(t)
 	registerTestPeer(t, s, "s1", "claude-code")
 	c := registerTestPeer(t, s, "codex:1", "codex")
-	registerTestPeer(t, s, "opencode:1", "opencode")
+	registerTestPeer(t, s, "s2", "claude-code")
 	w := commsDo(t, s.handleCreateSharedTask, "POST", "/api/shared-tasks", `{"created_by":"s1","title":"T","assignee":"`+c.Handle+`"}`, nil)
 	var task db.SharedTask
 	json.Unmarshal(w.Body.Bytes(), &task)
-	w = commsDo(t, s.handleUpdateSharedTask, "PATCH", "/", `{"actor":"opencode:1","status":"claimed"}`, map[string]string{"id": strconv.FormatInt(task.ID, 10)})
+	w = commsDo(t, s.handleUpdateSharedTask, "PATCH", "/", `{"actor":"s2","status":"claimed"}`, map[string]string{"id": strconv.FormatInt(task.ID, 10)})
 	if w.Code != http.StatusConflict {
 		t.Fatalf("taken: %d %s", w.Code, w.Body)
 	}

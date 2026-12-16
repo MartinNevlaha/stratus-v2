@@ -46,10 +46,6 @@ func shippedAssets() map[string]bool {
 		{rulesFS, "rules"},
 		{modsFS, "mods"},
 		{codexAssetsFS, "codex-assets"},
-		{agentsOpenCodeFS, "agents-opencode"},
-		{commandsOpenCodeFS, "commands-opencode"},
-		{pluginsOpenCodeFS, "plugins-opencode"},
-		{promptsOpenCodeFS, "prompts-opencode"},
 	} {
 		// A walk error means the root does not match its embed (a typo or a rename).
 		// Carrying on would drop the whole tree from the list, and pruneRemovedAssets

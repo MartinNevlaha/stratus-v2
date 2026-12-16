@@ -14,8 +14,8 @@ import (
 )
 
 // Comms: messages and shared tasks between agent sessions of different runtimes
-// (Claude Code, OpenCode, Codex). A peer is one session, keyed by its session key:
-// the raw Claude Code session id, "codex:<native>" or "opencode:<id>".
+// (Claude Code, Codex). A peer is one session, keyed by its session key:
+// the raw Claude Code session id or "codex:<native>".
 
 // UserKey is the sender/recipient key of the human using the dashboard.
 const UserKey = "user"
@@ -60,10 +60,10 @@ var SharedTaskStatuses = []string{"open", "claimed", "done", "cancelled"}
 
 var runtimeAliases = map[string]string{
 	"claude-code": "claude-code", "claude": "claude-code",
-	"opencode": "opencode", "codex": "codex",
+	"codex": "codex",
 }
 
-var handlePrefix = map[string]string{"claude-code": "claude", "opencode": "opencode", "codex": "codex"}
+var handlePrefix = map[string]string{"claude-code": "claude", "codex": "codex"}
 
 var handleRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,31}$`)
 
@@ -137,8 +137,6 @@ func RuntimeForKey(key string) string {
 	switch {
 	case strings.HasPrefix(key, "codex:"):
 		return "codex"
-	case strings.HasPrefix(key, "opencode:"):
-		return "opencode"
 	default:
 		return "claude-code"
 	}

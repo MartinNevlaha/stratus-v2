@@ -1,6 +1,6 @@
 import type { Peer, SharedTask } from './types'
 
-export const RUNTIMES = ['claude-code', 'opencode', 'codex'] as const
+export const RUNTIMES = ['claude-code', 'codex'] as const
 export const MESSAGE_KINDS = ['text', 'done', 'question', 'task_assigned', 'task_update', 'task_done'] as const
 
 /** Highlight classes: done, question and task_* kinds stand out from plain text. */

@@ -39,8 +39,8 @@ func mustPeer(t *testing.T, d *DB, key, runtime string) *Peer {
 
 func TestUpsertPeer_AssignsRuntimeHandle(t *testing.T) {
 	d := openCommsDB(t)
-	cases := map[string]string{"s1": "claude-code", "codex:n1": "codex", "opencode:o1": "opencode"}
-	prefixes := map[string]string{"claude-code": "claude-", "codex": "codex-", "opencode": "opencode-"}
+	cases := map[string]string{"s1": "claude-code", "codex:n1": "codex"}
+	prefixes := map[string]string{"claude-code": "claude-", "codex": "codex-"}
 	for key, rt := range cases {
 		p := mustPeer(t, d, key, rt)
 		if !strings.HasPrefix(p.Handle, prefixes[rt]) || p.Runtime != rt || !p.Active {
@@ -96,14 +96,14 @@ func TestSendMessage_ResolvesRecipients(t *testing.T) {
 	a := mustPeer(t, d, "s1", "claude-code")
 	mustPeer(t, d, "codex:1", "codex")
 	mustPeer(t, d, "codex:2", "codex")
-	o := mustPeer(t, d, "opencode:1", "opencode")
+	o := mustPeer(t, d, "s2", "claude-code")
 
 	tests := []struct {
 		to   string
 		want int
 	}{
 		{o.Handle, 1},
-		{"opencode:1", 1},
+		{"s2", 1},
 		{"codex", 2},
 		{"*", 3}, // excludes the sender
 		{"user", 0},
@@ -121,8 +121,8 @@ func TestSendMessage_ResolvesRecipients(t *testing.T) {
 		t.Fatalf("unknown: %v", err)
 	}
 	d.EndPeer(o.SessionKey)
-	if _, _, err := d.SendMessage(a.SessionKey, "opencode", "", "hi", nil); !errors.Is(err, ErrNoRecipients) {
-		t.Fatalf("no active opencode: %v", err)
+	if _, _, err := d.SendMessage(a.SessionKey, "claude-code", "", "hi", nil); !errors.Is(err, ErrNoRecipients) {
+		t.Fatalf("no other active claude-code: %v", err)
 	}
 	if _, _, err := d.SendMessage(a.SessionKey, "codex", "bogus", "hi", nil); !errors.Is(err, ErrInvalidKind) {
 		t.Fatalf("kind: %v", err)
@@ -162,16 +162,16 @@ func TestClaimInbox_FilterLeavesOthersUndelivered(t *testing.T) {
 	d := openCommsDB(t)
 	a := mustPeer(t, d, "s1", "claude-code")
 	c := mustPeer(t, d, "codex:1", "codex")
-	o := mustPeer(t, d, "opencode:1", "opencode")
+	o := mustPeer(t, d, "s2", "claude-code")
 	d.SendMessage(c.SessionKey, a.Handle, "", "from codex", nil)
-	d.SendMessage(o.SessionKey, a.Handle, "", "from opencode", nil)
+	d.SendMessage(o.SessionKey, a.Handle, "", "from claude", nil)
 
 	got, err := d.ClaimInbox(ctx, "s1", InboxFilter{From: "codex"}, 0, false)
 	if err != nil || len(got) != 1 || got[0].Body != "from codex" {
 		t.Fatalf("filtered claim: %v %v", got, err)
 	}
 	got, _ = d.ClaimInbox(ctx, "s1", InboxFilter{From: o.Handle}, 0, false)
-	if len(got) != 1 || got[0].Body != "from opencode" {
+	if len(got) != 1 || got[0].Body != "from claude" {
 		t.Fatalf("by handle: %v", got)
 	}
 }
@@ -292,7 +292,7 @@ func TestListPeers_ActiveWindowAndEnded(t *testing.T) {
 	d := openCommsDB(t)
 	mustPeer(t, d, "live", "claude-code")
 	mustPeer(t, d, "ended", "codex")
-	mustPeer(t, d, "stale", "opencode")
+	mustPeer(t, d, "stale", "claude-code")
 	d.EndPeer("ended")
 	old := time.Now().UTC().Add(-PeerActiveWindow - time.Minute).Format(commsTSLayout)
 	if _, err := d.sql.Exec(`UPDATE peers SET last_seen_at = ? WHERE session_key = 'stale'`, old); err != nil {
@@ -387,7 +387,7 @@ func TestSharedTask_ClaimTakenByOtherConflicts(t *testing.T) {
 	d := openCommsDB(t)
 	a := mustPeer(t, d, "s1", "claude-code")
 	c := mustPeer(t, d, "codex:1", "codex")
-	o := mustPeer(t, d, "opencode:1", "opencode")
+	o := mustPeer(t, d, "s2", "claude-code")
 	task, _ := d.CreateSharedTask(a.SessionKey, "Fix CSS", "", c.Handle)
 	claimed := "claimed"
 	if _, err := d.UpdateSharedTask(task.ID, o.SessionKey, SharedTaskUpdate{Status: &claimed}); !errors.Is(err, ErrTaskTaken) {
@@ -402,7 +402,7 @@ func TestSharedTask_CancelAndReassignNotifyAssignees(t *testing.T) {
 	d := openCommsDB(t)
 	a := mustPeer(t, d, "s1", "claude-code")
 	c := mustPeer(t, d, "codex:1", "codex")
-	o := mustPeer(t, d, "opencode:1", "opencode")
+	o := mustPeer(t, d, "s2", "claude-code")
 	task, _ := d.CreateSharedTask(a.SessionKey, "Fix CSS", "", c.Handle)
 	d.ClaimInbox(ctx, c.SessionKey, InboxFilter{}, 0, false)
 
@@ -427,7 +427,7 @@ func TestSharedTask_CancelAndReassignNotifyAssignees(t *testing.T) {
 func TestSharedTask_ClaimAssignsActor(t *testing.T) {
 	d := openCommsDB(t)
 	a := mustPeer(t, d, "s1", "claude-code")
-	o := mustPeer(t, d, "opencode:1", "opencode")
+	o := mustPeer(t, d, "s2", "claude-code")
 	task, _ := d.CreateSharedTask(a.SessionKey, "Fix CSS", "", "")
 	claimed := "claimed"
 	got, err := d.UpdateSharedTask(task.ID, o.SessionKey, SharedTaskUpdate{Status: &claimed})
@@ -447,9 +447,9 @@ func TestListMessages_PeerFilter(t *testing.T) {
 	d := openCommsDB(t)
 	a := mustPeer(t, d, "s1", "claude-code")
 	c := mustPeer(t, d, "codex:1", "codex")
-	mustPeer(t, d, "opencode:1", "opencode")
+	mustPeer(t, d, "s2", "claude-code")
 	d.SendMessage(a.SessionKey, c.Handle, "", "one", nil)
-	d.SendMessage(UserKey, "opencode", "", "two", nil)
+	d.SendMessage(UserKey, "claude-code", "", "two", nil)
 	all, _ := d.ListMessages("", 0)
 	if len(all) != 2 {
 		t.Fatalf("all = %d", len(all))

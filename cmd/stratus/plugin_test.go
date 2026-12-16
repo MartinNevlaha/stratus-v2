@@ -9,8 +9,8 @@ import (
 )
 
 // Skills and agents stay project files with bare names, as before the plugin: plugin skills
-// would lose /bug, /resume, /code-review and /security-review to Claude Code's own commands,
-// and OpenCode reads .claude/skills recursively. The stratus plugin carries only the hooks.
+// would lose /bug, /resume, /code-review and /security-review to Claude Code's own commands.
+// The stratus plugin carries only the hooks.
 func TestInitClaudeCode_WritesProjectAssetsAndHooksPlugin(t *testing.T) {
 	root := t.TempDir()
 	initClaudeCode(root, map[string]string{})
@@ -34,18 +34,6 @@ func TestInitClaudeCode_WritesProjectAssetsAndHooksPlugin(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, rel)); err == nil {
 			t.Errorf("%s exists; skills and agents are project files", rel)
 		}
-	}
-}
-
-func TestInitOpenCode_SharesClaudeSkills(t *testing.T) {
-	root := t.TempDir()
-	initOpenCode(root, map[string]string{})
-
-	if _, err := os.Stat(filepath.Join(root, ".claude", "skills", "spec", "SKILL.md")); err != nil {
-		t.Errorf("OpenCode reads Stratus' skills from .claude/skills: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".opencode", "skills")); err == nil {
-		t.Errorf(".opencode/skills was written; OpenCode would load every skill twice")
 	}
 }
 
@@ -89,8 +77,7 @@ func TestRefreshClaudeCode_UpdatesAnOlderInstallInPlace(t *testing.T) {
 	}
 }
 
-// With --target both, Claude Code and OpenCode both write .claude/rules: the second write
-// finds the new content already on disk, which is no customization to report.
+// A file whose new content is already on disk is no customization to report.
 func TestWriteAssetsTo_FileAlreadyCurrentIsNotSkipped(t *testing.T) {
 	root := t.TempDir()
 	data, err := rulesFS.ReadFile("rules/workflow-governance.md")

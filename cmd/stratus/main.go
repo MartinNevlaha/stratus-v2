@@ -53,18 +53,6 @@ var skillsFS embed.FS
 //go:embed agents
 var agentsFS embed.FS
 
-//go:embed agents-opencode
-var agentsOpenCodeFS embed.FS
-
-//go:embed commands-opencode
-var commandsOpenCodeFS embed.FS
-
-//go:embed plugins-opencode
-var pluginsOpenCodeFS embed.FS
-
-//go:embed prompts-opencode
-var promptsOpenCodeFS embed.FS
-
 //go:embed rules
 var rulesFS embed.FS
 
@@ -115,17 +103,17 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, `stratus - Claude Code / OpenCode extension framework
+	fmt.Fprintln(os.Stderr, `stratus - Claude Code extension framework
 
 Commands:
   serve       Start HTTP API server + dashboard
   mcp-serve   Start MCP stdio server
   hook <name> Run a Claude Code hook handler
   init        Initialize stratus in the current project
-              Flags: --force (re-run), --target [claude-code|opencode|both|codex]
+              Flags: --force (re-run), --target [claude-code|codex]
   update      Update stratus binary and refresh project files
   refresh     Refresh agents, skills, and rules from the current binary
-              Flags: --target [claude-code|opencode|both|codex]
+              Flags: --target [claude-code|codex]
   statusline  Emit ANSI status bar (invoked by Claude Code via settings.json)
   version     Print version
   port        Print the configured API port (reads .stratus.json / STRATUS_PORT env)
@@ -605,7 +593,7 @@ var hookHandlers = map[string]hooks.Handler{
 }
 
 func parseInitFlags() (force bool, target string) {
-	target = "both"
+	target = "claude-code"
 	for i := 2; i < len(os.Args); i++ {
 		switch {
 		case os.Args[i] == "--force":
@@ -622,16 +610,16 @@ func parseInitFlags() (force bool, target string) {
 
 func cmdInit() {
 	force, target := parseInitFlags()
+	if err := checkTarget(target); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
 	if target == "codex" {
 		root, _ := os.Getwd()
 		if err := installCodex(root, false); err != nil {
 			log.Fatal(err)
 		}
 		return
-	}
-	if target != "claude-code" && target != "opencode" && target != "both" {
-		fmt.Fprintf(os.Stderr, "warning: unknown --target %q, defaulting to 'claude-code'\n", target)
-		target = "claude-code"
 	}
 	wd, _ := os.Getwd()
 	cfgPath := filepath.Join(wd, ".stratus.json")
@@ -661,15 +649,7 @@ func cmdInit() {
 	}
 
 	allHashes := make(map[string]string)
-	switch target {
-	case "opencode":
-		initOpenCode(wd, allHashes)
-	case "both":
-		initClaudeCode(wd, allHashes)
-		initOpenCode(wd, allHashes)
-	default: // "claude-code"
-		initClaudeCode(wd, allHashes)
-	}
+	initClaudeCode(wd, allHashes)
 
 	// Record sync state so future refreshes can detect user customizations.
 	if err := saveSyncState(cfgPath, func(cfg *config.Config) {
@@ -696,7 +676,7 @@ func cmdInit() {
 		fmt.Println("  Run `stratus onboard` to auto-generate documentation wiki pages.")
 	}
 
-	printInitSummary(target)
+	printInitSummary()
 }
 
 // initClaudeCode writes all Claude Code integration files: .mcp.json,
@@ -729,54 +709,7 @@ func initClaudeCode(wd string, allHashes map[string]string) {
 	}
 }
 
-// initOpenCode writes all OpenCode integration files: opencode.json (MCP + plugin),
-// .opencode/agents|commands|plugin, and .claude/skills|rules (shared with Claude Code).
-func initOpenCode(wd string, allHashes map[string]string) {
-	if err := writeOpenCodeConfig(wd); err != nil {
-		log.Printf("warning: could not write opencode.json: %v", err)
-	}
-	openCodeDir := filepath.Join(wd, ".opencode")
-
-	// Shared assets: skills and rules go to .claude/ (OpenCode reads .claude/skills/ natively).
-	for _, spec := range []struct {
-		fsys   embed.FS
-		root   string
-		subdir string
-	}{
-		{skillsFS, "skills", "skills"},
-		{rulesFS, "rules", "rules"},
-	} {
-		res, err := writeAssetsFS(spec.fsys, spec.root, spec.subdir, wd, nil)
-		if err != nil {
-			log.Printf("warning: could not write %s: %v", spec.root, err)
-		}
-		for k, v := range res.hashes {
-			allHashes[k] = v
-		}
-	}
-
-	// OpenCode-specific assets.
-	for _, spec := range []struct {
-		fsys    embed.FS
-		root    string
-		destDir string
-	}{
-		{agentsOpenCodeFS, "agents-opencode", filepath.Join(openCodeDir, "agents")},
-		{commandsOpenCodeFS, "commands-opencode", filepath.Join(openCodeDir, "commands")},
-		{pluginsOpenCodeFS, "plugins-opencode", filepath.Join(openCodeDir, "plugin")},
-		{promptsOpenCodeFS, "prompts-opencode", filepath.Join(openCodeDir, "prompts")},
-	} {
-		res, err := writeAssetsTo(spec.fsys, spec.root, spec.destDir, nil)
-		if err != nil {
-			log.Printf("warning: could not write %s: %v", spec.root, err)
-		}
-		for k, v := range res.hashes {
-			allHashes[k] = v
-		}
-	}
-}
-
-func printInitSummary(target string) {
+func printInitSummary() {
 	const skills = `Skills written to .claude/skills/:
   /spec                        — spec-driven development
   /spec-complex                — complex spec (discovery→design→plan→implement→verify→learn)
@@ -810,47 +743,6 @@ func printInitSummary(target string) {
   delivery-governance-checker     — governance & ADR compliance
   delivery-debugger               — root cause diagnosis`
 
-	const ocAgents = `Agents written to .opencode/agents/:
-  delivery-implementation-expert  — general-purpose implementation
-  delivery-backend-engineer       — API, services, handlers
-  delivery-frontend-engineer      — UI, components, pages
-  delivery-ux-designer            — UI/UX design specs and design systems
-  delivery-database-engineer      — schema, migrations, queries
-  delivery-devops-engineer        — CI/CD, Docker, infrastructure
-  delivery-mobile-engineer        — React Native / Expo (iOS + Android)
-  delivery-system-architect       — component designs, API contracts (read-only)
-  delivery-strategic-architect    — ADRs, technology selection (read-only)
-  delivery-qa-engineer            — tests, coverage, lint
-  delivery-code-reviewer          — code quality + security review (read-only)
-  delivery-governance-checker     — governance & ADR compliance (read-only)
-  delivery-debugger               — root cause diagnosis (read-only)`
-
-	const ocCommands = `Commands written to .opencode/commands/:
-  /spec          — spec-driven development
-  /spec-complex  — complex spec workflow
-  /bug           — bug-fixing workflow
-  /e2e           — Playwright E2E testing (setup→plan→generate→heal)
-  /swarm         — multi-agent swarm with file reservations + checkpointing
-  /sync-stratus  — installation health check
-  /team          — parallel delivery`
-
-	const ocPlaywright = `Playwright Test Agents registered in opencode.json:
-  playwright-test-planner    — explores app and creates test plans (specs/)
-  playwright-test-generator  — converts plans into Playwright test files (tests/)
-  playwright-test-healer     — runs tests and auto-fixes failures
-
-Prompts written to .opencode/prompts/:
-  playwright-test-planner.md
-  playwright-test-generator.md
-  playwright-test-healer.md`
-
-	const ocPlugin = `Plugin written to .opencode/plugin/stratus.ts:
-  phase_guard              — blocks writes during verify/review (read-only bash allowed)
-  workflow_existence_guard — requires active workflow for Task delegation
-  delegation_guard         — requires an active workflow for delivery-agent delegation
-  bash_write_guard         — blocks bash write commands for delivery agents without workflow
-  watcher                  — queues modified files for vexor reindexing`
-
 	const rules = `Rules written to .claude/rules/:
   review-verdict-format — structured PASS/FAIL verdicts
   tdd-requirements      — test-driven development
@@ -876,44 +768,13 @@ Plugins written to .claude/skills/ (Claude Code loads them once the project fold
 	fmt.Println(skills)
 	fmt.Println()
 
-	switch target {
-	case "opencode":
-		fmt.Println(ocAgents)
-		fmt.Println()
-		fmt.Println(ocCommands)
-		fmt.Println()
-		fmt.Println(ocPlaywright)
-		fmt.Println()
-		fmt.Println(ocPlugin)
-		fmt.Println()
-		fmt.Println(rules)
-		fmt.Println()
-		fmt.Println("MCP servers registered in opencode.json (stratus + playwright-test)")
-	case "both":
-		fmt.Println(ccAgents)
-		fmt.Println()
-		fmt.Println(ocAgents)
-		fmt.Println()
-		fmt.Println(ocCommands)
-		fmt.Println()
-		fmt.Println(ocPlaywright)
-		fmt.Println()
-		fmt.Println(ocPlugin)
-		fmt.Println()
-		fmt.Println(rules)
-		fmt.Println()
-		fmt.Println(ccHooks)
-		fmt.Println()
-		fmt.Println("MCP servers registered in .mcp.json (Claude Code) and opencode.json (OpenCode + Playwright)")
-	default: // "claude-code"
-		fmt.Println(ccAgents)
-		fmt.Println()
-		fmt.Println(rules)
-		fmt.Println()
-		fmt.Println(ccHooks)
-		fmt.Println()
-		fmt.Println("Governance docs indexed into DB (CLAUDE.md, rules, skills, agents, ADRs)")
-	}
+	fmt.Println(ccAgents)
+	fmt.Println()
+	fmt.Println(rules)
+	fmt.Println()
+	fmt.Println(ccHooks)
+	fmt.Println()
+	fmt.Println("Governance docs indexed into DB (CLAUDE.md, rules, skills, agents, ADRs)")
 }
 
 // sha256hex returns the hex-encoded SHA-256 digest of data.
@@ -1054,29 +915,30 @@ func cmdUpdate() {
 
 // cmdRefresh re-writes agents, skills, and rules from the current binary's
 // embedded content. Safe to run on an already-initialized project — never
-// touches .stratus.json or .mcp.json / opencode.json.
+// touches .stratus.json or .mcp.json.
 //
 // Smart mode: if sync_state.asset_hashes is present in .stratus.json, files
 // that the user has customized (disk hash differs from stored hash) are skipped
 // rather than overwritten.
 //
-// Flags: --target [claude-code|opencode|both|codex]
+// Flags: --target [claude-code|codex]
 func cmdRefresh() {
 	_, target := parseInitFlags() // reuse flag parser; force is ignored for refresh
+	if err := checkTarget(target); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
 	if target == "codex" {
 		root, _ := os.Getwd()
 		// A project initialised for Codex only may have no .stratus.json yet: nothing to prune then.
 		if _, err := os.Stat(filepath.Join(root, ".stratus.json")); err == nil {
 			pruneAssets(root, filepath.Join(root, ".stratus.json"), storedAssetHashes())
 		}
+		cleanOpenCodeConfig(root)
 		if err := installCodex(root, true); err != nil {
 			log.Fatal(err)
 		}
 		return
-	}
-	if target != "claude-code" && target != "opencode" && target != "both" {
-		fmt.Fprintf(os.Stderr, "warning: unknown --target %q, defaulting to 'claude-code'\n", target)
-		target = "claude-code"
 	}
 	wd, _ := os.Getwd()
 	cfgPath := filepath.Join(wd, ".stratus.json")
@@ -1088,26 +950,11 @@ func cmdRefresh() {
 
 	storedHashes := storedAssetHashes()
 	pruneAssets(wd, cfgPath, storedHashes)
+	cleanOpenCodeConfig(wd)
 
 	allHashes := make(map[string]string)
-	var allSkipped []string
+	allSkipped := refreshClaudeCode(wd, storedHashes, allHashes)
 
-	switch target {
-	case "opencode":
-		skipped := refreshOpenCode(wd, storedHashes, allHashes)
-		allSkipped = append(allSkipped, skipped...)
-	case "both":
-		skipped := refreshClaudeCode(wd, storedHashes, allHashes)
-		allSkipped = append(allSkipped, skipped...)
-		skipped = refreshOpenCode(wd, storedHashes, allHashes)
-		allSkipped = append(allSkipped, skipped...)
-	default: // "claude-code"
-		skipped := refreshClaudeCode(wd, storedHashes, allHashes)
-		allSkipped = append(allSkipped, skipped...)
-	}
-
-	// With --target both, a skipped shared file (.claude/skills, .claude/rules) is reported
-	// by both targets.
 	slices.Sort(allSkipped)
 	allSkipped = slices.Compact(allSkipped)
 
@@ -1186,54 +1033,6 @@ func refreshClaudeCode(wd string, storedHashes map[string]string, allHashes map[
 	return allSkipped
 }
 
-// refreshOpenCode refreshes OpenCode assets (skills, rules to .claude/; agents,
-// commands, plugin to .opencode/).
-func refreshOpenCode(wd string, storedHashes map[string]string, allHashes map[string]string) []string {
-	var allSkipped []string
-	openCodeDir := filepath.Join(wd, ".opencode")
-
-	// Shared assets.
-	for _, spec := range []struct {
-		fsys   embed.FS
-		root   string
-		subdir string
-	}{
-		{skillsFS, "skills", "skills"},
-		{rulesFS, "rules", "rules"},
-	} {
-		res, err := writeAssetsFS(spec.fsys, spec.root, spec.subdir, wd, storedHashes)
-		if err != nil {
-			log.Printf("warning: %v", err)
-		}
-		for k, v := range res.hashes {
-			allHashes[k] = v
-		}
-		allSkipped = append(allSkipped, res.skipped...)
-	}
-
-	// OpenCode-specific.
-	for _, spec := range []struct {
-		fsys    embed.FS
-		root    string
-		destDir string
-	}{
-		{agentsOpenCodeFS, "agents-opencode", filepath.Join(openCodeDir, "agents")},
-		{commandsOpenCodeFS, "commands-opencode", filepath.Join(openCodeDir, "commands")},
-		{pluginsOpenCodeFS, "plugins-opencode", filepath.Join(openCodeDir, "plugin")},
-		{promptsOpenCodeFS, "prompts-opencode", filepath.Join(openCodeDir, "prompts")},
-	} {
-		res, err := writeAssetsTo(spec.fsys, spec.root, spec.destDir, storedHashes)
-		if err != nil {
-			log.Printf("warning: %v", err)
-		}
-		for k, v := range res.hashes {
-			allHashes[k] = v
-		}
-		allSkipped = append(allSkipped, res.skipped...)
-	}
-	return allSkipped
-}
-
 // writeMCP merges the stratus MCP server entry into <project>/.mcp.json.
 // If the file already contains other MCP servers they are preserved.
 func writeMCP(projectRoot string) error {
@@ -1269,167 +1068,6 @@ func writeMCP(projectRoot string) error {
 		return err
 	}
 	return os.WriteFile(mcpPath, append(out, '\n'), 0o644)
-}
-
-// writeOpenCodeConfig merges the stratus MCP server entry into
-// <project>/opencode.json. If the file already contains other configuration it
-// is preserved — only "mcp.stratus" is added/updated.
-// Local plugins are auto-discovered from .opencode/plugins/ and do not need
-// a config entry.
-func writeOpenCodeConfig(projectRoot string) error {
-	ocPath := filepath.Join(projectRoot, "opencode.json")
-
-	// Read existing config (best-effort).
-	var existing map[string]any
-	if data, err := os.ReadFile(ocPath); err == nil {
-		_ = json.Unmarshal(data, &existing)
-	}
-	if existing == nil {
-		existing = map[string]any{
-			"$schema": "https://opencode.ai/config.json",
-		}
-	}
-
-	// Get or create "mcp" object.
-	mcpSection, _ := existing["mcp"].(map[string]any)
-	if mcpSection == nil {
-		mcpSection = map[string]any{}
-	}
-	stratusEntry, ok := mcpSection["stratus"].(map[string]any)
-	if !ok {
-		stratusEntry = map[string]any{
-			"type":    "local",
-			"command": []string{"stratus", "mcp-serve"},
-			"enabled": true,
-		}
-		mcpSection["stratus"] = stratusEntry
-	}
-	// Earlier versions wrote STRATUS_EXECUTOR, which nothing reads.
-	if envBlock, _ := stratusEntry["environment"].(map[string]any); envBlock["STRATUS_EXECUTOR"] == "oc" {
-		delete(envBlock, "STRATUS_EXECUTOR")
-		if len(envBlock) == 0 {
-			delete(stratusEntry, "environment")
-		}
-	}
-	if _, ok := mcpSection["playwright-test"]; !ok {
-		mcpSection["playwright-test"] = map[string]any{
-			"type":    "local",
-			"command": []string{"npx", "playwright", "run-test-mcp-server"},
-			"enabled": true,
-		}
-	}
-	existing["mcp"] = mcpSection
-
-	// Disable playwright tools globally — agents get explicit tool access.
-	toolsSection, _ := existing["tools"].(map[string]any)
-	if toolsSection == nil {
-		toolsSection = map[string]any{}
-	}
-	if _, ok := toolsSection["playwright*"]; !ok {
-		toolsSection["playwright*"] = false
-	}
-	existing["tools"] = toolsSection
-
-	// Register Playwright Test Agents with fine-grained tool permissions.
-	agentSection, _ := existing["agent"].(map[string]any)
-	if agentSection == nil {
-		agentSection = map[string]any{}
-	}
-	if _, ok := agentSection["playwright-test-planner"]; !ok {
-		agentSection["playwright-test-planner"] = map[string]any{
-			"description": "Use this agent when you need to create comprehensive test plan for a web application or website",
-			"mode":        "subagent",
-			"prompt":      "{file:.opencode/prompts/playwright-test-planner.md}",
-			"tools": map[string]any{
-				"ls": true, "glob": true, "grep": true, "read": true,
-				"playwright-test*browser_click":            true,
-				"playwright-test*browser_close":            true,
-				"playwright-test*browser_console_messages": true,
-				"playwright-test*browser_drag":             true,
-				"playwright-test*browser_evaluate":         true,
-				"playwright-test*browser_file_upload":      true,
-				"playwright-test*browser_handle_dialog":    true,
-				"playwright-test*browser_hover":            true,
-				"playwright-test*browser_navigate":         true,
-				"playwright-test*browser_navigate_back":    true,
-				"playwright-test*browser_network_requests": true,
-				"playwright-test*browser_press_key":        true,
-				"playwright-test*browser_run_code":         true,
-				"playwright-test*browser_select_option":    true,
-				"playwright-test*browser_snapshot":         true,
-				"playwright-test*browser_take_screenshot":  true,
-				"playwright-test*browser_type":             true,
-				"playwright-test*browser_wait_for":         true,
-				"playwright-test*planner_setup_page":       true,
-				"playwright-test*planner_save_plan":        true,
-			},
-		}
-	}
-	if _, ok := agentSection["playwright-test-generator"]; !ok {
-		agentSection["playwright-test-generator"] = map[string]any{
-			"description": "Use this agent when you need to create automated browser tests using Playwright",
-			"mode":        "subagent",
-			"prompt":      "{file:.opencode/prompts/playwright-test-generator.md}",
-			"tools": map[string]any{
-				"ls": true, "glob": true, "grep": true, "read": true,
-				"playwright-test*browser_click":                  true,
-				"playwright-test*browser_drag":                   true,
-				"playwright-test*browser_evaluate":               true,
-				"playwright-test*browser_file_upload":            true,
-				"playwright-test*browser_handle_dialog":          true,
-				"playwright-test*browser_hover":                  true,
-				"playwright-test*browser_navigate":               true,
-				"playwright-test*browser_press_key":              true,
-				"playwright-test*browser_select_option":          true,
-				"playwright-test*browser_snapshot":               true,
-				"playwright-test*browser_type":                   true,
-				"playwright-test*browser_verify_element_visible": true,
-				"playwright-test*browser_verify_list_visible":    true,
-				"playwright-test*browser_verify_text_visible":    true,
-				"playwright-test*browser_verify_value":           true,
-				"playwright-test*browser_wait_for":               true,
-				"playwright-test*generator_read_log":             true,
-				"playwright-test*generator_setup_page":           true,
-				"playwright-test*generator_write_test":           true,
-			},
-		}
-	}
-	if _, ok := agentSection["playwright-test-healer"]; !ok {
-		agentSection["playwright-test-healer"] = map[string]any{
-			"description": "Use this agent when you need to debug and fix failing Playwright tests",
-			"mode":        "subagent",
-			"prompt":      "{file:.opencode/prompts/playwright-test-healer.md}",
-			"tools": map[string]any{
-				"ls": true, "glob": true, "grep": true, "read": true,
-				"edit": true, "write": true,
-				"playwright-test*browser_console_messages": true,
-				"playwright-test*browser_evaluate":         true,
-				"playwright-test*browser_generate_locator": true,
-				"playwright-test*browser_network_requests": true,
-				"playwright-test*browser_snapshot":         true,
-				"playwright-test*test_debug":               true,
-				"playwright-test*test_list":                true,
-				"playwright-test*test_run":                 true,
-			},
-		}
-	}
-	existing["agent"] = agentSection
-
-	// Register plugin if not present
-	pluginSection, _ := existing["plugin"].([]any)
-	if len(pluginSection) == 0 {
-		existing["plugin"] = []any{".opencode/plugin/stratus.ts"}
-	}
-
-	// Remove stale "plugins" key from older Stratus versions — OpenCode
-	// auto-discovers local plugins from .opencode/plugins/.
-	delete(existing, "plugins")
-
-	out, err := json.MarshalIndent(existing, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(ocPath, append(out, '\n'), 0o644)
 }
 
 // writeHooks registers stratus hooks in <project>/.claude/settings.json.

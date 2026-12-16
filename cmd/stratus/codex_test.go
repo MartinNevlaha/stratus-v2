@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -37,7 +35,7 @@ func TestCodexInstall_DefaultTargetsUnchanged(t *testing.T) {
 	t.Cleanup(func() { os.Args = old })
 	os.Args = []string{"stratus", "init"}
 	_, target := parseInitFlags()
-	if target != "both" {
+	if target != "claude-code" {
 		t.Fatal(target)
 	}
 }
@@ -69,20 +67,6 @@ func TestCodexInstall_PreflightFailureWritesNothing(t *testing.T) {
 	}
 	b, _ := os.ReadFile(p)
 	if string(b) != "[invalid" {
-		t.Fatal(string(b))
-	}
-}
-func TestCodexInstall_OldOpenCodePluginNeedsRefresh(t *testing.T) {
-	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, ".opencode/plugin"), 0755)
-	p := filepath.Join(root, ".opencode/plugin/stratus.ts")
-	os.WriteFile(p, []byte("custom old plugin"), 0600)
-	e := installCodex(root, false)
-	if e == nil || !strings.Contains(e.Error(), "refresh --target opencode") {
-		t.Fatal(e)
-	}
-	b, _ := os.ReadFile(p)
-	if !bytes.Equal(b, []byte("custom old plugin")) {
 		t.Fatal(string(b))
 	}
 }

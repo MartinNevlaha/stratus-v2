@@ -82,7 +82,6 @@
   .meta { font-size: 11px; color: #8b949e; margin-top: 4px; overflow-wrap: anywhere; }
   .rt { font-size: 10px; padding: 1px 6px; border-radius: 10px; border: 1px solid; font-weight: 600; }
   .rt-claude-code { color: #ffa657; border-color: #9e6a03; background: #2d2208; }
-  .rt-opencode { color: #58a6ff; border-color: #1f6feb; background: #0c2d6b; }
   .rt-codex { color: #3fb950; border-color: #238636; background: #0f2a17; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: #484f58; }
   .dot.on { background: #3fb950; }

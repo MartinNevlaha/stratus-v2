@@ -85,3 +85,44 @@ func TestMigrate_DropsRemovedFeatureTables(t *testing.T) {
 		})
 	}
 }
+
+// TestMigrate_DeletesOpenCodePeers requires that the next Open deletes the peers of
+// OpenCode sessions ("opencode:<id>") and keeps those of Claude Code sessions, which
+// are keyed by the raw session id.
+func TestMigrate_DeletesOpenCodePeers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	first, err := Open(path)
+	if err != nil {
+		t.Fatalf("first open: %v", err)
+	}
+	if _, err := first.sql.Exec(`INSERT INTO peers (session_key, runtime, handle, started_at, last_seen_at) VALUES
+		('opencode:a', 'opencode', 'opencode-aaaa', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+		('0b7c1f52-claude-session', 'claude-code', 'claude-bbbb', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("insert peers: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first: %v", err)
+	}
+
+	second, err := Open(path)
+	if err != nil {
+		t.Fatalf("second open: %v", err)
+	}
+	defer second.Close()
+	rows, err := second.sql.Query(`SELECT session_key FROM peers`)
+	if err != nil {
+		t.Fatalf("list peers: %v", err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatalf("scan peer: %v", err)
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) != 1 || keys[0] != "0b7c1f52-claude-session" {
+		t.Errorf("peers after migration = %v, want only the Claude peer", keys)
+	}
+}
