@@ -1088,6 +1088,8 @@ func cmdRefresh() {
 		storedHashes = cfg.SyncState.AssetHashes
 	}
 
+	pruneAssets(wd, cfgPath, storedHashes)
+
 	allHashes := make(map[string]string)
 	var allSkipped []string
 
