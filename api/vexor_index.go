@@ -148,6 +148,7 @@ func (s *indexScheduler) execute(ctx context.Context, trigger string, started ti
 	s.lastDuration = took
 	if err != nil {
 		s.lastErr = err.Error()
+		s.dirty = true // the changes are still unindexed; retry one interval after this start
 	} else {
 		s.lastErr = ""
 	}

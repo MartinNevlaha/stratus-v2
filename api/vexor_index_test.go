@@ -16,6 +16,10 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/vexor"
 )
 
+// startSkew absorbs the delay between the scheduler stamping a start and the
+// run function recording it, which differs from run to run by microseconds.
+const startSkew = 10 * time.Millisecond
+
 // runRecorder is a run function that records start times and the highest
 // number of runs seen at once.
 type runRecorder struct {
@@ -140,8 +144,8 @@ func TestIndexScheduler_ManyEditsRunAtMostOncePerInterval(t *testing.T) {
 		t.Fatal("expected at least one run")
 	}
 	for i := 1; i < len(starts); i++ {
-		if gap := starts[i].Sub(starts[i-1]); gap < 100*time.Millisecond {
-			t.Fatalf("runs %d and %d started %v apart, want >= 100ms", i-1, i, gap)
+		if gap := starts[i].Sub(starts[i-1]); gap < 100*time.Millisecond-startSkew {
+			t.Fatalf("runs %d and %d started %v apart, want >= 100ms (minus skew)", i-1, i, gap)
 		}
 	}
 }
@@ -192,8 +196,8 @@ func TestIndexScheduler_EditsDuringRunWaitForNextInterval(t *testing.T) {
 
 	waitFor(t, 2*time.Second, func() bool { return len(rec.startTimes()) == 2 }, "the second run")
 	starts := rec.startTimes()
-	if gap := starts[1].Sub(starts[0]); gap < 200*time.Millisecond {
-		t.Fatalf("second run started %v after the first, want >= 200ms", gap)
+	if gap := starts[1].Sub(starts[0]); gap < 200*time.Millisecond-startSkew {
+		t.Fatalf("second run started %v after the first, want >= 200ms (minus skew)", gap)
 	}
 }
 
@@ -203,25 +207,26 @@ func TestIndexScheduler_FailureIsReportedAndRetriedNextInterval(t *testing.T) {
 	s := startScheduler(t, 100*time.Millisecond, rec.run, func(VexorIndexStatus) { notified.Add(1) })
 
 	s.MarkDirty()
-	waitFor(t, time.Second, func() bool { return len(rec.startTimes()) == 1 && !s.Status().Indexing }, "the failing run")
+	// The end notify comes after the status is updated, so wait for both notifies (start and end).
+	waitFor(t, time.Second, func() bool { return notified.Load() == 2 }, "the failing run to end")
 
 	st := s.Status()
-	if st.LastError == "" || st.LastError != "boom" {
+	if st.LastError != "boom" {
 		t.Fatalf("LastError = %q, want %q", st.LastError, "boom")
 	}
 	if st.LastStartedAt == nil {
 		t.Fatal("LastStartedAt should be set after a run")
 	}
-	if notified.Load() != 2 {
-		t.Fatalf("notify called %d times for one run, want 2 (start and end)", notified.Load())
+	// A failure leaves the work pending: no new edit is needed for the retry.
+	if !st.Pending || st.NextRunAt == nil {
+		t.Fatalf("a failed run should stay pending with next_run_at, got %+v", st)
 	}
 
-	// A failure does not clear the work: the next attempt comes after one interval, not 30 minutes.
-	s.MarkDirty()
-	waitFor(t, 2*time.Second, func() bool { return len(rec.startTimes()) == 2 }, "the retry")
+	// The next attempt comes after one interval, not 30 minutes.
+	waitFor(t, 2*time.Second, func() bool { return len(rec.startTimes()) >= 2 }, "the retry")
 	starts := rec.startTimes()
-	if gap := starts[1].Sub(starts[0]); gap < 100*time.Millisecond {
-		t.Fatalf("retry started %v after the failure, want >= 100ms", gap)
+	if gap := starts[1].Sub(starts[0]); gap < 100*time.Millisecond-startSkew {
+		t.Fatalf("retry started %v after the failure, want >= 100ms (minus skew)", gap)
 	}
 }
 
