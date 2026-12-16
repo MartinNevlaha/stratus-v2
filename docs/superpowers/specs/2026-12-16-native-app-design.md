@@ -1,7 +1,8 @@
 # Stratus ako natívna appka: upratanie, okno pre všetky projekty a dynamický flow
 
 Dátum: 2026-12-16. Stav: používateľ návrh schválil 2026-12-16. Plány sa píšu po etapách,
-prvý je pre etapu 1.
+prvý je pre etapu 1. Po schválení pribudli Remote Control (5, 6.1, 6.3) a hlasový režim
+(6.13, etapa 5). Hlasový režim čaká na schválenie.
 Nadväzuje na vydanie v0.25.1, v ktorom Stratus počúva len na tomto počítači.
 Nahrádza neúspešný pokus z vetvy `v3`.
 
@@ -181,6 +182,10 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 - Codex sa odpojí. Ostanú len správy medzi Claude a Codexom.
 - Možnosť Claude Remote Control musí ostať: relácie na tomto počítači sa dajú ovládať
   z claude.ai/code a z aplikácie Claude (doplnené po schválení návrhu).
+- Hlasový režim (doplnené po schválení návrhu): s Koordinátorom sa chce rozprávať hlasom
+  kedykoľvek, aj keď agenti bežia na pozadí, pýtať sa, čo robia, a usmerňovať ich.
+  Mozgom ostáva Claude, hlas dodá voliteľný endpoint. Režim sa zapína prepínačom a kým
+  je zapnutý, appka počúva stále, ako v Codexe. Beží v okne appky (6.13).
 - Cesta A.
 - Malé zmeny robí Vedenie priamo, bez flow a bez schvaľovania. Flow so schváleným plánom
   je pre väčšiu prácu a Stratus Vedeniu zápis neblokuje.
@@ -209,6 +214,7 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 | Statusline a HUD v Claude Code | ostáva | ukáže flow namiesto fázy |
 | Mod mdview | ostáva | nesúvisí |
 | Claude Remote Control | ostáva | relácie v termináloch Stratusu aj relácie spustené z mobilu fungujú so Stratusom (6.3, 6.7) **[používateľ]** |
+| Hlasový režim | pribudne | rozhovor s Koordinátorom (6.13) **[používateľ]** |
 | Memory, Retrieve | zlúči sa | do záložky Wiki ako hľadanie a pamäť |
 | Comms (správy, kto je online) | zlúči sa | do záložky Tím |
 | Pevné workflowy spec a bug, stavový automat fáz | nahradí sa | dynamickým flow (6.4) |
@@ -527,6 +533,7 @@ Koordinátor     opus · medium     (jedno nastavenie)
 
 **Nastavenia:**
 - STT,
+- hlasový režim: endpoint, model a hlas (6.13),
 - Vexor (indexovanie),
 - Wiki,
 - upozornenia,
@@ -593,6 +600,11 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
    - tabuľka v Tíme, agenti rolí a Koordinátor spúšťaný po schválení,
    - kontrola modelu a úrovne uvažovania a pravidlá 2 a 3,
    - záložka Agenti s rolami.
+5. **Hlasový režim (6.13):**
+   - prepínač pri Koordinátorovi, počúvanie s rozpoznaním reči a ticha, prepis cez STT,
+   - čítanie odpovedí cez nastaviteľný hlasový endpoint a nastavenie hlasu,
+   - nástroj so stavom agentov a pripomienka krátkych odpovedí.
+   - Potrebuje Koordinátora (etapa 4) a zvuk v okne (etapa 2).
 
 ### 6.12 Ako overiť, že je hotovo
 
@@ -628,6 +640,57 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
    - Nesprávne spustenie sa zamietne s dôvodom, ktorý uvedie správne hodnoty.
    - Kontrola ani Diagnostika nezapíšu súbor.
    - `git push` sa zamietne a po odpovedi Povoliť tento príkaz prejde raz.
+5. **Etapa 5:**
+   - Po zapnutí hlasového režimu príde povedaná veta Koordinátorovi a jej prepis je v okne.
+   - Koordinátorova odpoveď zaznie bez kódu a výpisov. Kým znie, mikrofón nič nezachytí.
+   - Na otázku, čo robia agenti, Koordinátor odpovie zo stavu, ktorý Stratus zbiera, kým
+     agenti bežia na pozadí.
+   - Schvaľovaciu otázku hlas prečíta, ale schváliť sa dá len výberom.
+   - Vypnutý hlasový režim mikrofón uvoľní.
+
+### 6.13 Hlasový režim **[doplnené po schválení]**
+
+Používateľ sa chce s Koordinátorom rozprávať hlasom kedykoľvek, aj keď agenti bežia
+na pozadí: pýtať sa, čo robia, a usmerňovať ich. Mozgom ostáva Claude **[používateľ]**.
+
+Spôsoby:
+1. **V okne appky**, vybraté **[používateľ]**. Okno počúva mikrofón, prepis robí dnešné
+   STT a odpoveď prečíta nastaviteľný hlasový endpoint. Funguje ako hlasový režim
+   v Codexe a stavia na tom, čo už beží. Okno musí byť otvorené.
+2. **V appke mimo okna:** mikrofón a reproduktor obsluhuje Go časť appky cez PipeWire.
+   Ide aj so zatvoreným oknom, ale je to viac práce a ozvenu rieši len stlmením
+   mikrofónu. Je to záloha, ak počúvanie vo WebKitGTK nebude fungovať (8).
+3. **Diktovanie Claude Code `/voice` a čítanie odpovedí:** najmenej práce, ale nie je
+   to rozhovor bez rúk a prepis nerobí endpoint používateľa.
+
+Vypadol hlasový model, ktorý sa rozpráva sám a Clauda volá ako nástroj, lebo mozgom
+by nebol Claude.
+
+Ako to funguje:
+- **Zapnutie:** prepínač „Hlasový režim“ pri relácii Koordinátora. Kým je zapnutý, okno
+  počúva stále. Vypnutý režim mikrofón uvoľní **[používateľ]**. Hlasový režim má naraz
+  len jedna relácia **[návrh]**.
+- **Vstup:** okno rozpozná, kedy používateľ hovorí a kedy je ticho. Každú vetu prepíše
+  STT a odošle ju do relácie Koordinátora ako správu používateľa, rovnako ako dnešné
+  tlačidlo STT, len aj s odoslaním. Prepis každej odoslanej vety sa ukáže v okne.
+  Stratus sám do terminálu ďalej nepíše **[návrh]**.
+- **Výstup:** hook Stop dostane na konci každej odpovede jej text
+  (`last_assistant_message`). Stratus z neho vynechá kód, tabuľky a výpisy a okno ho
+  prečíta cez hlasový endpoint. Kým číta, mikrofón je stlmený **[návrh]**.
+- **Krátke odpovede:** kým je hlasový režim zapnutý, Stratus Koordinátorovi pri každej
+  správe pripomenie, aby odpovedal krátko a tak, aby sa to dalo počúvať **[návrh]**.
+- **„Čo robia agenti?“:** Koordinátor dostane nástroj MCP so stavom svojich agentov
+  (rola, úloha, posledný krok, čas). Stratus tieto údaje už zbiera pre záložku Agenti
+  **[návrh]**.
+- **Usmernenie:** Koordinátor pošle pokyn bežiacemu agentovi správou alebo agenta
+  zastaví a zadá úlohu nanovo **[návrh]**.
+- **Schvaľovanie hlasom nie:** otázku so schválením hlas prečíta, no odpovedá sa
+  výberom v termináli alebo cez Remote Control. Zle počuté slovo nesmie nič schváliť
+  ani pushnúť **[návrh]**.
+- **Hlasový endpoint:** v Nastaveniach adresa, model, hlas a voliteľný kľúč, s rozhraním
+  OpenAI `/v1/audio/speech`. Voliteľný endpoint chcel používateľ, rozhranie je
+  **[návrh]**. Predvolene ide o kontajner speaches, ktorý už beží pre STT. Endpoint
+  volá server, kľúč sa do okna nedostane **[návrh]**.
 
 ## 7. Čo je na staviteľovi
 
@@ -647,6 +710,9 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
   a OpenCode.
 - Balíčky (deb alebo AppImage) a automatický štart po prihlásení.
 - Ako merať a znížiť záťaž Vexora.
+- Hlasový režim: ako okno rozpozná reč a ticho (knižnica alebo prah hlasitosti) a aké
+  dlhé ticho ukončí vetu, ako Stratus z odpovede vynechá kód a výpisy, ako Koordinátor
+  odovzdá pokyn bežiacemu agentovi a ako hook pozná, že správa prišla hlasom.
 
 ## 8. Riziká a čo overiť najprv
 
@@ -664,3 +730,9 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
 - **Bežiaca práca pri prechode** (6.10).
 - **Proces terminálu** sa po nasadení nedá aktualizovať bez ukončenia terminálu, preto
   musí byť jeho protokol od začiatku stabilný a verziovaný.
+- **Súvislé počúvanie a prehrávanie vo WebKitGTK** (na začiatku etapy 5, nad overením
+  diktovania z etapy 2). Ak nebude fungovať, hlasový režim prejde do Go časti appky
+  (6.13, spôsob 2).
+- **Zachytená cudzia veta:** okno môže Koordinátorovi poslať aj vetu, ktorá nebola
+  preňho. Preto sa prepis ukazuje v okne a schvaľuje sa len výberom.
+- **Slovenský hlas:** lokálny hlas nemusí znieť dobre, preto je endpoint voliteľný.
