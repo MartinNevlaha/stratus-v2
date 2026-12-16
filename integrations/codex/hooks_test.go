@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -55,6 +56,36 @@ func TestCodexHook_GuardIsANoOp(t *testing.T) {
 	}
 	if out.Len() != 0 || calls.Load() != 0 {
 		t.Fatalf("guard printed %q and made %d API calls, want nothing", out.String(), calls.Load())
+	}
+}
+
+// countingReader serves n bytes and counts how many were read.
+type countingReader struct{ left, read int }
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	if r.left == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), r.left)
+	r.left -= n
+	r.read += n
+	return n, nil
+}
+
+// Codex writes the payload to the hook's stdin; a hook that exits without reading it
+// can make that write fail once the payload outgrows the pipe buffer.
+func TestCodexHook_GuardReadsItsInputBeforeExiting(t *testing.T) {
+	const size = 200 << 10 // well over the 64 KiB pipe buffer
+	in := &countingReader{left: size}
+	var out, stderr bytes.Buffer
+	if code := Run("guard", in, &out, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if in.read != size {
+		t.Fatalf("read %d of %d bytes", in.read, size)
+	}
+	if out.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("stdout %q, stderr %q, want nothing", out.String(), stderr.String())
 	}
 }
 

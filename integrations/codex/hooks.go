@@ -9,11 +9,14 @@ import (
 // Run handles one Codex hook. Only messages between sessions remain: "context" tells a
 // session its comms identity, "inbox" and "activity" deliver waiting messages and end
 // the peer. Any other kind, such as the "guard" that older installs still register on
-// PreToolUse, exits 0 and prints nothing.
+// PreToolUse, reads its input, exits 0 and prints nothing.
 func Run(kind string, input io.Reader, stdout, stderr io.Writer) int {
 	switch kind {
 	case "context", "inbox", "activity":
 	default:
+		// Read the payload: Codex writes it to our stdin and a write into a pipe
+		// nobody drains can fail once the payload outgrows the pipe buffer.
+		io.Copy(io.Discard, io.LimitReader(input, 2<<20))
 		return 0
 	}
 	emit := func(v any) { json.NewEncoder(stdout).Encode(v) }
