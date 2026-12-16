@@ -1,8 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    getInsightConfig,
-    updateInsightConfig,
     getLLMConfig,
     updateLLMConfig,
     getWikiConfig,
@@ -10,7 +8,7 @@
     getLanguage,
     setLanguage,
   } from '$lib/api'
-  import type { InsightConfig, Language, LLMConfig, WikiConfig } from '$lib/types'
+  import type { Language, LLMConfig, WikiConfig } from '$lib/types'
   import { appState } from '$lib/store.svelte'
 
   const emptyLLM = (): LLMConfig => ({
@@ -31,21 +29,8 @@
   let globalLLMSaving = $state(false)
   let globalLLMApiKeyChanged = $state(false)
 
-  let insightCfg = $state<InsightConfig>({
-    enabled: false,
-    interval: 1,
-    llm: { provider: '', model: '', api_key: '', base_url: '', timeout: 120, max_tokens: 16384, temperature: 0.7, max_retries: 0, concurrency: 0 },
-  })
-
   let loading = $state(true)
   let loadError = $state<string | null>(null)
-
-  let insightSaving = $state(false)
-  let insightSaveMsg = $state<string | null>(null)
-  let insightSaveError = $state<string | null>(null)
-  let insightApiKeyChanged = $state(false)
-
-  let insightOverride = $state(false)
 
   let language = $state<Language>('en')
   let langSaving = $state(false)
@@ -69,17 +54,14 @@
 
   onMount(async () => {
     try {
-      const [iCfg, llmCfg, wCfg, langRes] = await Promise.all([
-        getInsightConfig(),
+      const [llmCfg, wCfg, langRes] = await Promise.all([
         getLLMConfig(),
         getWikiConfig(),
         getLanguage(),
       ])
-      insightCfg = iCfg
       globalLLM = llmCfg
       wikiCfg = wCfg
       language = langRes.language as Language
-      insightOverride = insightCfg.llm.provider !== '' || insightCfg.llm.base_url !== ''
     } catch (e) {
       loadError = 'Failed to load config'
     } finally {
@@ -134,26 +116,6 @@
       globalLLMSaving = false
     }
   }
-
-  async function saveInsight() {
-    insightSaving = true
-    insightSaveMsg = null
-    insightSaveError = null
-    try {
-      const payload: InsightConfig = { ...insightCfg }
-      if (!insightOverride) {
-        payload.llm = emptyLLM()
-      }
-      insightCfg = await updateInsightConfig(payload)
-      insightSaveMsg = 'Saved — restart stratus serve to apply'
-      insightApiKeyChanged = false
-      setTimeout(() => { insightSaveMsg = null }, 5000)
-    } catch (e) {
-      insightSaveError = e instanceof Error ? e.message : 'Save failed'
-    } finally {
-      insightSaving = false
-    }
-  }
 </script>
 
 <div class="settings-root">
@@ -196,8 +158,7 @@
     <section class="card">
       <h3>Global LLM</h3>
       <p class="section-desc">
-        Default LLM endpoint used by Insight and wiki subsystems.
-        Subsystems can override individual fields.
+        LLM endpoint used by the wiki.
       </p>
 
       <div class="form-row">
@@ -325,112 +286,6 @@
         {/if}
       </div>
     </section>
-
-    <section class="card">
-      <h3>Insight — AI Coach</h3>
-      <p class="section-desc">
-        Background engine behind the wiki, learn pipeline and Product Intelligence.
-        Requires server restart after enabling/disabling.
-      </p>
-
-      <div class="form-group row">
-        <label class="checkbox-label">
-          <input type="checkbox" bind:checked={insightCfg.enabled} />
-          Enabled
-        </label>
-      </div>
-
-      <div class="form-row">
-        <div class="form-group">
-          <label>Analysis interval (hours)</label>
-          <input type="number" min="1" max="168" bind:value={insightCfg.interval} />
-        </div>
-      </div>
-
-      <div class="insight-llm-section">
-        <label class="checkbox-label">
-          <input type="checkbox" bind:checked={insightOverride} />
-          Override global LLM
-        </label>
-
-        {#if insightOverride}
-          <h4>LLM override (for Product Intelligence)</h4>
-
-          <div class="form-row">
-            <div class="form-group">
-              <label>Provider</label>
-              <select bind:value={insightCfg.llm.provider}>
-                <option value="">— none —</option>
-                <option value="zai">zai</option>
-                <option value="anthropic">anthropic</option>
-                <option value="openai">openai</option>
-                <option value="ollama">ollama</option>
-            <option value="lmstudio">lmstudio</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label>Model</label>
-              <input type="text" placeholder="claude-3-5-haiku, gpt-4o" bind:value={insightCfg.llm.model} />
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label>Base URL</label>
-            <input type="url" placeholder="https://api.anthropic.com" bind:value={insightCfg.llm.base_url} />
-          </div>
-
-          <div class="form-group">
-            <label>API Key</label>
-            <input
-              type="password"
-              placeholder={insightCfg.llm.api_key === '***' ? '(saved — enter new value to change)' : ''}
-              bind:value={insightCfg.llm.api_key}
-              oninput={() => { insightApiKeyChanged = true }}
-            />
-          </div>
-
-          <div class="form-row">
-            <div class="form-group">
-              <label>Temperature</label>
-              <input type="number" min="0" max="2" step="0.05" bind:value={insightCfg.llm.temperature} />
-            </div>
-            <div class="form-group">
-              <label>Max tokens</label>
-              <input type="number" min="0" max="200000" bind:value={insightCfg.llm.max_tokens} />
-            </div>
-            <div class="form-group">
-              <label>Timeout (seconds)</label>
-              <input type="number" min="0" max="600" bind:value={insightCfg.llm.timeout} />
-            </div>
-            <div class="form-group">
-              <label>Max retries</label>
-              <input type="number" min="0" max="10" bind:value={insightCfg.llm.max_retries} />
-            </div>
-            <div class="form-group">
-              <label for="insight-concurrency">Concurrency</label>
-              <input id="insight-concurrency" type="number" min="0" max="100" bind:value={insightCfg.llm.concurrency} />
-            </div>
-            <div class="form-group">
-              <label for="insight-min-interval">Min request interval (ms)</label>
-              <input id="insight-min-interval" type="number" min="0" max="60000" step="500" bind:value={insightCfg.llm.min_request_interval_ms} />
-              <small>0 = disabled. Use to stay under provider rate limits (e.g. 3000 = max ~20 req/min).</small>
-            </div>
-          </div>
-        {/if}
-      </div>
-
-      <div class="actions">
-        <button class="btn-primary" onclick={saveInsight} disabled={insightSaving}>
-          {insightSaving ? 'Saving...' : 'Save Insight settings'}
-        </button>
-        {#if insightSaveMsg}
-          <span class="ok-msg">{insightSaveMsg}</span>
-        {/if}
-        {#if insightSaveError}
-          <span class="err-msg">{insightSaveError}</span>
-        {/if}
-      </div>
-    </section>
   {/if}
 </div>
 
@@ -451,12 +306,6 @@
     font-size: 0.95rem;
     color: #e6edf3;
     margin: 0 0 4px;
-  }
-
-  h4 {
-    font-size: 0.85rem;
-    color: #8b949e;
-    margin: 12px 0 8px;
   }
 
   .section-desc {
@@ -556,12 +405,6 @@
   .err-msg { color: #f85149; font-size: 0.82rem; }
 
   .muted { color: #8b949e; font-size: 0.85rem; }
-
-  .insight-llm-section {
-    border-top: 1px solid #21262d;
-    margin-top: 8px;
-    padding-top: 12px;
-  }
 
   .tooltip-icon {
     font-size: 0.75rem;

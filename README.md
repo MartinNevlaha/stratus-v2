@@ -29,7 +29,6 @@ Out of the box, Claude Code has no memory across sessions, no structure for comp
 | Each session starts from scratch | Agents build on previous decisions, bugs fixed, patterns learned |
 | No visibility into what agents are doing | Live dashboard: workflow state, task progress, agent activity |
 | Governance docs ignored | Chunked, FTS-indexed, surfaced in context on every request |
-| Patterns die with the conversation | Learning pipeline: detect → propose → accept → embed as rules |
 | Type every prompt by hand | Voice input: describe features, dictate bug reports, think out loud — hands stay on code |
 
 ---
@@ -76,12 +75,6 @@ Pre-configured, automatically written to `.claude/agents/`:
 | `delivery-debugger` | Root cause analysis, bug hunting |
 | `delivery-implementation-expert` | Mixed/general implementation |
 | `delivery-skill-creator` | Creates, evaluates and tunes skills |
-
-### Learning Pipeline
-1. **Detect** — agents save pattern candidates via MCP (`detection_type`, `confidence`, `files`)
-2. **Propose** — candidates generate proposals: rules, ADRs, or templates (`proposed_content`, `proposed_path`)
-3. **Decide** — accept / reject / snooze / ignore via dashboard or API
-4. **Embed** — accepted proposals written as `.claude/rules/` files, indexed into governance FTS
 
 ### Dashboard
 - **Overview** — all workflows, task progress, delegated agents, resume commands
@@ -280,15 +273,6 @@ GET    /api/retrieve/status              Index freshness and backend availabilit
 POST   /api/retrieve/index               Trigger re-index of governance docs
 ```
 
-### Learning
-```
-GET    /api/learning/candidates              List pattern candidates
-POST   /api/learning/candidates              Save a candidate
-GET    /api/learning/proposals               List proposals
-POST   /api/learning/proposals               Create a proposal
-POST   /api/learning/proposals/{id}/decide   Accept / reject / snooze / ignore
-```
-
 ### Analytics
 ```
 GET    /api/metrics/summary        Summary metrics (total workflows, success rate, avg duration)
@@ -303,10 +287,9 @@ GET    /api/metrics/trends         Trend analysis with top performers
 POST   /api/metrics/aggregate      Trigger daily aggregation manually
 ```
 
-### Briefs and integrations
+### Briefs
 ```
 GET    /api/workflows/{id}/brief            Compact, capped brief for a worker (also returned by /dispatch as `brief`)
-GET    /api/integrations/github/ci/failure  Latest failed GitHub Actions run via `gh` -> redacted log + repair task draft (read-only)
 ```
 
 The brief also includes, automatically and without agents saving anything, the latest review verdict (PASS/FAIL with must_fix/should_fix counts, the phase it happened in, and a note when later work or a running re-review has outdated it).
@@ -411,15 +394,8 @@ frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)
 | `sessions` | Claude Code session tracking |
 | `docs` | Governance document chunks |
 | `docs_fts` | FTS5 index on governance docs |
-| `candidates` | Learning pattern candidates |
-| `proposals` | Learning proposals (rule / ADR / template) |
 | `workflows` | Orchestration state machine |
-| `workflow_metrics` | Per-workflow performance metrics |
 | `daily_metrics` | Aggregated daily statistics |
-| `openclaw_state` | OpenClaw state management |
-| `openclaw_patterns` | OpenClaw pattern storage |
-| `openclaw_feedback` | OpenClaw feedback records |
-| `openclaw_analyses` | OpenClaw analysis results |
 | `schema_versions` | Applied migration tracking |
 
 ---
@@ -518,7 +494,6 @@ GOOS=darwin GOARCH=arm64 go build -o stratus-darwin-arm64 ./cmd/stratus
 | State | JSON files on disk | DB-backed state machine |
 | AI clients | Claude Code only | Claude Code (Codex sessions can exchange messages with it) |
 | Voice | — | Local STT via faster-whisper |
-| Learning | — | Candidate → proposal pipeline |
 
 ## Codex messaging
 

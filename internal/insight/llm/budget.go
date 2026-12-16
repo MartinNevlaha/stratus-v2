@@ -15,19 +15,17 @@ var ErrBudgetExhausted = errors.New("llm: daily token budget exhausted")
 type Priority int
 
 const (
-	PriorityLow    Priority = iota // evolution loop
-	PriorityMedium                 // wiki engine, product intel
+	PriorityLow    Priority = iota // background work
+	PriorityMedium                 // wiki engine, onboarding
 	PriorityHigh                   // user queries
 )
 
 // AllowedSubsystems defines the valid subsystem names for budget tracking.
 var AllowedSubsystems = map[string]bool{
-	"wiki_engine":    true,
-	"evolution_loop": true,
-	"synthesizer":    true,
-	"product_intel":  true,
-	"onboarding":     true,
-	"unknown":        true,
+	"wiki_engine": true,
+	"synthesizer": true,
+	"onboarding":  true,
+	"unknown":     true,
 }
 
 // BudgetStore abstracts the DB operations needed by BudgetedClient.

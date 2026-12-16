@@ -55,7 +55,7 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 |---------|---------------|
 | `cmd/stratus` | CLI entry point; embeds static assets and writes them to disk on `init`/`refresh` |
 | `config` | Loads `.stratus.json` + env overrides into `Config` struct |
-| `db` | SQLite wrapper: schema, memory events, governance docs, learning, workflows |
+| `db` | SQLite wrapper: schema, memory events, governance docs, workflows |
 | `orchestration` | Phase state machine for `spec` and `bug` workflow types |
 | `api` | HTTP server, all REST routes, WebSocket hub, SPA handler |
 | `mcp` | MCP stdio server (JSON-RPC); proxies all tool calls to the HTTP API |

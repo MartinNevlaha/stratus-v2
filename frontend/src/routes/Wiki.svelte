@@ -511,7 +511,7 @@
 	<header>
 		<div class="header-left">
 			<h1>Wiki</h1>
-			<p class="subtitle">Project knowledge base — pages, search, and graph</p>
+			<p class="subtitle">Project wiki — pages, search, and graph</p>
 		</div>
 
 		<div class="vault-status">

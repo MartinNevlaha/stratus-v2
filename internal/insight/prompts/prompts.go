@@ -21,10 +21,6 @@ Given wiki pages as context, produce a focused answer:
 
 Use Obsidian-compatible markdown. Be concise — prefer quality over quantity. If the sources don't contain enough information, say so rather than guessing.`
 
-	HypothesisGeneration = `You are an autonomous improvement engine for a software development workflow system. Analyze the provided metrics and patterns to generate testable hypotheses for system optimization. Return a JSON array of hypothesis objects with fields: category, description, baseline_value, proposed_value, metric, baseline_metric, rationale.`
-
-	ExperimentEvaluation = `You are a scientific evaluator for A/B experiment results. Compare the baseline and proposed configurations, considering statistical significance and practical impact. Return a JSON object with your assessment.`
-
 	OnboardingArchitecture = `You are a technical documentation author onboarding a new developer to an existing software project. Given a structured project profile (languages, entry points, directory structure, config files, git history), generate a comprehensive architecture overview wiki page. Include: system purpose, high-level component diagram (using Mermaid syntax), key design decisions visible from the structure, technology stack, and data flow. Use Obsidian-compatible markdown with [[wikilinks]] to module names.`
 
 	OnboardingModule = `You are a technical documentation author. Given a module profile (directory path, files, entry points, dependencies on other modules), generate a module documentation wiki page. Include: module purpose, public API or exports, key types and interfaces, dependencies on other modules, and usage patterns. Be concise and factual. Use Obsidian-compatible markdown.`

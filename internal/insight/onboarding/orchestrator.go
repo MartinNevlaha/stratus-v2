@@ -35,9 +35,6 @@ type OnboardingOpts struct {
 	OutputDir string
 	// ProgressFn is called with status updates. Nil-safe.
 	ProgressFn func(OnboardingProgress)
-	// SaveAssetProposals is called after page generation with proposed assets.
-	// Nil-safe — if nil, asset proposals are skipped.
-	SaveAssetProposals func([]AssetProposal) error
 }
 
 // OnboardingResult summarises the outcome of a RunOnboarding call.
@@ -52,7 +49,6 @@ type OnboardingResult struct {
 	TokensUsed     int           `json:"tokens_used"`
 	Errors         []string      `json:"errors"`
 	PageIDs        []string      `json:"page_ids"`
-	AssetProposals int           `json:"asset_proposals"`
 }
 
 // OnboardingProgress is delivered to OnboardingOpts.ProgressFn.
@@ -207,18 +203,6 @@ func RunOnboarding(
 					result.TokensUsed, opts.IngestTokenBudget, result.PagesGenerated),
 			)
 			break
-		}
-	}
-
-	// Asset proposals (deterministic, no LLM).
-	if opts.SaveAssetProposals != nil {
-		assetProposals := GenerateAssetProposals(profile, profile.RootPath, nil)
-		if len(assetProposals) > 0 {
-			if saveErr := opts.SaveAssetProposals(assetProposals); saveErr != nil {
-				slog.Warn("run onboarding: save asset proposals", "err", saveErr)
-			} else {
-				result.AssetProposals = len(assetProposals)
-			}
 		}
 	}
 

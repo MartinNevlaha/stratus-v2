@@ -14,10 +14,8 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/events"
-	"github.com/MartinNevlaha/stratus-v2/insight"
 	insightllm "github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/onboarding"
-	"github.com/MartinNevlaha/stratus-v2/internal/insight/product_intelligence"
 	wiki_engine "github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
 	"github.com/MartinNevlaha/stratus-v2/internal/wikihost"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
@@ -28,10 +26,6 @@ import (
 const emitEventTimeout = 5 * time.Second
 
 type Server struct {
-	// ciExec runs git/gh for the GitHub CI endpoint; nil means real exec (tests inject a stub).
-	ciExec  ciExecFunc
-	ciGuard ciGuardState // one CI check at a time plus a short cache
-
 	// idleThrottle limits idle_prompt "waiting" broadcasts so a finished turn per prompt
 	// does not toast every time; its zero value is ready to use.
 	idleThrottle waitingThrottle
@@ -48,12 +42,10 @@ type Server struct {
 	sttStartMu    sync.Mutex // one recovery at a time
 	staticFiles   fs.FS
 	version       string
-	syncedVersion string   // version when assets were last refreshed to disk
-	skippedFiles  []string // asset files skipped in last refresh (user-customized)
-	insight       *insight.Engine
+	syncedVersion string         // version when assets were last refreshed to disk
+	skippedFiles  []string       // asset files skipped in last refresh (user-customized)
 	wiki          *wikihost.Host // nil when wiki.enabled is false
 	eventBus      events.EventBus
-	piEngine      *product_intelligence.Engine
 	llmClient     insightllm.Client // shared LLM client for wiki link suggestions
 	cfg           *config.Config    // pointer so config updates are reflected
 	vaultSync     *wiki_engine.VaultSync
@@ -85,7 +77,6 @@ func NewServer(
 	version string,
 	syncedVersion string,
 	skippedFiles []string,
-	insightEngine *insight.Engine,
 	cfg *config.Config,
 ) *Server {
 	s := &Server{
@@ -101,7 +92,6 @@ func NewServer(
 		version:       version,
 		syncedVersion: syncedVersion,
 		skippedFiles:  skippedFiles,
-		insight:       insightEngine,
 		cfg:           cfg,
 		vaultSync:     newVaultSyncForConfig(cfg, database),
 		dirtyFiles:    make(map[string]struct{}),
@@ -190,10 +180,6 @@ func (s *Server) SetEventBus(bus events.EventBus) {
 	if bus != nil {
 		bus.Subscribe(newPrefetcher(s).handleEvent)
 	}
-}
-
-func (s *Server) SetProductIntelligenceEngine(engine *product_intelligence.Engine) {
-	s.piEngine = engine
 }
 
 func (s *Server) indexWorker() {
@@ -324,7 +310,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/workflows/{id}/comparison", s.handleRunComparison)
 	mux.HandleFunc("GET /api/workflow-agents/attention", s.handleAttention)
 	mux.HandleFunc("POST /api/workflow-agents/events", s.handleWorkflowAgentEvent)
-	mux.HandleFunc("GET /api/integrations/github/ci/failure", s.handleGitHubCIFailure)
 	mux.HandleFunc("PUT /api/workflow-agents/{id}/status", s.handleSetWorkflowAgentStatus)
 
 	// System
@@ -334,33 +319,6 @@ func (s *Server) Handler() http.Handler {
 	// STT
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)
 	mux.HandleFunc("GET /api/stt/status", s.handleSTTStatus)
-
-	// Insight
-	mux.HandleFunc("GET /api/insight/config", s.handleGetInsightConfig)
-	mux.HandleFunc("PUT /api/insight/config", s.handleUpdateInsightConfig)
-	mux.HandleFunc("GET /api/insight/proposals", s.handleGetInsightProposals)
-	mux.HandleFunc("POST /api/insight/proposals", s.handleCreateInsightProposal)
-	mux.HandleFunc("GET /api/insight/proposals/{id}", s.handleGetInsightProposal)
-	mux.HandleFunc("PATCH /api/insight/proposals/{id}/status", s.handleUpdateInsightProposalStatus)
-
-	// Insight LLM
-	mux.HandleFunc("POST /api/insight/llm/test", s.handleTestLLMConnection)
-
-	// Product Intelligence
-	mux.HandleFunc("GET /api/pi/projects", s.handlePIListProjects)
-	mux.HandleFunc("POST /api/pi/projects", s.handlePIRegisterProject)
-	mux.HandleFunc("GET /api/pi/projects/{id}", s.handlePIGetProject)
-	mux.HandleFunc("DELETE /api/pi/projects/{id}", s.handlePIDeleteProject)
-	mux.HandleFunc("POST /api/pi/projects/{id}/analyze", s.handlePIAnalyzeProject)
-	mux.HandleFunc("GET /api/pi/projects/{id}/features", s.handlePIGetProjectFeatures)
-	mux.HandleFunc("GET /api/pi/projects/{id}/gaps", s.handlePIGetProjectGaps)
-	mux.HandleFunc("GET /api/pi/projects/{id}/proposals", s.handlePIGetProjectProposals)
-	mux.HandleFunc("GET /api/pi/proposals/{id}", s.handlePIGetProposal)
-	mux.HandleFunc("POST /api/pi/proposals/{id}/accept", s.handlePIAcceptProposal)
-	mux.HandleFunc("POST /api/pi/proposals/{id}/reject", s.handlePIRejectProposal)
-	mux.HandleFunc("GET /api/pi/market-features", s.handlePIGetMarketFeatures)
-	mux.HandleFunc("POST /api/pi/market-research/refresh", s.handlePIRefreshMarketResearch)
-	mux.HandleFunc("GET /api/pi/dashboard", s.handlePIGetDashboard)
 
 	// Agents
 	mux.HandleFunc("GET /api/agents", s.handleListAgents)
@@ -414,13 +372,6 @@ func (s *Server) Handler() http.Handler {
 	// Onboarding
 	mux.HandleFunc("POST /api/onboard", s.handleOnboard)
 	mux.HandleFunc("GET /api/onboard/status", s.handleOnboardStatus)
-	mux.HandleFunc("POST /api/onboarding/propose-assets", s.handleProposeAssets)
-
-	// Knowledge Base
-	mux.HandleFunc("GET /api/kb/solutions", s.handleListKBSolutions)
-	mux.HandleFunc("GET /api/kb/problems", s.handleListKBProblems)
-	mux.HandleFunc("GET /api/kb/recommend", s.handleKBRecommend)
-	mux.HandleFunc("GET /api/kb/stats", s.handleKBStats)
 
 	// Global config
 	mux.HandleFunc("GET /api/config/language", s.handleGetLanguage)

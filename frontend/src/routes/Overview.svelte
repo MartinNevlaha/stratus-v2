@@ -7,7 +7,6 @@
   import WorkflowActivity from '../components/WorkflowActivity.svelte'
   import WorkflowDetail from '../components/WorkflowDetail.svelte'
   import MissionControl from '../components/MissionControl.svelte'
-  import CiFailurePanel from '../components/CiFailurePanel.svelte'
   import type { WorkflowState, PastItem } from '$lib/types'
 
   let allWorkflows = $state<WorkflowState[]>([])
@@ -164,7 +163,6 @@
   <!-- Active workflows -->
   {#if !focusId}
     {#if activeWfs.length > 0}<MissionControl />{/if}
-    <CiFailurePanel />
   {/if}
   {#if focusId}
     <a class="focus-back" href="#/" onclick={() => { focusId = null }}>← All workflows</a>

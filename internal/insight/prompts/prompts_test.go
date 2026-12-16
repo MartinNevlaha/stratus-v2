@@ -38,10 +38,8 @@ func TestObsidianMarkdown_Embedded(t *testing.T) {
 
 func TestConstants_NonEmpty(t *testing.T) {
 	constants := map[string]string{
-		"WikiPageGeneration":   WikiPageGeneration,
-		"WikiSynthesis":        WikiSynthesis,
-		"HypothesisGeneration": HypothesisGeneration,
-		"ExperimentEvaluation": ExperimentEvaluation,
+		"WikiPageGeneration": WikiPageGeneration,
+		"WikiSynthesis":      WikiSynthesis,
 	}
 	for name, val := range constants {
 		if val == "" {
@@ -151,10 +149,10 @@ func TestWikiLinkSuggestion_PromptContent(t *testing.T) {
 }
 
 func TestWithLanguage_DoesNotMutateBase(t *testing.T) {
-	base := HypothesisGeneration
+	base := WikiSynthesis
 	_ = WithLanguage(base, "sk")
 	// Verify the original constant is unchanged
-	if HypothesisGeneration != base {
-		t.Error("WithLanguage mutated the HypothesisGeneration constant")
+	if WikiSynthesis != base {
+		t.Error("WithLanguage mutated the WikiSynthesis constant")
 	}
 }

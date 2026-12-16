@@ -31,113 +31,64 @@ func (r *recordingEventStore) snapshot() []db.SaveEventInput {
 	return out
 }
 
-type fakeArtifactBuilder struct {
-	artifact *LearnArtifact
-	err      error
-}
-
-func (f *fakeArtifactBuilder) Build(ctx context.Context, workflowID string) (*LearnArtifact, error) {
-	return f.artifact, f.err
-}
-
-type fakeKnowledgeEngine struct {
-	called bool
-	err    error
-}
-
-func (f *fakeKnowledgeEngine) RunAnalysis(ctx context.Context) error {
-	f.called = true
-	return f.err
-}
-
-func TestRunLearnPipeline_EmitsSummaryEvent_AllStepsOK(t *testing.T) {
+// TestRunLearnPipeline_RunsAutodocOnly requires that the pipeline runs the wiki autodoc
+// step and nothing else: the summary event names that one step and carries no
+// artifact references.
+func TestRunLearnPipeline_RunsAutodocOnly(t *testing.T) {
 	store := &recordingEventStore{}
-	state := &WorkflowState{ID: "wf-1", Type: WorkflowSpec, Phase: PhaseLearn}
-	artifact := &LearnArtifact{ID: "art-1", ProblemClass: "bug", RepoType: "monorepo"}
+	wiki := &stubAutodocStore{}
+	state := &WorkflowState{ID: "spec-wf-1", Type: WorkflowSpec, Phase: PhaseLearn}
 
 	RunLearnPipeline(context.Background(), LearnPipelineDeps{
-		State:           state,
-		ArtifactBuilder: &fakeArtifactBuilder{artifact: artifact},
-		KnowledgeEngine: &fakeKnowledgeEngine{},
-		EventStore:      store,
-		Timeout:         5 * time.Second,
+		State:      state,
+		WikiStore:  wiki,
+		EventStore: store,
+		Timeout:    5 * time.Second,
 	})
 
+	if !wiki.called {
+		t.Error("the autodoc step did not write the wiki page")
+	}
 	events := store.snapshot()
 	if len(events) != 1 {
 		t.Fatalf("expected 1 summary event, got %d", len(events))
 	}
-
 	ev := events[0]
 	if ev.Type != "learn_pipeline" {
 		t.Errorf("Type: got %q want learn_pipeline", ev.Type)
 	}
-	if !strings.Contains(ev.Text, "artifact: ok") {
-		t.Errorf("Text missing artifact:ok: %q", ev.Text)
+	if ev.Text != "autodoc: ok" {
+		t.Errorf("Text: got %q want only the autodoc step", ev.Text)
 	}
-	if !strings.Contains(ev.Text, "knowledge: ok") {
-		t.Errorf("Text missing knowledge:ok: %q", ev.Text)
+	if got, _ := ev.Refs["workflow_id"].(string); got != "spec-wf-1" {
+		t.Errorf("Refs.workflow_id: got %v want spec-wf-1", ev.Refs["workflow_id"])
 	}
-	if !strings.Contains(ev.Text, "autodoc: disabled") {
-		t.Errorf("Text missing autodoc:disabled (no wiki store): %q", ev.Text)
-	}
-	if got, _ := ev.Refs["workflow_id"].(string); got != "wf-1" {
-		t.Errorf("Refs.workflow_id: got %v want wf-1", ev.Refs["workflow_id"])
-	}
-	if got, _ := ev.Refs["artifact_id"].(string); got != "art-1" {
-		t.Errorf("Refs.artifact_id: got %v want art-1", ev.Refs["artifact_id"])
+	for _, key := range []string{"artifact_id", "problem_class", "repo_type"} {
+		if _, ok := ev.Refs[key]; ok {
+			t.Errorf("Refs carries %q, which only the removed artifact step set", key)
+		}
 	}
 }
 
-func TestRunLearnPipeline_ArtifactSkipped_KnowledgeNotRun(t *testing.T) {
+// TestRunLearnPipeline_AutodocFailed_RecordsFailure requires that a failing autodoc step
+// shows in the summary event with its error.
+func TestRunLearnPipeline_AutodocFailed_RecordsFailure(t *testing.T) {
 	store := &recordingEventStore{}
-	knowledge := &fakeKnowledgeEngine{}
-	state := &WorkflowState{ID: "wf-2", Type: WorkflowBug, Phase: PhaseLearn}
+	state := &WorkflowState{ID: "bug-wf-3", Type: WorkflowBug, Phase: PhaseLearn}
 
 	RunLearnPipeline(context.Background(), LearnPipelineDeps{
-		State:           state,
-		ArtifactBuilder: &fakeArtifactBuilder{artifact: nil}, // skipped
-		KnowledgeEngine: knowledge,
-		EventStore:      store,
-		Timeout:         5 * time.Second,
-	})
-
-	if knowledge.called {
-		t.Error("knowledge engine must not run when artifact is skipped")
-	}
-
-	events := store.snapshot()
-	if len(events) != 1 {
-		t.Fatalf("expected 1 summary event, got %d", len(events))
-	}
-	if !strings.Contains(events[0].Text, "artifact: skipped") {
-		t.Errorf("Text missing artifact:skipped: %q", events[0].Text)
-	}
-	if !strings.Contains(events[0].Text, "knowledge: skipped") {
-		t.Errorf("Text missing knowledge:skipped: %q", events[0].Text)
-	}
-}
-
-func TestRunLearnPipeline_ArtifactBuildFailed_RecordsFailure(t *testing.T) {
-	store := &recordingEventStore{}
-	state := &WorkflowState{ID: "wf-3", Type: WorkflowSpec, Phase: PhaseLearn}
-
-	RunLearnPipeline(context.Background(), LearnPipelineDeps{
-		State:           state,
-		ArtifactBuilder: &fakeArtifactBuilder{err: errors.New("db unavailable")},
-		EventStore:      store,
-		Timeout:         5 * time.Second,
+		State:      state,
+		WikiStore:  &stubAutodocStore{returnErr: errors.New("db unavailable")},
+		EventStore: store,
+		Timeout:    5 * time.Second,
 	})
 
 	events := store.snapshot()
 	if len(events) != 1 {
 		t.Fatalf("expected 1 summary event, got %d", len(events))
 	}
-	if !strings.Contains(events[0].Text, "artifact: failed") {
-		t.Errorf("Text missing artifact:failed: %q", events[0].Text)
-	}
-	if !strings.Contains(events[0].Text, "db unavailable") {
-		t.Errorf("Text missing error detail: %q", events[0].Text)
+	if !strings.Contains(events[0].Text, "autodoc: failed") || !strings.Contains(events[0].Text, "db unavailable") {
+		t.Errorf("Text should record the failed autodoc with its error: %q", events[0].Text)
 	}
 }
 

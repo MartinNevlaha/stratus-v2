@@ -87,11 +87,6 @@ func (s *Server) runRetrieve(query, corpus string, topK int) []retrieveResult {
 				if p.StalenessScore > 0.7 {
 					score *= 0.5
 				}
-				// Evolution findings boost — validated system-generated insights
-				// rank slightly higher than user-written pages.
-				if p.GeneratedBy == "evolution" {
-					score *= 1.2
-				}
 				results = append(results, retrieveResult{
 					Source:         "wiki",
 					Title:          p.Title,

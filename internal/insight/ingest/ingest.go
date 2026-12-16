@@ -1,5 +1,5 @@
 // Package ingest turns external raw sources (PDF, URL, YouTube, markdown, text)
-// into wiki pages in the Stratus knowledge base. It implements the "Raw Sources"
+// into wiki pages in the Stratus wiki. It implements the "Raw Sources"
 // layer of the Karpathy-style LLM wiki pattern.
 package ingest
 

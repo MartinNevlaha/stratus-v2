@@ -64,7 +64,7 @@ func synthPages() []db.WikiPage {
 			ID:       "page-2",
 			PageType: "summary",
 			Title:    "CAP Theorem",
-			Content:  "Trade-offs in distributed systems [trajectory:traj-2]",
+			Content:  "Trade-offs in distributed systems [document:doc-2]",
 			Status:   "published",
 		},
 	}
@@ -88,7 +88,7 @@ func TestSynthesizeAnswer_Success(t *testing.T) {
 
 	lm := &synthLLM{
 		response: llmResponse(
-			"Distributed systems trade availability for consistency [event:evt-1] [trajectory:traj-2].",
+			"Distributed systems trade availability for consistency [event:evt-1] [document:doc-2].",
 			100, 50,
 		),
 	}
@@ -260,7 +260,7 @@ func TestExtractCitations_ParsesPatterns(t *testing.T) {
 		},
 		{
 			name:    "multiple distinct citations",
-			text:    "From [event:e1] and [trajectory:t2] and [artifact:a3].",
+			text:    "From [event:e1] and [document:d2] and [artifact:a3].",
 			wantLen: 3,
 		},
 		{

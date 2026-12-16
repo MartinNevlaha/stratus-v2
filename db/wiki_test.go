@@ -942,7 +942,7 @@ func TestUpsertWikiPageByWorkflow_UpdateSameKey_SingleRow(t *testing.T) {
 		Title:       "Auth Service v2",
 		Content:     "Updated content",
 		Status:      "published",
-		GeneratedBy: "evolution",
+		GeneratedBy: "maintenance",
 	}
 	updated, err := database.UpsertWikiPageByWorkflow(ctx, "wf-abc", "auth-service", second)
 	if err != nil {

@@ -41,12 +41,12 @@ func TestSubsystemClient_DelegatesToBudgeted(t *testing.T) {
 }
 
 func TestSubsystemClient_LowPriorityBlockedByBudget(t *testing.T) {
-	// evolution_loop is PriorityLow; exhausted budget should block it
+	// A PriorityLow client; exhausted budget should block it
 	store := &mockBudgetStore{totalInput: 500, totalOutput: 500} // 1000 used = limit
 	inner := &mockClient{resp: &CompletionResponse{Content: "should not reach"}}
 	budgeted := NewBudgetedClient(inner, store, 1000)
 
-	sc := NewSubsystemClient(budgeted, "evolution_loop", PriorityLow)
+	sc := NewSubsystemClient(budgeted, "wiki_engine", PriorityLow)
 	_, err := sc.Complete(context.Background(), CompletionRequest{})
 
 	if !errors.Is(err, ErrBudgetExhausted) {

@@ -76,8 +76,6 @@ type Coordinator struct {
 	db                   *db.DB
 	wikiStore            WikiAutodocStore
 	enricher             WikiEnricher
-	artifactBuilder      LearnArtifactBuilder
-	knowledgeEngine      LearnKnowledgeEngine
 	learnEventStore      LearnEventStore
 	learnPipelineTimeout time.Duration
 }
@@ -100,14 +98,6 @@ func (c *Coordinator) SetWikiStore(s WikiAutodocStore) {
 // nil), autodoc falls back to the template-only output.
 func (c *Coordinator) SetAutodocEnricher(e WikiEnricher) {
 	c.enricher = e
-}
-
-func (c *Coordinator) SetArtifactBuilder(b LearnArtifactBuilder) {
-	c.artifactBuilder = b
-}
-
-func (c *Coordinator) SetKnowledgeEngine(e LearnKnowledgeEngine) {
-	c.knowledgeEngine = e
 }
 
 // SetLearnEventStore injects the persistence used to record a summary memory
@@ -337,13 +327,11 @@ func (c *Coordinator) Transition(id string, to Phase) (*WorkflowState, error) {
 	if to == PhaseComplete && from == PhaseLearn {
 		snapshot := *state
 		go RunLearnPipeline(context.Background(), LearnPipelineDeps{
-			State:           &snapshot,
-			WikiStore:       c.wikiStore,
-			Enricher:        c.enricher,
-			ArtifactBuilder: c.artifactBuilder,
-			KnowledgeEngine: c.knowledgeEngine,
-			EventStore:      c.learnEventStore,
-			Timeout:         c.learnPipelineTimeout,
+			State:      &snapshot,
+			WikiStore:  c.wikiStore,
+			Enricher:   c.enricher,
+			EventStore: c.learnEventStore,
+			Timeout:    c.learnPipelineTimeout,
 		})
 	}
 

@@ -1,7 +1,6 @@
 // Package wikihost runs the wiki runtime on its own: the LLM-backed ingest,
 // synthesis and cluster jobs, the Obsidian inbox watcher and the startup
-// staleness check. It is switched by wiki.enabled and does not depend on the
-// Insight engine.
+// staleness check. It is switched by wiki.enabled.
 package wikihost
 
 import (

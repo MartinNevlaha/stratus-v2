@@ -10,11 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/onboarding"
 	wiki_engine "github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
-	"github.com/google/uuid"
 )
 
 type onboardRequest struct {
@@ -199,27 +197,6 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 						s.hub.BroadcastJSON("onboarding_progress", p)
 					}
 				},
-				SaveAssetProposals: func(proposals []onboarding.AssetProposal) error {
-					existingPaths, _ := s.db.ListAssetProposalPaths()
-					existingMap := make(map[string]bool, len(existingPaths))
-					for _, p := range existingPaths {
-						existingMap[p] = true
-					}
-					saved := 0
-					for _, ap := range proposals {
-						if existingMap[ap.ProposedPath] {
-							continue
-						}
-						ip := assetToInsightProposal(ap)
-						if saveErr := s.db.SaveInsightProposal(ip); saveErr != nil {
-							slog.Warn("onboarding: save asset proposal", "title", ap.Title, "err", saveErr)
-							continue
-						}
-						saved++
-					}
-					slog.Info("onboarding: asset proposals saved", "count", saved)
-					return nil
-				},
 			},
 		)
 
@@ -241,95 +218,6 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 		"status":  "scanning",
 		"message": "Onboarding started",
 	})
-}
-
-// handleProposeAssets scans the project, generates asset proposals, persists them
-// to the DB (skipping duplicates), and returns the newly created proposals.
-//
-// POST /api/onboarding/propose-assets
-func (s *Server) handleProposeAssets(w http.ResponseWriter, r *http.Request) {
-	// 1. Collect already-known proposal paths from the DB for deduplication.
-	existingPaths, err := s.db.ListAssetProposalPaths()
-	if err != nil {
-		slog.Error("propose-assets: list existing paths", "error", err)
-		http.Error(w, `{"error":"failed to query existing proposals"}`, http.StatusInternalServerError)
-		return
-	}
-	existingMap := make(map[string]bool, len(existingPaths))
-	for _, p := range existingPaths {
-		existingMap[p] = true
-	}
-
-	// 2. Scan the project to build a profile.
-	profile, err := onboarding.ScanProject(s.projectRoot, "standard")
-	if err != nil {
-		slog.Error("propose-assets: scan project", "error", err)
-		http.Error(w, `{"error":"failed to scan project"}`, http.StatusInternalServerError)
-		return
-	}
-
-	// 3. Generate proposals (dedup against disk + DB is done inside GenerateAssetProposals).
-	rawProposals := onboarding.GenerateAssetProposals(profile, s.projectRoot, existingMap)
-
-	// 4. Persist each proposal and build the response payload.
-	type proposalSummary struct {
-		ID         string  `json:"id"`
-		Type       string  `json:"type"`
-		Title      string  `json:"title"`
-		Path       string  `json:"path"`
-		Target     string  `json:"target"`
-		Confidence float64 `json:"confidence"`
-	}
-
-	saved := make([]proposalSummary, 0, len(rawProposals))
-	skipped := 0
-	for _, ap := range rawProposals {
-		p := assetToInsightProposal(ap)
-		if err := s.db.SaveInsightProposal(p); err != nil {
-			slog.Error("propose-assets: save proposal", "path", ap.ProposedPath, "error", err)
-			skipped++
-			continue
-		}
-		saved = append(saved, proposalSummary{
-			ID:         p.ID,
-			Type:       p.Type,
-			Title:      p.Title,
-			Path:       ap.ProposedPath,
-			Target:     ap.Target,
-			Confidence: p.Confidence,
-		})
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"proposals": saved,
-		"count":     len(saved),
-		"skipped":   skipped,
-	})
-}
-
-// assetToInsightProposal converts an onboarding.AssetProposal to a db.InsightProposal
-// suitable for persistence.
-func assetToInsightProposal(ap onboarding.AssetProposal) *db.InsightProposal {
-	return &db.InsightProposal{
-		ID:              uuid.NewString(),
-		Type:            ap.Type,
-		Status:          "drafted",
-		Title:           ap.Title,
-		Description:     ap.Description,
-		Confidence:      ap.Confidence,
-		RiskLevel:       "low",
-		SourcePatternID: "onboarding",
-		Evidence: map[string]any{
-			"signals": ap.Signals,
-			"target":  ap.Target,
-		},
-		Recommendation: map[string]any{
-			"proposed_path":    ap.ProposedPath,
-			"proposed_content": ap.ProposedContent,
-			"target":           ap.Target,
-		},
-	}
 }
 
 // handleOnboardStatus returns the current onboarding progress and result.

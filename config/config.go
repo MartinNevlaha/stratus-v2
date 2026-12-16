@@ -73,17 +73,10 @@ type LLMConfig struct {
 	MinRequestIntervalMs int     `json:"min_request_interval_ms,omitempty"`
 }
 
-type InsightConfig struct {
-	Enabled  bool      `json:"enabled"`
-	Interval int       `json:"interval"`
-	LLM      LLMConfig `json:"llm"`
-}
-
 // LearnConfig configures the workflow `learn → complete` pipeline.
 type LearnConfig struct {
-	// PipelineTimeoutSec caps the total runtime of artifact build,
-	// knowledge analysis, and wiki autodoc. Default 180 — increase if
-	// using a slow local LLM enricher (Ollama, large context).
+	// PipelineTimeoutSec caps the runtime of the wiki autodoc step. Default
+	// 180 — increase if using a slow local LLM enricher (Ollama, large context).
 	PipelineTimeoutSec int `json:"pipeline_timeout_sec"`
 }
 
@@ -155,18 +148,17 @@ type WikiConfig struct {
 
 // Config holds the stratus configuration.
 type Config struct {
-	Port                     int           `json:"port"`
-	DevMode                  bool          `json:"dev_mode,omitempty"`
-	DataDir                  string        `json:"data_dir"`
-	ProjectRoot              string        `json:"project_root"`
-	Language                 string        `json:"language"`
-	LLM                      LLMConfig     `json:"llm"`
-	Vexor                    VexorConfig   `json:"vexor"`
-	STT                      STTConfig     `json:"stt"`
-	SyncState                *SyncState    `json:"sync_state,omitempty"`
-	MetricsBroadcastInterval int           `json:"metrics_broadcast_interval"`
-	Insight                  InsightConfig `json:"insight"`
-	Wiki                     WikiConfig    `json:"wiki"`
+	Port                     int         `json:"port"`
+	DevMode                  bool        `json:"dev_mode,omitempty"`
+	DataDir                  string      `json:"data_dir"`
+	ProjectRoot              string      `json:"project_root"`
+	Language                 string      `json:"language"`
+	LLM                      LLMConfig   `json:"llm"`
+	Vexor                    VexorConfig `json:"vexor"`
+	STT                      STTConfig   `json:"stt"`
+	SyncState                *SyncState  `json:"sync_state,omitempty"`
+	MetricsBroadcastInterval int         `json:"metrics_broadcast_interval"`
+	Wiki                     WikiConfig  `json:"wiki"`
 	// DailyTokenBudget caps LLM tokens per day across all subsystems.
 	DailyTokenBudget int         `json:"daily_token_budget"`
 	Learn            LearnConfig `json:"learn"`
@@ -218,17 +210,6 @@ func Default() Config {
 			Language: "sk",
 		},
 		MetricsBroadcastInterval: 30,
-		Insight: InsightConfig{
-			Enabled:  false,
-			Interval: 1,
-			LLM: LLMConfig{
-				Provider:    "",
-				Model:       "",
-				Timeout:     120,
-				MaxTokens:   16384,
-				Temperature: 0.7,
-			},
-		},
 		Wiki: WikiConfig{
 			Enabled:            false,
 			IngestOnEvent:      true,

@@ -82,3 +82,17 @@ func TestLoad_DevMode(t *testing.T) {
 		})
 	}
 }
+
+// TestLoad_IgnoresRemovedSections requires that a .stratus.json written for a build that
+// still had Insight and managed teams loads: the sections of removed features are
+// skipped, and the daily token budget under "evolution" is still honoured.
+func TestLoad_IgnoresRemovedSections(t *testing.T) {
+	cfg := loadWithJSON(t, `{
+		"insight": {"enabled": true, "interval": 3600, "max_proposals": 5},
+		"managed_team": {"enabled": true},
+		"evolution": {"daily_token_budget": 2500000}
+	}`)
+	if cfg.DailyTokenBudget != 2500000 {
+		t.Errorf("DailyTokenBudget = %d, want 2500000 from the legacy evolution key", cfg.DailyTokenBudget)
+	}
+}

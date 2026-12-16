@@ -18,12 +18,7 @@ import type {
   RulesResponse,
   RuleDef,
   PastItemsResponse,
-  InsightConfig,
   LLMConfig,
-  SolutionPattern,
-  ProblemStats,
-  KBRecommendation,
-  KBStats,
   WikiPage,
   WikiLink,
   WikiPageRef,
@@ -35,7 +30,6 @@ import type {
   Peer,
   CommsMessage,
   SendMessageResult,
-  CiFailureResponse,
 } from './types'
 
 const BASE = '/api'
@@ -118,8 +112,6 @@ export const getWorkflowAgents = (id: string) =>
   get<WorkflowAgentsResponse>(`/workflows/${encodeURIComponent(id)}/agents`)
 export const getWorkflowDenials = (id: string) =>
   get<{ denials: WorkflowDenial[] }>(`/workflows/${encodeURIComponent(id)}/denials`)
-export const getCiFailure = (branch?: string) =>
-  get<CiFailureResponse>('/integrations/github/ci/failure', branch ? { branch } : undefined)
 export const getRunSummary = (id: string) =>
   get<{ markdown: string }>(`/workflows/${encodeURIComponent(id)}/run-summary`)
 export const getRunComparison = (id: string) =>
@@ -219,29 +211,6 @@ export const deleteRule = (name: string) => del<{ status: string; name: string }
 export const getLLMConfig = () => get<LLMConfig>('/llm/config')
 export const updateLLMConfig = (cfg: LLMConfig) =>
   put<LLMConfig>('/llm/config', cfg)
-
-export const getInsightConfig = () => get<InsightConfig>('/insight/config')
-export const updateInsightConfig = (cfg: InsightConfig) =>
-  put<InsightConfig>('/insight/config', cfg)
-
-export const listKBSolutions = (params?: { problem_class?: string; repo_type?: string; min_success_rate?: number; limit?: number }) => {
-  const q = new URLSearchParams()
-  if (params?.problem_class) q.set('problem_class', params.problem_class)
-  if (params?.repo_type) q.set('repo_type', params.repo_type)
-  if (params?.min_success_rate != null) q.set('min_success_rate', String(params.min_success_rate))
-  if (params?.limit) q.set('limit', String(params.limit))
-  return get<SolutionPattern[]>(`/kb/solutions${q.toString() ? '?' + q : ''}`)
-}
-export const listKBProblems = (params?: { problem_class?: string; repo_type?: string; limit?: number }) => {
-  const q = new URLSearchParams()
-  if (params?.problem_class) q.set('problem_class', params.problem_class)
-  if (params?.repo_type) q.set('repo_type', params.repo_type)
-  if (params?.limit) q.set('limit', String(params.limit))
-  return get<ProblemStats[]>(`/kb/problems${q.toString() ? '?' + q : ''}`)
-}
-export const getKBRecommendation = (problemClass: string, repoType = '') =>
-  get<KBRecommendation>(`/kb/recommend?problem_class=${encodeURIComponent(problemClass)}&repo_type=${encodeURIComponent(repoType)}`)
-export const getKBStats = () => get<KBStats>('/kb/stats')
 
 // --- Wiki ---
 

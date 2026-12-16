@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { describe, it, expect } from 'vitest'
 import * as api from './lib/api'
+import settings from './routes/Settings.svelte?raw'
 
 // Each removal task appends the components and API calls of its feature here.
 // 9f4f9ce removed Guardian, the risk analyzer and the decision queue.
@@ -22,6 +23,9 @@ const removedComponents: string[] = [
   // The shared task board.
   'CommsTasks.svelte',
   'CommsTaskCard.svelte',
+  // The knowledge base of Insight and the GitHub CI panel.
+  'KnowledgeBase.svelte',
+  'CiFailurePanel.svelte',
 ]
 
 const removedApiExports: string[] = [
@@ -47,6 +51,13 @@ const removedApiExports: string[] = [
   'listSharedTasks',
   'createSharedTask',
   'updateSharedTask',
+  'getInsightConfig',
+  'updateInsightConfig',
+  'listKBSolutions',
+  'listKBProblems',
+  'getKBRecommendation',
+  'getKBStats',
+  'getCiFailure',
 ]
 
 describe('removed features', () => {
@@ -57,5 +68,9 @@ describe('removed features', () => {
 
   it('should export none of the removed API calls', () => {
     expect(Object.keys(api).filter((name) => removedApiExports.includes(name))).toEqual([])
+  })
+
+  it('should not show an Insight card in Settings', () => {
+    expect(settings).not.toMatch(/Insight/)
   })
 })

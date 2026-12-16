@@ -235,49 +235,7 @@ export interface LLMConfig {
   min_request_interval_ms?: number
 }
 
-export interface InsightConfig {
-  enabled: boolean
-  interval: number
-  llm: LLMConfig
-}
-
-export interface SolutionPattern {
-  id: string
-  problem_class: string
-  solution_pattern: string
-  repo_type: string
-  success_rate: number
-  occurrence_count: number
-  example_artifacts: string[]
-  confidence: number
-  first_seen: string
-  last_seen: string
-}
-
-export interface ProblemStats {
-  id: string
-  problem_class: string
-  repo_type: string
-  best_agent: string
-  best_workflow: string
-  success_rate: number
-  occurrence_count: number
-  avg_cycle_time: number
-  agents_success: Record<string, number>
-}
-
-export interface KBRecommendation {
-  solution: SolutionPattern | null
-  best_agent: string
-  agent_success_rate: number
-}
-
-export interface KBStats {
-  solution_patterns: number
-  problem_classes: number
-}
-
-// Self-Evolving System
+// Wiki
 
 export interface WikiPage {
   id: string
@@ -365,7 +323,6 @@ export interface OnboardingResult {
   tokens_used: number
   errors: string[]
   page_ids: string[]
-  asset_proposals: number
 }
 
 // Language
@@ -401,26 +358,4 @@ export interface CommsMessage {
 export interface SendMessageResult {
   message: CommsMessage
   recipients: number
-}
-
-export interface CiFailureRun {
-  run_id: number
-  url: string
-  workflow: string
-  title: string
-  head_sha: string
-  branch: string
-  conclusion: string
-  created_at: string
-}
-
-export interface CiFailureResponse {
-  available: boolean
-  reason?: string
-  note?: string
-  failure: CiFailureRun | null
-  local?: { head_sha: string; head_matches: boolean; dirty: boolean }
-  log_excerpt?: string
-  draft?: { title: string; task_text: string }
-  warnings: string[]
 }

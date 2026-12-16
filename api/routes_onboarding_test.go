@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
@@ -310,63 +307,5 @@ func TestHandleOnboardStatus_Complete(t *testing.T) {
 	}
 	if resp["result"] == nil {
 		t.Error("expected non-nil result for completed job")
-	}
-}
-
-// TestHandleProposeAssets_Success verifies that POST /api/onboarding/propose-assets
-// returns 200 with a proposals array when pointed at a Go project.
-func TestHandleProposeAssets_Success(t *testing.T) {
-	// Create a temp dir with a minimal Go project structure.
-	projectRoot := t.TempDir()
-	if err := os.WriteFile(filepath.Join(projectRoot, "go.mod"), []byte("module example.com/test\n\ngo 1.21\n"), 0644); err != nil {
-		t.Fatalf("write go.mod: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(projectRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0644); err != nil {
-		t.Fatalf("write main.go: %v", err)
-	}
-
-	s := newOnboardingServer(t, projectRoot)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/onboarding/propose-assets", nil)
-	w := httptest.NewRecorder()
-
-	s.handleProposeAssets(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d (body: %s)", w.Code, w.Body.String())
-	}
-
-	var resp map[string]any
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-
-	proposals, ok := resp["proposals"].([]any)
-	if !ok {
-		t.Fatalf("expected 'proposals' array in response, got %T: %v", resp["proposals"], resp["proposals"])
-	}
-
-	count, ok := resp["count"].(float64)
-	if !ok {
-		t.Fatalf("expected 'count' number in response, got %T", resp["count"])
-	}
-	if int(count) != len(proposals) {
-		t.Errorf("count=%d does not match len(proposals)=%d", int(count), len(proposals))
-	}
-
-	// Verify at least one proposal has type starting with "asset."
-	found := false
-	for _, p := range proposals {
-		pm, ok := p.(map[string]any)
-		if !ok {
-			continue
-		}
-		if typ, ok := pm["type"].(string); ok && strings.HasPrefix(typ, "asset.") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Error("expected at least one proposal with type starting with 'asset.'")
 	}
 }

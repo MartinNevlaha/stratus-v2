@@ -26,7 +26,6 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/events"
 	"github.com/MartinNevlaha/stratus-v2/hooks"
-	"github.com/MartinNevlaha/stratus-v2/insight"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/onboarding"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/prompts"
@@ -167,45 +166,6 @@ func (e *llmAutodocEnricher) Enrich(ctx context.Context, w *orchestration.Workfl
 	return resp.Content, nil
 }
 
-type insightArtifactAdapter struct {
-	insight *insight.Engine
-}
-
-func (a *insightArtifactAdapter) Build(ctx context.Context, workflowID string) (*orchestration.LearnArtifact, error) {
-	artifact, err := a.insight.ArtifactBuilder().Build(ctx, workflowID)
-	if err != nil {
-		return nil, err
-	}
-	if artifact == nil {
-		return nil, nil
-	}
-	return &orchestration.LearnArtifact{
-		ID:              artifact.ID,
-		WorkflowID:      artifact.WorkflowID,
-		TaskType:        string(artifact.TaskType),
-		WorkflowType:    artifact.WorkflowType,
-		RepoType:        string(artifact.RepoType),
-		ProblemClass:    string(artifact.ProblemClass),
-		AgentsUsed:      artifact.AgentsUsed,
-		RootCause:       artifact.RootCause,
-		SolutionPattern: artifact.SolutionPattern,
-		FilesChanged:    artifact.FilesChanged,
-		ReviewResult:    string(artifact.ReviewResult),
-		CycleTimeMin:    artifact.CycleTimeMin,
-		Success:         artifact.Success,
-		Metadata:        artifact.Metadata,
-		CreatedAt:       artifact.CreatedAt,
-	}, nil
-}
-
-type insightKnowledgeAdapter struct {
-	insight *insight.Engine
-}
-
-func (a *insightKnowledgeAdapter) RunAnalysis(ctx context.Context) error {
-	return a.insight.KnowledgeEngine().RunAnalysis(ctx)
-}
-
 func cmdServe() {
 	cfg := config.Load()
 	database := mustOpenDB(cfg)
@@ -221,8 +181,7 @@ func cmdServe() {
 	coord := orchestration.NewCoordinator(database)
 	coord.SetWikiStore(database)
 	// The event bus is always created: the coordinator and the dashboard's
-	// prefetcher use it regardless of the Insight toggle, and no-op cost is
-	// negligible when nobody subscribes.
+	// prefetcher use it, and the no-op cost is negligible when nobody subscribes.
 	eventBus := events.NewInMemoryBus(1000)
 	coord.SetEventBus(eventBus)
 	vexorClient := vexor.New(cfg.Vexor.BinaryPath, cfg.Vexor.Model, cfg.Vexor.TimeoutSec, cfg.Vexor.IndexTimeoutSec).WithRoot(cfg.ProjectRoot)
@@ -242,31 +201,11 @@ func cmdServe() {
 		skippedFiles = cfg.SyncState.SkippedFiles
 	}
 
-	// Resolve LLM configs: top-level → subsystem-specific overrides
-	cfg.Insight.LLM = config.ResolveLLMConfig(cfg.LLM, cfg.Insight.LLM)
 	cfg.STT.Model = normalizeSTTModel(cfg.STT.Model)
 
-	// Initialize Insight engine
-	var insightEngine *insight.Engine
-	var insightCancel context.CancelFunc
-	if cfg.Insight.Enabled {
-		insightEngine = insight.NewEngineWithFullConfig(database, cfg.Insight, cfg.Wiki, cfg.DailyTokenBudget, cfg.Language)
-		if eventBus != nil {
-			insightEngine.SetEventBus(eventBus)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		insightCancel = cancel
-		if err := insightEngine.Start(ctx); err != nil {
-			log.Printf("warning: failed to start Insight engine: %v", err)
-		}
-	}
-
-	srv := api.NewServer(database, coord, vexorClient, hub, termMgr, cfg.ProjectRoot, cfg.STT.Endpoint, cfg.STT.Model, staticFS, Version, syncedVersion, skippedFiles, insightEngine, &cfg)
+	srv := api.NewServer(database, coord, vexorClient, hub, termMgr, cfg.ProjectRoot, cfg.STT.Endpoint, cfg.STT.Model, staticFS, Version, syncedVersion, skippedFiles, &cfg)
 	if eventBus != nil {
 		srv.SetEventBus(eventBus)
-	}
-	if insightEngine != nil {
-		srv.SetProductIntelligenceEngine(insightEngine.ProductIntelligence())
 	}
 
 	// bgCtx stops the background loops started below on shutdown.
@@ -314,14 +253,8 @@ func cmdServe() {
 		}
 	}
 
-	if insightEngine != nil {
-		coord.SetArtifactBuilder(&insightArtifactAdapter{insight: insightEngine})
-		coord.SetKnowledgeEngine(&insightKnowledgeAdapter{insight: insightEngine})
-		log.Printf("learn pipeline: wired artifact builder + knowledge engine")
-	}
-
-	// Always wire the summary-event sink so pipeline outcomes show up in the
-	// workflow timeline regardless of whether insight is enabled.
+	// Wire the summary-event sink so pipeline outcomes show up in the workflow
+	// timeline.
 	coord.SetLearnEventStore(database)
 	if cfg.Learn.PipelineTimeoutSec > 0 {
 		coord.SetLearnPipelineTimeout(time.Duration(cfg.Learn.PipelineTimeoutSec) * time.Second)
@@ -375,12 +308,6 @@ func cmdServe() {
 		bgCancel()
 		if wikiHost != nil {
 			wikiHost.Stop()
-		}
-		if insightEngine != nil {
-			insightEngine.Stop()
-		}
-		if insightCancel != nil {
-			insightCancel()
 		}
 		if eventBus != nil {
 			eventBus.Close()

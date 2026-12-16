@@ -40,6 +40,23 @@ var removedRoutes = []struct{ method, path string }{
 	{"GET", "/api/shared-tasks"},
 	{"POST", "/api/shared-tasks"},
 	{"PATCH", "/api/shared-tasks/1"},
+	// Insight and its LLM connection test.
+	{"GET", "/api/insight/config"},
+	{"PUT", "/api/insight/config"},
+	{"GET", "/api/insight/proposals"},
+	{"POST", "/api/insight/proposals"},
+	{"POST", "/api/insight/llm/test"},
+	// Product intelligence.
+	{"GET", "/api/pi/projects"},
+	{"POST", "/api/pi/projects"},
+	{"GET", "/api/pi/dashboard"},
+	// The knowledge base.
+	{"GET", "/api/kb/solutions"},
+	{"GET", "/api/kb/stats"},
+	// The GitHub CI panel.
+	{"GET", "/api/integrations/github/ci/failure"},
+	// Asset proposals of onboarding.
+	{"POST", "/api/onboarding/propose-assets"},
 }
 
 const testIndexHTML = "<!doctype html><title>stratus</title>"
@@ -57,7 +74,7 @@ func newRoutedTestHandler(t *testing.T) http.Handler {
 	cfg.DataDir = root
 	static := fstest.MapFS{"index.html": {Data: []byte(testIndexHTML)}}
 	srv := NewServer(database, orchestration.NewCoordinator(database), vexor.New("stratus-no-vexor", "", 1, 1),
-		NewHub(), terminal.NewManager(), root, "", "", static, "test", "test", nil, nil, &cfg)
+		NewHub(), terminal.NewManager(), root, "", "", static, "test", "test", nil, &cfg)
 	return srv.Handler()
 }
 

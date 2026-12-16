@@ -32,7 +32,7 @@ Explain the architectural concept of "$ARGUMENTS".
 5. **Highlight risks and constraints**
    - Known limitations of this design
    - Things that must stay true for the design to hold
-   - Areas under active evolution
+   - Areas under active development
 
 ## Output Format
 
