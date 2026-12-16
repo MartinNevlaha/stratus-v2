@@ -546,7 +546,7 @@ GOOS=darwin GOARCH=arm64 go build -o stratus-darwin-arm64 ./cmd/stratus
 
 Use `stratus init --target codex` to add the standalone Codex adapter, including to an existing Stratus project. Update its resources with `stratus refresh --target codex`. Both commands preserve shared configuration and customized Codex instructions, including when init is called with `--force`.
 
-Run `stratus serve` in the project and open it in Codex. Review its project MCP and hook definitions through Codex's normal trust flow. To connect an existing desktop chat, follow [Attach an existing Codex chat](#attach-an-existing-codex-chat). The adapter stores its files under `.codex/` and sync metadata in `.stratus.json`.
+Run `stratus serve` in the project and open it in Codex. Review its project MCP and hook definitions through Codex's normal trust flow. The adapter stores its files under `.codex/` and sync metadata in `.stratus.json`.
 
 Open `http://localhost:<configured-port>/?view=dashboard` in Codex's native browser for status without an embedded terminal. Obtain the port with `stratus port`. Native instructions live under `.codex/stratus/`. SessionStart supplies the native session ID for workflow registration; use `bind_workflow_session` to continue a Codex-owned workflow in a new session.
 

@@ -62,6 +62,11 @@ func TestRemovedRoutes_AreNotServed(t *testing.T) {
 			if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
 				t.Errorf("%s %s answered %d, want 404 or 405", rt.method, rt.path, rec.Code)
 			}
+			// A handler may answer 404 too ("workflow not found" for an unknown ID), so a
+			// 404 only proves the route is gone when it is the generic unknown-path answer.
+			if body := strings.TrimSpace(rec.Body.String()); rec.Code == http.StatusNotFound && body != `{"error":"not found"}` {
+				t.Errorf("%s %s answered 404 with %q, want the generic {\"error\":\"not found\"} of an unrouted path", rt.method, rt.path, body)
+			}
 		})
 	}
 }
