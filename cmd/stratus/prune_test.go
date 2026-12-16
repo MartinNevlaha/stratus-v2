@@ -238,6 +238,24 @@ func TestShippedAssets_CoversEveryEmbeddedTree(t *testing.T) {
 			t.Errorf("shippedAssets() lacks %s", key)
 		}
 	}
+	// Every root shippedAssets walks must contribute at least one key; a tree
+	// that goes missing from the list makes prune delete its installed files.
+	// A task that removes a root from the walk removes it here too.
+	for _, root := range []string{
+		"skills", "agents", "rules", "mods", "codex-assets",
+		"agents-opencode", "commands-opencode", "plugins-opencode", "prompts-opencode",
+	} {
+		var found bool
+		for key := range got {
+			if strings.HasPrefix(key, root+"/") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("shippedAssets() has no key under %s/", root)
+		}
+	}
 }
 
 func TestShippedAssets_CoversDotDirectoriesOfMods(t *testing.T) {

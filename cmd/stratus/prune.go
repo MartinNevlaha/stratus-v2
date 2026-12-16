@@ -51,14 +51,18 @@ func shippedAssets() map[string]bool {
 		{pluginsOpenCodeFS, "plugins-opencode"},
 		{promptsOpenCodeFS, "prompts-opencode"},
 	} {
-		// The walk only fails on a corrupt embed; a partial list is then still safe,
-		// because pruning deletes only files that are missing from it.
-		_ = fs.WalkDir(tree.fsys, tree.root, func(p string, d fs.DirEntry, err error) error {
+		// A walk error means the root does not match its embed (a typo or a rename).
+		// Carrying on would drop the whole tree from the list, and pruneRemovedAssets
+		// would then delete every pristine installed copy of it: fail closed.
+		err := fs.WalkDir(tree.fsys, tree.root, func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {
 				shipped[p] = true
 			}
 			return err
 		})
+		if err != nil {
+			panic(fmt.Sprintf("shippedAssets: walk embedded tree %q: %v", tree.root, err))
+		}
 	}
 	return shipped
 }
