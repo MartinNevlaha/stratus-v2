@@ -89,7 +89,7 @@ type WikiLink struct {
 type WikiPageRef struct {
 	ID         string `json:"id"`
 	PageID     string `json:"page_id"`
-	SourceType string `json:"source_type"` // event
+	SourceType string `json:"source_type"` // file | youtube | url from ingest; synthesis keeps the type its page cites
 	SourceID   string `json:"source_id"`
 	Excerpt    string `json:"excerpt"`
 	CreatedAt  string `json:"created_at"`

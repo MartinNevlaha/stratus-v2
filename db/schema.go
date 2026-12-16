@@ -291,7 +291,7 @@ CREATE TABLE IF NOT EXISTS llm_token_usage (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_usage_date_sub
     ON llm_token_usage(date, subsystem);
 
--- Workflow agents: subagents observed by hooks inside spec/bug/e2e workflows
+-- Workflow agents: subagents observed by hooks inside spec/bug workflows
 CREATE TABLE IF NOT EXISTS workflow_agents (
  review_generation INTEGER NOT NULL DEFAULT 0,
     native_agent_id TEXT NOT NULL DEFAULT '',

@@ -118,7 +118,7 @@ func registerCommsTools(s *Server, apiBase string, httpClient *http.Client, mapS
 		Name: "message_send",
 		Description: "Send a message to another agent session or the user. " +
 			"`to` is a peer handle (see peers_list), a runtime name (claude-code or codex: every active session of that runtime except you), '*' (all active sessions except you) or 'user' (shown in the dashboard only). " +
-			"`kind` is text (default), done (you finished what was asked), question (you need an answer). " +
+			"`kind` is text (default), done (you finished what was asked), or question (you need an answer). " +
 			"Replies arrive in the recipient's inbox; use message_inbox or message_wait to read yours.",
 		InputSchema: obj(sessionField,
 			req("to", "string", "Handle, runtime name, '*' or 'user'"),

@@ -271,6 +271,7 @@ GET    /api/workflows/{id}/dispatch      Dispatch info for MCP
 GET    /api/retrieve                     Semantic search (auto-routed code/governance)
 GET    /api/retrieve/status              Index freshness and backend availability
 POST   /api/retrieve/index               Trigger re-index of governance docs
+POST   /api/retrieve/vexor-index         Start a Vexor index run now (202; 409 while one runs)
 ```
 
 ### Analytics
@@ -375,7 +376,7 @@ config/             Config loading (.stratus.json + env overrides)
 db/                 SQLite wrapper — all queries in one package
 orchestration/      Pure phase state machine (spec + bug workflows)
 api/                HTTP server, all REST routes, WebSocket hub, SPA handler
-mcp/                MCP stdio server (JSON-RPC, 25 tools) — thin HTTP proxy
+mcp/                MCP stdio server (JSON-RPC, 22 tools) — thin HTTP proxy
 hooks/              Hook handlers: phase_guard, workflow_existence_guard, delegation_guard, bash_write_guard, watcher, session_start
 terminal/           PTY session management + WebSocket I/O (creack/pty + xterm.js)
 vexor/              CLI wrapper for Vexor code embedding

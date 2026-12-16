@@ -28,7 +28,7 @@ type LearnPipelineDeps struct {
 
 type stepStatus struct {
 	name   string
-	state  string // ok | skipped | failed | disabled
+	state  string // ok | failed | disabled
 	detail string
 }
 

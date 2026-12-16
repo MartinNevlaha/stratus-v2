@@ -7,8 +7,8 @@ import (
 )
 
 // validateLLMConfig checks LLM config bounds. If allowEmpty is true, a fully
-// zero-valued LLMConfig passes (used for subsystem overrides that defer to
-// the global LLM). Otherwise Provider and Model must be non-empty.
+// zero-valued LLMConfig passes (the top-level llm may be left unset).
+// Otherwise Provider and Model must be non-empty.
 func validateLLMConfig(c config.LLMConfig, allowEmpty bool) error {
 	isZero := c.Provider == "" && c.Model == "" && c.BaseURL == "" &&
 		c.APIKey == "" && c.Timeout == 0 && c.MaxTokens == 0 &&
