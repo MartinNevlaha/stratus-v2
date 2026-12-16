@@ -1,6 +1,7 @@
 # Stratus ako natívna appka: upratanie, okno pre všetky projekty a dynamický flow
 
-Dátum: 2026-12-16. Stav: návrh čaká na schválenie používateľom.
+Dátum: 2026-12-16. Stav: používateľ návrh schválil 2026-12-16. Plány sa píšu po etapách,
+prvý je pre etapu 1.
 Nadväzuje na vydanie v0.25.1, v ktorom Stratus počúva len na tomto počítači.
 Nahrádza neúspešný pokus z vetvy `v3`.
 
