@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { searchEvents, getTimeline } from '$lib/api'
   import type { Event } from '$lib/types'
-  import SttButton from '../components/SttButton.svelte'
+  import SttButton from './SttButton.svelte'
 
   let query = $state('')
   let results = $state<Event[]>([])

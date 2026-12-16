@@ -330,7 +330,6 @@ export type Language = 'sk' | 'en'
 
 // Comms: cross-runtime agent messaging
 export type CommsRuntime = 'claude-code' | 'codex'
-export type MessageKind = 'text' | 'done' | 'question'
 
 export interface Peer {
   session_key: string
@@ -349,7 +348,7 @@ export interface CommsMessage {
   from_handle: string
   from_runtime: string
   to: string
-  kind: MessageKind
+  kind: string // the server still lists old messages with removed kinds
   body: string
   created_at: string
   recipients?: string[]
@@ -358,4 +357,15 @@ export interface CommsMessage {
 export interface SendMessageResult {
   message: CommsMessage
   recipients: number
+}
+
+// GET /api/retrieve/status, vexor_index (api.VexorIndexStatus); also the vexor_index WebSocket event
+export interface VexorIndexStatus {
+  indexing: boolean
+  pending: boolean // files changed since the last run started
+  last_started_at?: string
+  last_duration_ms?: number
+  last_error?: string
+  next_run_at?: string // only while pending
+  interval_min: number
 }

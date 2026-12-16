@@ -2,7 +2,7 @@ import type { DashboardState, Language, VersionInfo } from './types'
 import { getDashboardState, getLanguage, getVersion, triggerUpdate } from './api'
 import { wsClient } from './ws'
 
-export type TabId = 'overview' | 'agents' | 'comms' | 'memory' | 'retrieval' | 'wiki' | 'settings' | 'terminal'
+export type TabId = 'overview' | 'agents' | 'team' | 'wiki' | 'settings' | 'terminal'
 
 interface AppState {
   dashboard: DashboardState | null
@@ -41,11 +41,15 @@ export function dismissToast(id: number) {
 }
 
 const TAB_KEY = 'stratus-active-tab'
-const TAB_IDS: TabId[] = ['overview', 'agents', 'comms', 'memory', 'retrieval', 'wiki', 'settings', 'terminal']
+const TAB_IDS: TabId[] = ['overview', 'agents', 'team', 'wiki', 'settings', 'terminal']
 
-function loadActiveTab(): TabId {
+// Tabs that were merged into another one; a remembered ID still opens the new home.
+const MOVED_TABS: Record<string, TabId> = { memory: 'wiki', retrieval: 'wiki', comms: 'team' }
+
+export function loadActiveTab(): TabId {
   try {
     const saved = localStorage.getItem(TAB_KEY)
+    if (saved && saved in MOVED_TABS) return MOVED_TABS[saved]
     if (saved && (TAB_IDS as string[]).includes(saved)) return saved as TabId
   } catch {
     // storage unavailable: use the default tab

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { retrieve, triggerReIndex } from '$lib/api'
   import { appState } from '$lib/store'
-  import SttButton from '../components/SttButton.svelte'
+  import SttButton from './SttButton.svelte'
   import type { SearchResult } from '$lib/types'
 
   let query = $state('')

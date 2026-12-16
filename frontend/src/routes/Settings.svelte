@@ -10,6 +10,7 @@
   } from '$lib/api'
   import type { Language, LLMConfig, WikiConfig } from '$lib/types'
   import { appState } from '$lib/store.svelte'
+  import VexorIndexStatus from '../components/VexorIndexStatus.svelte'
 
   const emptyLLM = (): LLMConfig => ({
     provider: '',
@@ -153,6 +154,15 @@
       {#if langSaveError}
         <span class="err-msg">{langSaveError}</span>
       {/if}
+    </section>
+
+    <section class="card">
+      <h3>Code index (Vexor)</h3>
+      <p class="section-desc">
+        Vexor indexes the project's code for semantic search. Changed files are reindexed in the background,
+        at most once per interval.
+      </p>
+      <VexorIndexStatus />
     </section>
 
     <section class="card">

@@ -29,6 +29,7 @@ import type {
   OnboardingProgress,
   Peer,
   CommsMessage,
+  VexorIndexStatus,
   SendMessageResult,
 } from './types'
 
@@ -102,9 +103,16 @@ export const retrieve = (q: string, corpus?: string, topK = 10) =>
   })
 
 export const getRetrieveStatus = () =>
-  get<{ vexor_available: boolean; governance_available: boolean; governance_stats: unknown }>('/retrieve/status')
+  get<{
+    vexor_available: boolean
+    vexor_index: VexorIndexStatus
+    governance_available: boolean
+    governance_stats: unknown
+  }>('/retrieve/status')
 
 export const triggerReIndex = () => post<{ status: string }>('/retrieve/index')
+
+export const triggerVexorIndex = () => post<VexorIndexStatus>('/retrieve/vexor-index')
 
 // Workflows
 export const listWorkflows = () => get<WorkflowState[]>('/workflows')

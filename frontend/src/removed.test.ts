@@ -26,6 +26,10 @@ const removedComponents: string[] = [
   // The knowledge base of Insight and the GitHub CI panel.
   'KnowledgeBase.svelte',
   'CiFailurePanel.svelte',
+  // The old top-level tabs: Memory and Retrieve moved into Wiki, Comms became Tím.
+  'Comms.svelte',
+  'Memory.svelte',
+  'Retrieval.svelte',
 ]
 
 const removedApiExports: string[] = [
