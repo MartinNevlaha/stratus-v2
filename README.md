@@ -318,7 +318,8 @@ WS     /api/terminal/ws        PTY terminal I/O
   "vexor": {
     "binary_path": "vexor",
     "model": "nomic-embed-text-v1.5",
-    "timeout_sec": 15
+    "timeout_sec": 15,
+    "index_interval_min": 30
   },
   "stt": {
     "endpoint": "http://localhost:8011",
@@ -329,6 +330,8 @@ WS     /api/terminal/ws        PTY terminal I/O
 ```
 
 Environment overrides: `STRATUS_PORT`, `STRATUS_DATA_DIR`.
+
+**Vexor indexing.** Vexor reindexes the whole project, so Stratus does not run it after every edit. When files change, it reindexes at most once per `vexor.index_interval_min` minutes (default 30; the first run comes at least one interval after the server starts), and only when something changed. The run uses idle priority (`ionice -c 3` and `nice -n 19` when they are installed), and a run that exceeds `vexor.index_timeout_sec` is killed together with its child processes. A failed run is retried after the next interval and its error shows in the status. To reindex at once, call `POST /api/retrieve/vexor-index` (202 when the run starts, 409 while a run is going, 503 when Vexor is not installed). `GET /api/retrieve/status` reports the state under `vexor_index`.
 
 ---
 

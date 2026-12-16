@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -93,9 +94,26 @@ func (c *Client) Search(query string, topK int, mode string) ([]Result, error) {
 	return parsePorcelain(string(out)), nil
 }
 
-// Index runs a full project reindex. The paths argument is accepted for API
-// compatibility but ignored — vexor index does not support incremental
-// file-level indexing.
+// indexCommand wraps the vexor index command in the idle-priority tools that
+// are on PATH: ionice (idle I/O class) and nice (lowest CPU priority). It
+// returns the program to run and its arguments.
+func indexCommand(binary string, args []string, lookPath func(string) (string, error)) (name string, argv []string) {
+	_, errIonice := lookPath("ionice")
+	_, errNice := lookPath("nice")
+	switch {
+	case errIonice == nil && errNice == nil:
+		return "ionice", append([]string{"-c", "3", "nice", "-n", "19", binary}, args...)
+	case errNice == nil:
+		return "nice", append([]string{"-n", "19", binary}, args...)
+	default:
+		return binary, args
+	}
+}
+
+// Index runs a full project reindex at idle priority. The paths argument is
+// accepted for API compatibility but ignored — vexor index does not support
+// incremental file-level indexing. The command runs in its own process group
+// so that the timeout stops it together with everything it started.
 func (c *Client) Index(_ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), c.indexTimeout)
 	defer cancel()
@@ -104,7 +122,13 @@ func (c *Client) Index(_ []string) error {
 	if c.root != "" {
 		args = append(args, "--path", c.root)
 	}
-	cmd := exec.CommandContext(ctx, c.binaryPath, args...)
+	name, argv := indexCommand(c.binaryPath, args, exec.LookPath)
+	cmd := exec.CommandContext(ctx, name, argv...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 5 * time.Second
 	if out, err := cmd.CombinedOutput(); err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("vexor index timeout after %v", c.indexTimeout)

@@ -134,8 +134,13 @@ func (s *Server) handleRetrieve(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRetrieveStatus(w http.ResponseWriter, r *http.Request) {
 	stats, _ := s.db.GovernanceStats()
 	wikiCount, _ := s.db.WikiPageCount()
+	var indexStatus VexorIndexStatus
+	if s.indexSched != nil {
+		indexStatus = s.indexSched.Status()
+	}
 	json200(w, map[string]any{
 		"vexor_available":      s.vexor.Available(),
+		"vexor_index":          indexStatus,
 		"governance_available": true,
 		"wiki_available":       wikiCount > 0,
 		"wiki_page_count":      wikiCount,
@@ -162,6 +167,21 @@ func (s *Server) handleMarkDirty(w http.ResponseWriter, r *http.Request) {
 	}
 	s.markDirty(body.Paths)
 	json200(w, map[string]any{"status": "queued", "count": len(body.Paths)})
+}
+
+// handleVexorIndexNow starts a Vexor reindex at once ("Reindex now").
+func (s *Server) handleVexorIndexNow(w http.ResponseWriter, r *http.Request) {
+	if s.indexSched == nil || !s.vexor.Available() {
+		jsonErr(w, http.StatusServiceUnavailable, "vexor is not available")
+		return
+	}
+	if !s.indexSched.IndexNow() {
+		jsonErr(w, http.StatusConflict, "an index run is already going")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(s.indexSched.Status())
 }
 
 func truncate(s string, n int) string {

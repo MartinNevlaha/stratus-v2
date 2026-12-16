@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 // TestConfig_LanguageDefault verifies that the default language is "en".
@@ -94,5 +95,21 @@ func TestLoad_IgnoresRemovedSections(t *testing.T) {
 	}`)
 	if cfg.DailyTokenBudget != 2500000 {
 		t.Errorf("DailyTokenBudget = %d, want 2500000 from the legacy evolution key", cfg.DailyTokenBudget)
+	}
+}
+
+func TestVexorConfig_IndexIntervalDefaults(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, n := range []int{0, -5} {
+		got := VexorConfig{IndexIntervalMin: n}.IndexInterval()
+		if got != 30*time.Minute {
+			t.Errorf("IndexIntervalMin=%d: IndexInterval() = %v, want 30m", n, got)
+		}
+	}
+	if got := (VexorConfig{IndexIntervalMin: 7}).IndexInterval(); got != 7*time.Minute {
+		t.Errorf("IndexIntervalMin=7: IndexInterval() = %v, want 7m", got)
+	}
+	if got := Default().Vexor.IndexIntervalMin; got != 30 {
+		t.Errorf("Default().Vexor.IndexIntervalMin = %d, want 30", got)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -51,9 +50,7 @@ type Server struct {
 	vaultSync     *wiki_engine.VaultSync
 	vaultSyncMu   sync.RWMutex // guards vaultSync (rebuilt when vault_path changes)
 
-	dirtyFiles map[string]struct{}
-	dirtyMu    sync.Mutex
-	dirtyCh    chan struct{}
+	indexSched *indexScheduler // runs the Vexor reindex at most once per interval
 
 	updateMu  sync.Mutex
 	rebuildMu sync.Mutex
@@ -94,10 +91,13 @@ func NewServer(
 		skippedFiles:  skippedFiles,
 		cfg:           cfg,
 		vaultSync:     newVaultSyncForConfig(cfg, database),
-		dirtyFiles:    make(map[string]struct{}),
-		dirtyCh:       make(chan struct{}, 1),
 	}
-	go s.indexWorker()
+	s.indexSched = newIndexScheduler(
+		cfg.Vexor.IndexInterval(),
+		func(context.Context) error { return s.vexor.Index(nil) },
+		func(st VexorIndexStatus) { s.hub.BroadcastJSON("vexor_index", st) },
+	)
+	go s.indexSched.Run(context.Background())
 	return s
 }
 
@@ -152,17 +152,13 @@ func (s *Server) SetLLMClient(c insightllm.Client) {
 	s.llmClient = c
 }
 
-// markDirty adds file paths to the dirty set and signals the index worker.
-func (s *Server) markDirty(paths []string) {
-	s.dirtyMu.Lock()
-	for _, p := range paths {
-		s.dirtyFiles[p] = struct{}{}
+// markDirty tells the index scheduler that files changed. The scheduler decides
+// when to reindex; paths are not tracked because vexor reindexes the whole project.
+func (s *Server) markDirty(_ []string) {
+	if s.indexSched == nil || !s.vexor.Available() {
+		return
 	}
-	s.dirtyMu.Unlock()
-	select {
-	case s.dirtyCh <- struct{}{}:
-	default:
-	}
+	s.indexSched.MarkDirty()
 }
 
 func (s *Server) emitEvent(eventType events.EventType, source string, payload map[string]any) {
@@ -179,68 +175,6 @@ func (s *Server) SetEventBus(bus events.EventBus) {
 	s.eventBus = bus
 	if bus != nil {
 		bus.Subscribe(newPrefetcher(s).handleEvent)
-	}
-}
-
-func (s *Server) indexWorker() {
-	const quietPeriod = 5 * time.Second
-	const maxBatch = 20
-	const maxBackoff = 30 * time.Minute
-
-	var consecutiveErrors int
-
-	for {
-		<-s.dirtyCh
-
-		if consecutiveErrors > 0 {
-			backoff := time.Duration(1<<min(consecutiveErrors, 5)) * time.Minute
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
-			log.Printf("vexor reindex: backing off %v after %d consecutive errors", backoff, consecutiveErrors)
-			select {
-			case <-time.After(backoff):
-			case <-s.dirtyCh:
-			}
-		}
-
-		timer := time.NewTimer(quietPeriod)
-	debounce:
-		for {
-			select {
-			case <-s.dirtyCh:
-				if !timer.Stop() {
-					<-timer.C
-				}
-				timer.Reset(quietPeriod)
-			case <-timer.C:
-				break debounce
-			}
-		}
-
-		s.dirtyMu.Lock()
-		files := make([]string, 0, len(s.dirtyFiles))
-		for f := range s.dirtyFiles {
-			files = append(files, f)
-		}
-		s.dirtyFiles = make(map[string]struct{})
-		s.dirtyMu.Unlock()
-
-		if len(files) == 0 || !s.vexor.Available() {
-			continue
-		}
-		if len(files) > maxBatch {
-			files = nil
-		}
-		if err := s.vexor.Index(files); err != nil {
-			consecutiveErrors++
-			log.Printf("vexor reindex: %v (error %d/%d)", err, consecutiveErrors, 5)
-		} else {
-			if consecutiveErrors > 0 {
-				log.Printf("vexor reindex: recovered after %d errors", consecutiveErrors)
-			}
-			consecutiveErrors = 0
-		}
 	}
 }
 
@@ -278,6 +212,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/retrieve/status", s.handleRetrieveStatus)
 	mux.HandleFunc("POST /api/retrieve/index", s.handleReIndex)
 	mux.HandleFunc("POST /api/retrieve/dirty", s.handleMarkDirty)
+	mux.HandleFunc("POST /api/retrieve/vexor-index", s.handleVexorIndexNow)
 
 	// Orchestration
 	mux.HandleFunc("GET /api/past", s.handleListPast)

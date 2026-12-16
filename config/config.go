@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Sentinel errors for config validation.
@@ -175,6 +176,17 @@ type VexorConfig struct {
 	Model           string `json:"model"`
 	TimeoutSec      int    `json:"timeout_sec"`
 	IndexTimeoutSec int    `json:"index_timeout_sec"`
+	// IndexIntervalMin is the shortest time between two automatic reindex runs.
+	IndexIntervalMin int `json:"index_interval_min"`
+}
+
+// IndexInterval returns the shortest time between two automatic reindex runs;
+// 30 minutes when IndexIntervalMin is not positive.
+func (c VexorConfig) IndexInterval() time.Duration {
+	if c.IndexIntervalMin <= 0 {
+		return 30 * time.Minute
+	}
+	return time.Duration(c.IndexIntervalMin) * time.Minute
 }
 
 type STTConfig struct {
@@ -199,10 +211,11 @@ func Default() Config {
 			MaxRetries:  3,
 		},
 		Vexor: VexorConfig{
-			BinaryPath:      "vexor",
-			Model:           "nomic-embed-text-v1.5",
-			TimeoutSec:      15,
-			IndexTimeoutSec: 600,
+			BinaryPath:       "vexor",
+			Model:            "nomic-embed-text-v1.5",
+			TimeoutSec:       15,
+			IndexTimeoutSec:  600,
+			IndexIntervalMin: 30,
 		},
 		STT: STTConfig{
 			Endpoint: "http://localhost:8011",
