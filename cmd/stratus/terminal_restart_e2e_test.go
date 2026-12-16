@@ -150,8 +150,11 @@ func TestTerminal_SurvivesServerRestart(t *testing.T) {
 	sendTerminal(t, c2, "input", map[string]string{"id": "t-e2e", "data": "exit\n"})
 	readUntilExit(t, c2)
 	stop(servers[len(servers)-1])
-	if left, err := os.ReadDir(ptyDir); err != nil || len(left) != 0 {
-		t.Errorf("holder files left after the shell exited: %v (%v)", left, err)
+	// The folder's lock file stays; the holder's files must be gone.
+	for _, pattern := range []string{"*.sock", "*.log"} {
+		if left, _ := filepath.Glob(filepath.Join(ptyDir, pattern)); len(left) != 0 {
+			t.Errorf("holder files left after the shell exited: %v", left)
+		}
 	}
 }
 

@@ -347,6 +347,39 @@ func TestManager_ReattachesAfterRestart(t *testing.T) {
 	waitDone(t, s2)
 }
 
+func TestNewManager_RefusesDirInUse(t *testing.T) {
+	m1 := newTestManager(t)
+	s1, err := m1.Create("t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out recorder
+	s1.Attach(out.write)
+
+	if m, err := NewManager(m1.dir); err == nil {
+		m.Disconnect()
+		t.Fatal("NewManager accepted a folder that another manager holds")
+	} else if !strings.Contains(err.Error(), "already running") || !strings.Contains(err.Error(), m1.dir) {
+		t.Fatalf("NewManager = %v, want an error that another server runs for %s", err, m1.dir)
+	}
+	// The refused manager said no hello: m1 still has the terminal.
+	if err := s1.Write([]byte("echo still-mine\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return printed("still-mine")(out.String()) })
+
+	m1.Disconnect()
+	waitDone(t, s1)
+	m2, err := NewManager(m1.dir)
+	if err != nil {
+		t.Fatalf("NewManager after Disconnect: %v", err)
+	}
+	defer m2.Disconnect()
+	if s2, ok := m2.Get("t1"); !ok || s2.PID() != s1.PID() {
+		t.Fatal("the next manager did not get terminal t1")
+	}
+}
+
 func TestNewManager_RemovesStaleSocket(t *testing.T) {
 	dir := shortTempDir(t)
 	sock := SocketPath(dir, "t1")
@@ -419,8 +452,10 @@ func TestManager_CreateRejectsInvalidID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("holder files for invalid ids: %v", entries)
+	for _, e := range entries {
+		if e.Name() != lockName {
+			t.Fatalf("holder files for invalid ids: %v", entries)
+		}
 	}
 }
 

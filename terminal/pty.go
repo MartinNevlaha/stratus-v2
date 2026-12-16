@@ -26,13 +26,16 @@ const (
 	startTimeout = 3 * time.Second
 	// dialInterval is how often Create dials a holder that is starting.
 	dialInterval = 20 * time.Millisecond
+	// lockName is the file in the folder that the manager holds a flock on.
+	lockName = "server.lock"
 )
 
 // Manager runs the terminals of one project. Each terminal is a holder process
 // (`stratus pty-host`, see RunHost) with its socket in the manager's folder, so
 // its shell outlives the server, and the next server attaches to it again.
 type Manager struct {
-	dir string
+	dir  string
+	lock *os.File // holds the folder's flock until Disconnect
 	// hostCmd returns the command that runs the holder of id on socket.
 	hostCmd func(socket, id string) *exec.Cmd
 
@@ -43,9 +46,11 @@ type Manager struct {
 }
 
 // NewManager returns the manager of the terminals whose holder sockets are in
-// dir. It makes dir a private folder, removes sockets nobody listens on, and
-// registers every live holder that speaks protocol v1 as a detached session.
-// It never ends a holder.
+// dir. It makes dir a private folder and takes its lock, which fails while
+// another manager holds it, so a second server for the project cannot take the
+// terminals over. It then removes sockets nobody listens on, and registers
+// every live holder that speaks protocol v1 as a detached session. It never
+// ends a holder.
 func NewManager(dir string) (*Manager, error) {
 	if n := len(SocketPath(dir, "x")); n > maxSocketPath {
 		return nil, fmt.Errorf("terminal folder %s: socket paths of %d bytes, the limit is %d", dir, n, maxSocketPath)
@@ -57,8 +62,13 @@ func NewManager(dir string) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("terminal manager: locate the stratus binary: %w", err)
 	}
+	lock, err := lockDir(dir)
+	if err != nil {
+		return nil, err
+	}
 	m := &Manager{
-		dir: dir,
+		dir:  dir,
+		lock: lock,
 		hostCmd: func(socket, id string) *exec.Cmd {
 			return exec.Command(exe, "pty-host", "--socket", socket, "--id", id)
 		},
@@ -66,6 +76,7 @@ func NewManager(dir string) (*Manager, error) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		_ = lock.Close() // closing releases the lock
 		return nil, fmt.Errorf("read terminal folder: %w", err)
 	}
 	for _, e := range entries {
@@ -105,6 +116,24 @@ func privateDir(dir string) error {
 		}
 	}
 	return nil
+}
+
+// lockDir takes an exclusive flock on the lock file in dir and returns the open
+// file, which holds the lock until it is closed. Holders do not inherit it: Go
+// opens files close-on-exec, and start passes a holder no other file.
+func lockDir(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open terminal folder lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close() // the lock was not taken
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("another Stratus server is already running for this project: terminal folder %s is in use", dir)
+		}
+		return nil, fmt.Errorf("lock terminal folder %s: %w", dir, err)
+	}
+	return f, nil
 }
 
 // probe checks the holder socket sock. A socket nobody listens on is removed
@@ -243,7 +272,8 @@ func dialHolder(sock string, exited <-chan struct{}) (net.Conn, error) {
 }
 
 // Disconnect closes the connection to every holder without a kill frame, so
-// the terminals keep running for the next server. Their sessions end here.
+// the terminals keep running for the next server, and then releases the
+// folder's lock for that server. Their sessions end here.
 func (m *Manager) Disconnect() {
 	m.mu.RLock()
 	sessions := make([]*Session, 0, len(m.sessions))
@@ -254,6 +284,7 @@ func (m *Manager) Disconnect() {
 	for _, s := range sessions {
 		s.disconnect()
 	}
+	_ = m.lock.Close() // closing releases the lock; a second Disconnect finds it closed
 }
 
 // Adopt hands the most recently detached live session to attach, which must
