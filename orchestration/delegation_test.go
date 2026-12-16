@@ -9,7 +9,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/db"
 )
 
-// A swarm launches several delivery agents in one message; each delegation guard records
+// A coordinator launches several delivery agents in one message; each delegation guard records
 // its agent at once. Every read-modify-write of a workflow must see the previous one.
 func TestRecordDelegation_ConcurrentCallsKeepEveryAgent(t *testing.T) {
 	database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))

@@ -33,7 +33,6 @@ import (
 	wiki_engine "github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
 	"github.com/MartinNevlaha/stratus-v2/mcp"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
-	"github.com/MartinNevlaha/stratus-v2/swarm"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
 )
@@ -241,7 +240,6 @@ func cmdServe() {
 		syncedVersion = cfg.SyncState.SyncedVersion
 		skippedFiles = cfg.SyncState.SkippedFiles
 	}
-	swarmStore := swarm.NewStore(database, cfg.ProjectRoot)
 
 	// Resolve LLM configs: top-level → subsystem-specific overrides
 	cfg.Insight.LLM = config.ResolveLLMConfig(cfg.LLM, cfg.Insight.LLM)
@@ -263,7 +261,7 @@ func cmdServe() {
 		}
 	}
 
-	srv := api.NewServer(database, coord, vexorClient, hub, termMgr, cfg.ProjectRoot, cfg.STT.Endpoint, cfg.STT.Model, staticFS, Version, syncedVersion, skippedFiles, swarmStore, insightEngine, &cfg)
+	srv := api.NewServer(database, coord, vexorClient, hub, termMgr, cfg.ProjectRoot, cfg.STT.Endpoint, cfg.STT.Model, staticFS, Version, syncedVersion, skippedFiles, insightEngine, &cfg)
 	if eventBus != nil {
 		srv.SetEventBus(eventBus)
 	}
@@ -359,9 +357,6 @@ func cmdServe() {
 	go func() {
 		<-sigCh
 		log.Println("stratus shutting down…")
-		if err := srv.CloseTeams(); err != nil {
-			log.Printf("team shutdown: %v", err)
-		}
 		bgCancel()
 		if insightEngine != nil {
 			insightEngine.Stop()
@@ -550,9 +545,6 @@ func cmdPort() {
 func cmdMCPServe() {
 	cfg := config.Load()
 	apiBase := fmt.Sprintf("http://localhost:%d", cfg.Port)
-	if os.Getenv("STRATUS_TEAM_TOKEN") != "" && os.Getenv("STRATUS_TEAM_API_BASE") != "" {
-		apiBase = os.Getenv("STRATUS_TEAM_API_BASE")
-	}
 
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 	srv := mcp.New()

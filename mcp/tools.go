@@ -340,213 +340,6 @@ func RegisterTools(s *Server, apiBase string, httpClient *http.Client) {
 		},
 	})
 
-	// --- Swarm tools (worker-facing) ---
-
-	s.Register(Tool{
-		Name:        "swarm_heartbeat",
-		Description: "Send heartbeat from a swarm worker. Workers should call this periodically to stay active.",
-		InputSchema: obj(
-			req("worker_id", "string", "The worker's ID"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			workerID, _ := args["worker_id"].(string)
-			if workerID == "" {
-				return nil, fmt.Errorf("worker_id is required")
-			}
-			return client.post(fmt.Sprintf("/api/swarm/workers/%s/heartbeat", workerID), nil)
-		},
-	})
-
-	s.Register(Tool{
-		Name:        "swarm_signals",
-		Description: "Poll unread signals for a worker. Returns messages from Hub or other workers, then marks them as read.",
-		InputSchema: obj(
-			req("worker_id", "string", "The worker's ID"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			workerID, _ := args["worker_id"].(string)
-			if workerID == "" {
-				return nil, fmt.Errorf("worker_id is required")
-			}
-			return client.get(fmt.Sprintf("/api/swarm/workers/%s/signals", workerID), nil)
-		},
-	})
-
-	s.Register(Tool{
-		Name:        "swarm_ticket_update",
-		Description: "Update a ticket's status. Use to start work (in_progress), complete it (done), or report failure (failed).",
-		InputSchema: obj(
-			req("ticket_id", "string", "Ticket ID"),
-			req("status", "string", "New status: in_progress | done | failed"),
-			opt("result", "string", "Completion summary or failure reason"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			ticketID, _ := args["ticket_id"].(string)
-			if ticketID == "" {
-				return nil, fmt.Errorf("ticket_id is required")
-			}
-			return client.put(fmt.Sprintf("/api/swarm/tickets/%s/status", ticketID), args)
-		},
-	})
-
-	s.Register(Tool{
-		Name:        "swarm_submit_merge",
-		Description: "Submit worker's branch to the Forge (merge queue). Call after committing all changes.",
-		InputSchema: obj(
-			req("worker_id", "string", "Worker ID"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			workerID, _ := args["worker_id"].(string)
-			if workerID == "" {
-				return nil, fmt.Errorf("worker_id is required")
-			}
-			return client.post("/api/swarm/forge/submit", map[string]any{"worker_id": workerID})
-		},
-	})
-
-	s.Register(Tool{
-		Name:        "swarm_send_signal",
-		Description: "Send a signal to another worker or broadcast to all workers in the mission.",
-		InputSchema: obj(
-			req("from_worker", "string", "Sender worker ID"),
-			req("type", "string", "Signal type: HELP, STATUS, TICKET_DONE, etc."),
-			opt("to_worker", "string", "Recipient worker ID. Omit or '*' for broadcast."),
-			opt("mission_id", "string", "Mission ID (auto-detected from worker if omitted)"),
-			opt("payload", "string", "JSON payload with additional data"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			return client.post("/api/swarm/signals", args)
-		},
-	})
-
-	s.Register(Tool{
-		Name:        "swarm_reserve_files",
-		Description: "Reserve file patterns for exclusive editing by a worker. Checks for conflicts with other workers' reservations before reserving.",
-		InputSchema: obj(
-			req("worker_id", "string", "Worker ID requesting the reservation"),
-			req("patterns", "array", "Array of glob patterns to reserve (e.g. [\"src/api/**\", \"db/schema.go\"])"),
-			opt("reason", "string", "Why these files are needed"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			workerID, _ := args["worker_id"].(string)
-			if workerID == "" {
-				return nil, fmt.Errorf("worker_id is required")
-			}
-			return client.post("/api/swarm/files/reserve", args)
-		},
-	})
-
-	s.Register(Tool{
-		Name:        "swarm_release_files",
-		Description: "Release all file reservations held by a worker. Call after finishing edits.",
-		InputSchema: obj(
-			req("worker_id", "string", "Worker ID releasing reservations"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			workerID, _ := args["worker_id"].(string)
-			if workerID == "" {
-				return nil, fmt.Errorf("worker_id is required")
-			}
-			return client.post("/api/swarm/files/release", map[string]any{"worker_id": workerID})
-		},
-	})
-
-	s.Register(Tool{
-		Name:        "swarm_checkpoint",
-		Description: "Save a coordinator checkpoint for mission recovery. Records progress percentage and context state.",
-		InputSchema: obj(
-			req("mission_id", "string", "Mission ID"),
-			req("progress", "integer", "Progress percentage 0-100"),
-			opt("context", "string", "JSON string with coordinator state snapshot"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			missionID, _ := args["mission_id"].(string)
-			if missionID == "" {
-				return nil, fmt.Errorf("mission_id is required")
-			}
-			body := map[string]any{
-				"progress":   intArg(args, "progress", 0),
-				"state_json": "{}",
-			}
-			if ctx, ok := args["context"].(string); ok && ctx != "" {
-				body["state_json"] = ctx
-			}
-			return client.post(fmt.Sprintf("/api/swarm/missions/%s/checkpoint", missionID), body)
-		},
-	})
-
-	// --- Evidence tracking ---
-
-	s.Register(Tool{
-		Name:        "swarm_record_evidence",
-		Description: "Record structured evidence for a ticket. Use after completing meaningful actions (tests, builds, reviews) to create an audit trail that reviewers can inspect.",
-		InputSchema: obj(
-			req("ticket_id", "string", "Ticket ID this evidence belongs to"),
-			req("type", "string", "Evidence type: diff | test_result | review | build | note | gate | screenshot"),
-			req("content", "string", "Evidence content (diff output, test results, review comments, etc.). For type screenshot: the path of an image file inside the project (absolute, or relative to the mission's integration worktree), .png/.jpg/.jpeg/.webp/.gif, max 5 MiB. Save it to a gitignored location or to an absolute path under the project root's .stratus/screenshots/ (outside the integration worktree), never to a tracked or unignored path inside it: untracked files make the tree dirty and the review and gates +dirty"),
-			opt("agent", "string", "Agent that produced this evidence"),
-			opt("verdict", "string", "Verdict: pass | fail | info"),
-			opt("revision", "string", "Commit SHA (7-64 hex) this evidence refers to. Default = current HEAD at record time (reviews and screenshots only). Reviewers should pass the revision they reviewed (git rev-parse HEAD captured when the review started)"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			ticketID, _ := args["ticket_id"].(string)
-			if ticketID == "" {
-				return nil, fmt.Errorf("ticket_id is required")
-			}
-			return client.post(fmt.Sprintf("/api/swarm/tickets/%s/evidence", ticketID), args)
-		},
-	})
-
-	s.Register(Tool{
-		Name:        "swarm_get_evidence",
-		ReadOnly:    true,
-		Description: "List all evidence recorded for a ticket. Use during review to see what the worker produced.",
-		InputSchema: obj(
-			req("ticket_id", "string", "Ticket ID"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			ticketID, _ := args["ticket_id"].(string)
-			if ticketID == "" {
-				return nil, fmt.Errorf("ticket_id is required")
-			}
-			return client.get(fmt.Sprintf("/api/swarm/tickets/%s/evidence", ticketID), nil)
-		},
-	})
-
-	// --- Guardrails ---
-
-	s.Register(Tool{
-		Name:        "swarm_track_tool_call",
-		Description: "Track a tool call for guardrail safety metrics. Returns allow/block action based on loop detection and tool call ceiling.",
-		InputSchema: obj(
-			req("worker_id", "string", "Worker ID"),
-			req("tool_name", "string", "Name of the tool being called"),
-			opt("mission_id", "string", "Mission ID (auto-detected from worker if omitted)"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			workerID, _ := args["worker_id"].(string)
-			if workerID == "" {
-				return nil, fmt.Errorf("worker_id is required")
-			}
-			return client.post("/api/swarm/guardrails/track", args)
-		},
-	})
-
-	s.Register(Tool{
-		Name:        "swarm_execute_forge",
-		Description: "Execute the forge merge queue for a mission. Sequentially merges all pending worker branches into the integration worktree, handling stash/unstash automatically. Returns merge results and any missing commits.",
-		InputSchema: obj(
-			req("mission_id", "string", "Mission ID"),
-		),
-		Handler: func(args map[string]any) (any, error) {
-			missionID, _ := args["mission_id"].(string)
-			if missionID == "" {
-				return nil, fmt.Errorf("mission_id is required")
-			}
-			return client.post("/api/swarm/missions/"+missionID+"/forge/execute", map[string]any{})
-		},
-	})
-
 	// --- Wiki tools ---
 
 	s.Register(Tool{
@@ -623,7 +416,6 @@ func (c *apiClient) get(path string, params neturl.Values) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	managedHeaders(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", path, err)
@@ -642,7 +434,6 @@ func (c *apiClient) post(path string, body any) (any, error) {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	managedHeaders(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("POST %s: %w", path, err)
@@ -661,7 +452,6 @@ func (c *apiClient) put(path string, body any) (any, error) {
 		return nil, fmt.Errorf("PUT %s: %w", path, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	managedHeaders(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("PUT %s: %w", path, err)

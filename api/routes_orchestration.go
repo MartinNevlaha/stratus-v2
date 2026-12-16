@@ -463,11 +463,7 @@ func (s *Server) handleListPast(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	mCount, err := s.swarm.CountPastMissions()
-	if err != nil {
-		mCount = 0
-	}
-	total := wfCount + mCount
+	total := wfCount
 
 	fetchLimit := offset + limit
 
@@ -476,17 +472,10 @@ func (s *Server) handleListPast(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	missions, err := s.swarm.ListPastMissions(0, fetchLimit)
-	if err != nil {
-		missions = nil
-	}
 
-	items := make([]pastItem, 0, len(workflows)+len(missions))
+	items := make([]pastItem, 0, len(workflows))
 	for _, wf := range workflows {
 		items = append(items, pastItem{Kind: "workflow", Data: wf, UpdatedAt: wf.UpdatedAt})
-	}
-	for _, m := range missions {
-		items = append(items, pastItem{Kind: "mission", Data: m, UpdatedAt: m.UpdatedAt})
 	}
 
 	sort.Slice(items, func(i, j int) bool {

@@ -101,132 +101,18 @@ CREATE TABLE IF NOT EXISTS workflows (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- Swarm: Missions (groups of coordinated tickets)
-CREATE TABLE IF NOT EXISTS missions (
-    id               TEXT PRIMARY KEY,
-    workflow_id      TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-    title            TEXT NOT NULL,
-    status           TEXT NOT NULL DEFAULT 'planning',
-    base_branch      TEXT NOT NULL DEFAULT 'main',
-    merge_branch     TEXT NOT NULL DEFAULT '',
-    strategy         TEXT NOT NULL DEFAULT '',
-    strategy_outcome TEXT NOT NULL DEFAULT '{}',
-    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
--- Swarm: Workers (agent processes with git worktrees)
-CREATE TABLE IF NOT EXISTS workers (
-    id             TEXT PRIMARY KEY,
-    mission_id     TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    agent_type     TEXT NOT NULL,
-    worktree_path  TEXT NOT NULL DEFAULT '',
-    branch_name    TEXT NOT NULL DEFAULT '',
-    status         TEXT NOT NULL DEFAULT 'pending',
-    session_id     TEXT,
-    last_heartbeat TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_workers_mission ON workers(mission_id);
-
--- Swarm: Tickets (atomic work units)
-CREATE TABLE IF NOT EXISTS tickets (
-    id              TEXT PRIMARY KEY,
-    mission_id      TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    title           TEXT NOT NULL,
-    description     TEXT NOT NULL DEFAULT '',
-    domain          TEXT NOT NULL DEFAULT 'general',
-    priority        INTEGER NOT NULL DEFAULT 100,
-    status          TEXT NOT NULL DEFAULT 'pending',
-    worker_id       TEXT REFERENCES workers(id),
-    depends_on      TEXT NOT NULL DEFAULT '[]',
-    result          TEXT NOT NULL DEFAULT '',
-    revision_count  INTEGER NOT NULL DEFAULT 0,
-    rejection_count INTEGER NOT NULL DEFAULT 0,
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_tickets_mission ON tickets(mission_id);
-
--- Swarm: Signals (inter-agent messages)
-CREATE TABLE IF NOT EXISTS signals (
-    id          TEXT PRIMARY KEY,
-    mission_id  TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    from_worker TEXT NOT NULL,
-    to_worker   TEXT NOT NULL DEFAULT '*',
-    type        TEXT NOT NULL,
-    payload     TEXT NOT NULL DEFAULT '{}',
-    read        INTEGER NOT NULL DEFAULT 0,
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_signals_to      ON signals(to_worker, read);
-CREATE INDEX IF NOT EXISTS idx_signals_mission  ON signals(mission_id);
-
--- Swarm: File reservations (prevent edit conflicts)
-CREATE TABLE IF NOT EXISTS file_reservations (
-    id          TEXT PRIMARY KEY,
-    mission_id  TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    worker_id   TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
-    patterns    TEXT NOT NULL DEFAULT '[]',
-    reason      TEXT NOT NULL DEFAULT '',
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_file_reservations_mission ON file_reservations(mission_id);
-
--- Swarm: Checkpoints (coordinator state snapshots)
-CREATE TABLE IF NOT EXISTS swarm_checkpoints (
-    id          TEXT PRIMARY KEY,
-    mission_id  TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    progress    INTEGER NOT NULL DEFAULT 0,
-    state_json  TEXT NOT NULL DEFAULT '{}',
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_swarm_checkpoints_mission ON swarm_checkpoints(mission_id);
-
--- Swarm: Forge (merge queue entries)
-CREATE TABLE IF NOT EXISTS forge_entries (
-    id             TEXT PRIMARY KEY,
-    mission_id     TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
-    worker_id      TEXT NOT NULL REFERENCES workers(id),
-    branch_name    TEXT NOT NULL,
-    status         TEXT NOT NULL DEFAULT 'pending',
-    conflict_files TEXT NOT NULL DEFAULT '[]',
-    merged_at      TEXT,
-    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
--- Swarm: Evidence (structured audit trail per ticket)
-CREATE TABLE IF NOT EXISTS swarm_evidence (
-    id          TEXT PRIMARY KEY,
-    ticket_id   TEXT NOT NULL,
-    mission_id  TEXT NOT NULL,
-    type        TEXT NOT NULL,
-    content     TEXT NOT NULL DEFAULT '',
-    agent       TEXT NOT NULL DEFAULT '',
-    verdict     TEXT NOT NULL DEFAULT '',
-    revision    TEXT,
-    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_swarm_evidence_ticket ON swarm_evidence(ticket_id);
-CREATE INDEX IF NOT EXISTS idx_swarm_evidence_mission ON swarm_evidence(mission_id);
-
--- Swarm: Guardrails (worker safety tracking)
-CREATE TABLE IF NOT EXISTS swarm_guardrails (
-    worker_id        TEXT PRIMARY KEY,
-    mission_id       TEXT NOT NULL,
-    tool_calls       INTEGER NOT NULL DEFAULT 0,
-    last_tool        TEXT NOT NULL DEFAULT '',
-    repetition_count INTEGER NOT NULL DEFAULT 0,
-    started_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
+-- Removed features: swarm and managed teams. Their data goes with them.
+DROP TABLE IF EXISTS forge_entries;
+DROP TABLE IF EXISTS file_reservations;
+DROP TABLE IF EXISTS swarm_evidence;
+DROP TABLE IF EXISTS swarm_guardrails;
+DROP TABLE IF EXISTS swarm_checkpoints;
+DROP TABLE IF EXISTS signals;
+DROP TABLE IF EXISTS tickets;
+DROP TABLE IF EXISTS workers;
+DROP TABLE IF EXISTS missions;
+DROP TABLE IF EXISTS team_workflow_evidence;
+DROP TABLE IF EXISTS managed_teams;
 
 -- The removed Guardian monitor stored its alerts here.
 DROP TABLE IF EXISTS guardian_alerts;

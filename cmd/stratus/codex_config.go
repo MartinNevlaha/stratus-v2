@@ -42,11 +42,7 @@ func containsCodexHook(v any) bool {
 	return false
 }
 func mergeCodexTOML(src []byte) ([]byte, error) {
-	configured, err := mergeCodexRuntimeTOML(src)
-	if err != nil {
-		return nil, err
-	}
-	return mergeCodexAttachmentEnvironment(configured)
+	return mergeCodexRuntimeTOML(src)
 }
 func mergeCodexRuntimeTOML(src []byte) ([]byte, error) {
 	root := map[string]any{}

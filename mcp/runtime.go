@@ -7,23 +7,14 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 	"net/http"
 	"net/url"
-	"strings"
 )
 
 type RuntimeOptions struct{ Runtime string }
 
 func RegisterToolsForRuntime(s *Server, base string, h *http.Client, opts RuntimeOptions) {
-	registerToolsForRuntime(s, base, h, opts, true)
-}
-
-func registerToolsForRuntime(s *Server, base string, h *http.Client, opts RuntimeOptions, attach bool) {
 	RegisterTools(s, base, h)
 	if h == nil {
 		h = http.DefaultClient
-	}
-	defer configureManagedTools(s, &apiClient{base: base, http: h})
-	if attach && opts.Runtime == "codex" {
-		defer configureAttachmentTools(s, base, h, opts)
 	}
 	if opts.Runtime != "codex" {
 		registerCommsTools(s, base, h, identitySession)
@@ -150,7 +141,6 @@ func (c *apiClient) patch(path string, body any) (any, error) {
 		return nil, e
 	}
 	r.Header.Set("Content-Type", "application/json")
-	managedHeaders(r)
 	res, e := c.http.Do(r)
 	if e != nil {
 		return nil, e
@@ -160,16 +150,6 @@ func (c *apiClient) patch(path string, body any) (any, error) {
 }
 func (c *apiClient) guardMutation(name string, args map[string]any, opts RuntimeOptions) error {
 	id, _ := args["workflow_id"].(string)
-	if strings.HasPrefix(name, "swarm_") {
-		workflow, e := c.swarmMutationWorkflow(args)
-		if e != nil {
-			return e
-		}
-		if id != "" && id != workflow {
-			return orchestration.ErrOwnershipConflict
-		}
-		id = workflow
-	}
 	if id == "" {
 		return fmt.Errorf("workflow_id is required for %s", name)
 	}
@@ -190,81 +170,6 @@ func workflowMutation(name string) bool {
 	switch name {
 	case "transition_phase", "delegate_agent", "start_task", "complete_task":
 		return true
-	}
-	return strings.HasPrefix(name, "swarm_")
-}
-
-func (c *apiClient) swarmMutationWorkflow(args map[string]any) (string, error) {
-	mission, _ := args["mission_id"].(string)
-	bind := func(derived string) error {
-		if derived == "" || mission != "" && mission != derived {
-			return orchestration.ErrOwnershipConflict
-		}
-		mission = derived
-		return nil
-	}
-	for _, field := range []string{"worker_id", "from_worker", "to_worker"} {
-		worker, _ := args[field].(string)
-		if worker == "" || field == "to_worker" && worker == "*" {
-			continue
-		}
-		v, e := c.get("/api/swarm/workers/"+url.PathEscape(worker), nil)
-		if e != nil {
-			return "", e
-		}
-		w, _ := v.(map[string]any)
-		derived, _ := w["mission_id"].(string)
-		if e := bind(derived); e != nil {
-			return "", e
-		}
-	}
-	ticket, _ := args["ticket_id"].(string)
-	if mission == "" && ticket != "" {
-		v, e := c.get("/api/swarm/missions", nil)
-		if e != nil {
-			return "", e
-		}
-		all, _ := v.([]any)
-		for _, entry := range all {
-			m, _ := entry.(map[string]any)
-			mid, _ := m["id"].(string)
-			d, e := c.get("/api/swarm/missions/"+url.PathEscape(mid), nil)
-			if e != nil {
-				return "", e
-			}
-			if missionHasTicket(d, ticket) {
-				if e := bind(mid); e != nil {
-					return "", e
-				}
-			}
-		}
-	}
-	if mission == "" {
-		return "", fmt.Errorf("swarm workflow ownership unresolved")
-	}
-	v, e := c.get("/api/swarm/missions/"+url.PathEscape(mission), nil)
-	if e != nil {
-		return "", e
-	}
-	if ticket != "" && !missionHasTicket(v, ticket) {
-		return "", orchestration.ErrOwnershipConflict
-	}
-	m, _ := v.(map[string]any)
-	if nested, ok := m["mission"].(map[string]any); ok {
-		m = nested
-	}
-	id, _ := m["workflow_id"].(string)
-	return id, nil
-}
-
-func missionHasTicket(v any, id string) bool {
-	m, _ := v.(map[string]any)
-	tickets, _ := m["tickets"].([]any)
-	for _, raw := range tickets {
-		t, _ := raw.(map[string]any)
-		if t["id"] == id {
-			return true
-		}
 	}
 	return false
 }

@@ -193,8 +193,6 @@ var migrations = []string{
 	`ALTER TABLE workflow_agents ADD COLUMN native_agent_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workflow_agents ADD COLUMN turn_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workflow_agents ADD COLUMN review_generation INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE missions ADD COLUMN strategy TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE missions ADD COLUMN strategy_outcome TEXT NOT NULL DEFAULT '{}'`,
 	`CREATE INDEX IF NOT EXISTS idx_insight_events_source ON insight_events(source)`,
 	`
 CREATE TABLE IF NOT EXISTS openclaw_state (
@@ -263,35 +261,6 @@ CREATE VIRTUAL TABLE docs_fts USING fts5(
 INSERT INTO docs_fts(rowid, title, content, doc_type)
 SELECT id, title, content, doc_type FROM docs;
 `,
-	// Swarm: bounded retry discipline
-	`ALTER TABLE tickets ADD COLUMN revision_count INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE tickets ADD COLUMN rejection_count INTEGER NOT NULL DEFAULT 0`,
-	// Swarm: evidence tracking
-	`CREATE TABLE IF NOT EXISTS swarm_evidence (
-		id          TEXT PRIMARY KEY,
-		ticket_id   TEXT NOT NULL,
-		mission_id  TEXT NOT NULL,
-		type        TEXT NOT NULL,
-		content     TEXT NOT NULL DEFAULT '',
-		agent       TEXT NOT NULL DEFAULT '',
-		verdict     TEXT NOT NULL DEFAULT '',
-		created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_swarm_evidence_ticket ON swarm_evidence(ticket_id)`,
-	`CREATE INDEX IF NOT EXISTS idx_swarm_evidence_mission ON swarm_evidence(mission_id)`,
-	// Swarm: guardrails tracking
-	`CREATE TABLE IF NOT EXISTS swarm_guardrails (
-		worker_id        TEXT PRIMARY KEY,
-		mission_id       TEXT NOT NULL,
-		tool_calls       INTEGER NOT NULL DEFAULT 0,
-		last_tool        TEXT NOT NULL DEFAULT '',
-		repetition_count INTEGER NOT NULL DEFAULT 0,
-		started_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-		updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-	)`,
-	// v2 migrations: additive columns on existing tables
-	`ALTER TABLE tickets ADD COLUMN files TEXT NOT NULL DEFAULT '[]'`,
-	`ALTER TABLE missions ADD COLUMN verifying_since TEXT NOT NULL DEFAULT ''`,
 	// v4 migrations: evolution-loop dual-write columns on insight_proposals
 	`ALTER TABLE insight_proposals ADD COLUMN wiki_page_id TEXT NULL REFERENCES wiki_pages(id)`,
 	`ALTER TABLE insight_proposals ADD COLUMN idempotency_hash TEXT NULL`,
@@ -306,8 +275,6 @@ SELECT id, title, content, doc_type FROM docs;
 	`ALTER TABLE workflow_agents ADD COLUMN tokens_in INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE workflow_agents ADD COLUMN tokens_out INTEGER NOT NULL DEFAULT 0`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS wiki_pages_workflow_uniq ON wiki_pages(workflow_id, feature_slug) WHERE workflow_id IS NOT NULL`,
-	// swarm evidence: the commit the evidence was produced against (NULL for legacy rows)
-	`ALTER TABLE swarm_evidence ADD COLUMN revision TEXT`,
 }
 
 func isMigrationError(err error) bool {

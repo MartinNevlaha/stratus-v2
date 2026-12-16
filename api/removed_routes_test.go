@@ -9,7 +9,6 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
-	"github.com/MartinNevlaha/stratus-v2/swarm"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
 )
@@ -20,6 +19,19 @@ import (
 var removedRoutes = []struct{ method, path string }{
 	{"GET", "/api/guardian/alerts"}, // Guardian, removed in 9f4f9ce
 	{"GET", "/api/decisions"},
+	// Managed teams, removed in the cleanup of stage 1.
+	{"GET", "/api/teams"},
+	{"POST", "/api/teams"},
+	{"GET", "/api/teams/preflight"},
+	{"PUT", "/api/teams/profiles"},
+	{"GET", "/api/team-context"},
+	{"POST", "/api/team-delegate"},
+	{"POST", "/api/team-message"},
+	{"POST", "/api/team-request"},
+	{"GET", "/api/workflows/x/design-review"}, // design review of managed teams
+	// The swarm.
+	{"GET", "/api/swarm/missions"},
+	{"POST", "/api/swarm/missions"},
 }
 
 const testIndexHTML = "<!doctype html><title>stratus</title>"
@@ -37,7 +49,7 @@ func newRoutedTestHandler(t *testing.T) http.Handler {
 	cfg.DataDir = root
 	static := fstest.MapFS{"index.html": {Data: []byte(testIndexHTML)}}
 	srv := NewServer(database, orchestration.NewCoordinator(database), vexor.New("stratus-no-vexor", "", 1, 1),
-		NewHub(), terminal.NewManager(), root, "", "", static, "test", "test", nil, swarm.NewStore(database, root), nil, &cfg)
+		NewHub(), terminal.NewManager(), root, "", "", static, "test", "test", nil, nil, &cfg)
 	return srv.Handler()
 }
 

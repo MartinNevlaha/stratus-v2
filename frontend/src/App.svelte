@@ -8,7 +8,6 @@
   import Retrieval from './routes/Retrieval.svelte'
   import Agents from './routes/Agents.svelte'
   import Comms from './routes/Comms.svelte'
-  import Team from './routes/Team.svelte'
   import Settings from './routes/Settings.svelte'
   import Wiki from './routes/Wiki.svelte'
   import Terminal from './components/Terminal.svelte'
@@ -23,7 +22,6 @@
     { id: 'overview' as const, label: 'Overview' },
     { id: 'agents' as const, label: 'Agents' },
     { id: 'comms' as const, label: 'Comms' },
-    { id: 'team' as const, label: 'Tím' },
     { id: 'wiki' as const, label: 'Wiki' },
     { id: 'memory' as const, label: 'Memory' },
     { id: 'retrieval' as const, label: 'Retrieve' },
@@ -139,8 +137,6 @@
         <Memory />
       {:else if appState.activeTab === 'agents'}
         <Agents />
-      {:else if appState.activeTab === 'team'}
-        <Team />
       {:else if appState.activeTab === 'comms'}
         <Comms />
       {:else if appState.activeTab === 'wiki'}

@@ -90,7 +90,7 @@ func workflowContext(event HookEvent) Decision {
 // mcpDisabledNotice returns a warning when the project's Claude Code settings list the
 // stratus MCP server in disabledMcpjsonServers (typically after declining the one-time
 // approval prompt). Without the server every mcp__stratus__* tool is missing for the main
-// agent and for subagents, workflow registration and swarm ticket updates silently fail,
+// agent and for subagents, workflow registration silently fails,
 // and the guards deny delegation, so the session needs to be told why.
 func mcpDisabledNotice(dirs []string) string {
 	seen := map[string]bool{}
@@ -114,8 +114,7 @@ func mcpDisabledNotice(dirs []string) string {
 				if s == "stratus" {
 					return "The Stratus MCP server is DISABLED for this project (\"stratus\" is in disabledMcpjsonServers in " +
 						filepath.Join(dir, ".claude", name) + "). The mcp__stratus__* tools (register_workflow, transition_phase, " +
-						"swarm_ticket_update, ...) are unavailable to you and to every subagent, so workflows cannot be tracked and " +
-						"swarm workers cannot report tickets. Tell the user to enable it with /mcp (or remove \"stratus\" from " +
+						"...) are unavailable to you and to every subagent, so workflows cannot be tracked. Tell the user to enable it with /mcp (or remove \"stratus\" from " +
 						"disabledMcpjsonServers) and restart the session."
 				}
 			}

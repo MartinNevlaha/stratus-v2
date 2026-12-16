@@ -15,8 +15,6 @@ tmp_dir = "tmp"
     "cmd/stratus/agents",
     "cmd/stratus/rules",
     ".git",
-    "swarm",
-    "swarm-worktrees",
     "docs",
     "scripts",
     "memory",

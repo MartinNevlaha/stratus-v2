@@ -39,7 +39,7 @@ Four principles that govern how Claude (and delivery agents) approach every work
 
 **The test:** Every changed line should trace directly to the user's request (or an active ticket).
 
-**Applies to:** implement / fix phases, all delivery agents, swarm workers.
+**Applies to:** implement / fix phases, all delivery agents.
 
 ## 4. Goal-Driven Execution
 
@@ -54,6 +54,6 @@ Four principles that govern how Claude (and delivery agents) approach every work
 
 ## Enforcement
 
-- Workflow coordinators (`spec`, `spec-complex`, `bug`, `swarm`) cite the relevant principle at each phase heading.
+- Workflow coordinators (`spec`, `spec-complex`, `bug`) cite the relevant principle at each phase heading.
 - `delivery-code-reviewer` MUST flag violations of principles 2 and 3 as `[should_fix]` or `[must_fix]` depending on severity.
 - Delivery agents MUST apply principles 2 and 3 during implementation.

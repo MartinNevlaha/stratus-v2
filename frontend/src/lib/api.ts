@@ -1,5 +1,4 @@
 import type {
-  MissionHandoff,
   DashboardState,
   Event,
   SearchResult,
@@ -12,9 +11,6 @@ import type {
   WorkflowLog,
   ChangeSummary,
   VersionInfo,
-  SwarmMission,
-  SwarmMissionDetail,
-  SwarmFileReservation,
   AgentsResponse,
   AgentDetail,
   SkillsResponse,
@@ -24,8 +20,6 @@ import type {
   PastItemsResponse,
   InsightConfig,
   LLMConfig,
-  SwarmSignal,
-  SwarmEvidence,
   SolutionPattern,
   ProblemStats,
   KBRecommendation,
@@ -170,16 +164,6 @@ export const startTask = (id: string, index: number) =>
 export const completeTask = (id: string, index: number) =>
   post<WorkflowState>(`/workflows/${id}/tasks/${index}/complete`)
 
-// Swarm
-export const listMissions = () => get<SwarmMission[]>('/swarm/missions')
-export const getMission = (id: string) => get<SwarmMissionDetail>(`/swarm/missions/${id}`)
-export const getMissionHandoff = (id: string) =>
-  get<MissionHandoff>(`/swarm/missions/${encodeURIComponent(id)}/handoff`)
-export const missionScreenshotUrl = (missionId: string, evidenceId: string) =>
-  `${BASE}/swarm/missions/${encodeURIComponent(missionId)}/screenshots/${encodeURIComponent(evidenceId)}`
-export const getMissionFiles = (id: string) => get<SwarmFileReservation[]>(`/swarm/missions/${id}/files`)
-export const deleteMission = (id: string) => del<{ deleted: boolean }>(`/swarm/missions/${id}`)
-
 // System
 export const getVersion = () => get<VersionInfo>('/system/version')
 export const triggerUpdate = () => post<{ accepted: boolean }>('/system/update', {})
@@ -241,11 +225,6 @@ export const updateLLMConfig = (cfg: LLMConfig) =>
 export const getInsightConfig = () => get<InsightConfig>('/insight/config')
 export const updateInsightConfig = (cfg: InsightConfig) =>
   put<InsightConfig>('/insight/config', cfg)
-
-export const getMissionSignals = (missionId: string) =>
-  get<SwarmSignal[]>(`/swarm/missions/${missionId}/signals`)
-export const getTicketEvidence = (ticketId: string) =>
-  get<SwarmEvidence[]>(`/swarm/tickets/${ticketId}/evidence`)
 
 export const listKBSolutions = (params?: { problem_class?: string; repo_type?: string; min_success_rate?: number; limit?: number }) => {
   const q = new URLSearchParams()

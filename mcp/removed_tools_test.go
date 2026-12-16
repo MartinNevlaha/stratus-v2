@@ -9,6 +9,8 @@ import (
 // Each removal task appends its prefixes here.
 var removedToolPrefixes = []string{
 	"guardian_", // Guardian, removed in 9f4f9ce
+	"team_",     // managed teams
+	"swarm_",
 }
 
 // removedInstructionWords holds words that the server instructions must no longer
@@ -16,6 +18,7 @@ var removedToolPrefixes = []string{
 var removedInstructionWords = []string{
 	"guardian",
 	"OpenCode",
+	"swarm",
 }
 
 func TestToolsList_ExcludesRemovedTools(t *testing.T) {

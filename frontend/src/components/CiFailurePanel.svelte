@@ -1,6 +1,5 @@
 <script lang="ts">
   import { getCiFailure } from '$lib/api'
-  import { requestTeamTask } from '$lib/store'
   import type { CiFailureResponse } from '$lib/types'
 
   let loading = $state(false)
@@ -22,10 +21,6 @@
     } finally {
       loading = false
     }
-  }
-
-  function prepareFix() {
-    if (result?.draft) requestTeamTask({ text: result.draft.task_text })
   }
 
   const isGithubUrl = (u: string) => u.startsWith('https://github.com/')
@@ -69,10 +64,6 @@
           <button class="link" aria-expanded={showLog} onclick={() => (showLog = !showLog)}>{showLog ? 'Skryť log' : 'Zobraziť log'} (upravený, bez tajomstiev)</button>
           {#if showLog}<pre class="log">{result.log_excerpt}</pre>{/if}
         {/if}
-        {#if result.draft}
-          <button class="act primary" onclick={prepareFix}>Pripraviť opravu v tíme</button>
-          <span class="muted">Tím sa nespustí sám - zadanie si skontrolujete na stránke Team.</span>
-        {/if}
       {/if}
     {/if}
   </div>
@@ -89,7 +80,6 @@
   .act { background: #21262d; border: 1px solid #30363d; color: #c9d1d9; border-radius: 4px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
   .act:hover:not(:disabled) { border-color: #58a6ff; }
   .act:disabled { opacity: 0.6; cursor: default; }
-  .act.primary { background: #238636; border-color: #2ea043; color: #fff; }
   .run { display: flex; flex-direction: column; gap: 2px; }
   .run a { color: #58a6ff; text-decoration: none; }
   .meta { color: #8b949e; }

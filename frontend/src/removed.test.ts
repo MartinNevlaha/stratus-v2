@@ -8,6 +8,17 @@ const removedComponents: string[] = [
   'AnalysisPanel.svelte',
   'DecisionQueue.svelte',
   'GuardianWidget.svelte',
+  // Managed teams, design review and the swarm. Team.svelte is missing on purpose:
+  // the new Tím tab reuses that file name.
+  'TeamHandoff.svelte',
+  'WorkflowTeamLink.svelte',
+  'DesignReviewStatus.svelte',
+  'DesignReviewOverride.svelte',
+  'SwarmDetail.svelte',
+  'SwarmGraph.svelte',
+  'SignalBus.svelte',
+  'EvidenceTrail.svelte',
+  'MissionHandoff.svelte',
 ]
 
 const removedApiExports: string[] = [
@@ -22,6 +33,14 @@ const removedApiExports: string[] = [
   'updateGuardianConfig',
   'runGuardianScan',
   'testGuardianLLM',
+  'listMissions',
+  'getMission',
+  'getMissionHandoff',
+  'missionScreenshotUrl',
+  'getMissionFiles',
+  'deleteMission',
+  'getMissionSignals',
+  'getTicketEvidence',
 ]
 
 describe('removed features', () => {

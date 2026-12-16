@@ -21,7 +21,7 @@ const workflowStopPhaseComplete = "complete"
 
 // WorkflowStopGuard fires when the coordinator ends its turn.
 //
-// The failure it exists to catch: a spec/bug/e2e/swarm coordinator finishes a step
+// The failure it exists to catch: a spec/bug/e2e coordinator finishes a step
 // (a phase transition, an agent result, a task) and ends its turn with a status
 // summary instead of starting the next step. The workflow sits mid-phase until a
 // human types "continue". While this session owns an unfinished workflow and the

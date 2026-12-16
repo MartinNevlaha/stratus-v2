@@ -42,8 +42,8 @@ func TestEmbeddedAgents_PreloadUsableSkills(t *testing.T) {
 
 // Reviewers, the debugger and the strategic architect get the Stratus MCP tools that read,
 // never the whole server, which could move phases or register workflows; the first three
-// write nothing at all. delivery-system-architect keeps the server: swarm routes ADR tickets
-// to it as a worker. Architects' Write/Edit are held to docs/ by the phase guard.
+// write nothing at all. delivery-system-architect keeps the server. Architects' Write/Edit are
+// held to docs/ by the phase guard.
 func TestEmbeddedAgents_ReadOnlyAgentsGetReadOnlyStratusTools(t *testing.T) {
 	for _, name := range []string{"delivery-code-reviewer", "delivery-governance-checker", "delivery-debugger", "delivery-strategic-architect"} {
 		agent, err := agents.ParseAgentFile(filepath.Join("agents", name+".md"))
@@ -67,7 +67,7 @@ func TestEmbeddedAgents_ReadOnlyAgentsGetReadOnlyStratusTools(t *testing.T) {
 func TestCoordinators_OfferAutopilotGoal(t *testing.T) {
 	goalLine := regexp.MustCompile("(?m)^/goal Stratus workflow .*$")
 	fallback := regexp.MustCompile(`\.claude/skills/([a-z0-9-]+)/SKILL\.md`)
-	for skill, want := range map[string]string{"spec": "resume", "spec-complex": "spec-complex", "bug": "resume", "e2e": "e2e", "swarm": "swarm"} {
+	for skill, want := range map[string]string{"spec": "resume", "spec-complex": "spec-complex", "bug": "resume", "e2e": "e2e"} {
 		data, err := os.ReadFile(filepath.Join("skills", skill, "SKILL.md"))
 		if err != nil {
 			t.Fatalf("read %s: %v", skill, err)

@@ -131,33 +131,6 @@ export interface WorkflowDenial {
   reason?: string
 }
 
-export type DesignReviewState =
-  | 'none' | 'reviewing' | 'pass' | 'fail' | 'reworking' | 'waived' | 'exhausted'
-  | 'review_failed' | 'documents_missing' | 'documents_invalid' | 'inactive'
-
-// GET /api/workflows/{id}/design-review; `{enabled:false}` when the workflow has no gate.
-export interface DesignReviewStatus {
-  enabled: boolean
-  gated_transition?: 'design->governance' | 'plan->implement' | ''
-  state?: DesignReviewState
-  round?: number
-  max_rounds?: number
-  reviewer?: { id: string; role: string }
-  author?: { id: string; role: string }
-  docs?: { path: string; bytes: number }[]
-  doc_hash?: string
-  last_verdict?: string
-  last_review_task_id?: string
-  issues_excerpt?: string
-  waived?: boolean
-  message?: string
-  missing?: string[]
-  team_state?: string
-  reviewer_state?: string
-  stuck?: boolean
-  reason?: string
-}
-
 export interface RunMetrics {
   id: string
   duration_sec: number
@@ -214,165 +187,6 @@ export interface VersionInfo {
   skipped_files: string[]
 }
 
-// Swarm types
-export interface SwarmMission {
-  id: string
-  workflow_id: string
-  title: string
-  status: 'planning' | 'active' | 'merging' | 'verifying' | 'complete' | 'failed' | 'aborted'
-  base_branch: string
-  merge_branch: string
-  strategy?: string
-  strategy_outcome?: string
-  created_at: string
-  updated_at: string
-}
-
-export interface SwarmWorker {
-  id: string
-  mission_id: string
-  agent_type: string
-  worktree_path: string
-  branch_name: string
-  status: 'pending' | 'active' | 'stale' | 'done' | 'failed' | 'killed'
-  session_id?: string
-  last_heartbeat: string
-  created_at: string
-  updated_at: string
-}
-
-export interface SwarmTicket {
-  id: string
-  mission_id: string
-  title: string
-  description: string
-  domain: string
-  priority: number
-  status: 'pending' | 'assigned' | 'in_progress' | 'done' | 'failed' | 'blocked'
-  worker_id?: string
-  depends_on: string
-  result: string
-  created_at: string
-  updated_at: string
-}
-
-export interface SwarmSignal {
-  id: string
-  mission_id: string
-  from_worker: string
-  to_worker: string
-  type: string
-  payload: string
-  read: boolean
-  created_at: string
-}
-
-export interface SwarmForgeEntry {
-  id: string
-  mission_id: string
-  worker_id: string
-  branch_name: string
-  status: 'pending' | 'merging' | 'merged' | 'conflict' | 'failed'
-  conflict_files: string
-  merged_at?: string
-  created_at: string
-}
-
-export interface SwarmFileReservation {
-  id: string
-  mission_id: string
-  worker_id: string
-  patterns: string
-  reason: string
-  created_at: string
-}
-
-export interface SwarmMissionDetail {
-  mission: SwarmMission
-  workers: SwarmWorker[]
-  tickets: SwarmTicket[]
-  forge: SwarmForgeEntry[]
-}
-
-export interface MissionHandoffGate {
-  name: string
-  verdict: string
-  content: string
-  revision: string
-  current: boolean
-}
-
-export interface MissionHandoffScreenshot {
-  id: string
-  revision: string
-  current: boolean
-  created_at: string
-  agent: string
-}
-
-export interface TeamHandoffMember {
-  id: string
-  role: string
-  branch: string
-  ahead: number
-  uncommitted: number
-}
-
-export interface TeamConflict {
-  member: string
-  branch: string
-  files: string[]
-  reason?: string
-}
-
-export interface TeamChecks {
-  gates: MissionHandoffGate[]
-  expected_gates?: string[]
-  checks_ok: boolean
-  revision: string
-  current: boolean
-}
-
-export interface TeamHandoff {
-  isolated: boolean
-  integration?: { dir_kind: string; branch: string; revision: string; dirty: boolean }
-  members: TeamHandoffMember[]
-  merged: string[]
-  conflicts: TeamConflict[]
-  failed?: TeamConflict[]
-  checks?: TeamChecks
-  review?: { verdict: string; revision: string; current: boolean; valid: boolean; reason?: string }
-  diff_stat?: { files_changed: number; lines_added: number; lines_removed: number }
-  warnings: string[]
-}
-
-export interface TeamIntegrationResult {
-  branch: string
-  revision: string
-  dirty: boolean
-  merged: string[]
-  conflicts: TeamConflict[]
-  failed?: TeamConflict[]
-  nothing_to_merge: string[]
-  warnings: string[]
-}
-
-export interface MissionHandoff {
-  mission_id: string
-  status: string
-  revision: string
-  dirty: boolean
-  dir_kind: 'integration' | 'project_root'
-  gates: MissionHandoffGate[]
-  expected_gates?: string[]
-  checks_ok: boolean
-  review?: { verdict: string; revision: string; current: boolean; valid: boolean; reason?: string }
-  diff_stat?: { files_changed: number; lines_added: number; lines_removed: number }
-  forge: { total: number; merged: number; pending: number; conflicts: number; failed: number }
-  screenshots: MissionHandoffScreenshot[]
-  warnings: string[]
-}
-
 // Agent & Skill types
 export interface AgentDef {
   name: string
@@ -419,9 +233,7 @@ export interface RulesResponse {
   rules: RuleDef[]
 }
 
-export type PastItem =
-  | { kind: 'workflow'; data: WorkflowState }
-  | { kind: 'mission'; data: SwarmMission }
+export type PastItem = { kind: 'workflow'; data: WorkflowState }
 
 export interface PastItemsResponse {
   items: PastItem[]
@@ -447,17 +259,6 @@ export interface InsightConfig {
   enabled: boolean
   interval: number
   llm: LLMConfig
-}
-
-export interface SwarmEvidence {
-  id: string
-  ticket_id: string
-  mission_id: string
-  type: string
-  content: string
-  agent: string
-  verdict: string
-  created_at: string
 }
 
 export interface SolutionPattern {

@@ -21,8 +21,7 @@ const (
 	ciLogCap     = 32 << 10 // log excerpt cap, applied after redaction
 	ciLogPreTrim = 1 << 20  // sanitised/redacted input is trimmed to this tail first
 	ciRawCap     = 2 << 20  // runCICommand keeps only this much of a command's stdout
-	// A task body sent to a team is limited to 128 KiB by teams.Manager (the HTTP body
-	// of POST /api/teams is limited to 64 KiB). The draft stays under both.
+	// The task draft of a failed run is capped at 48 KiB.
 	ciTaskCap    = 48 << 10
 	ciCmdTimeout = 20 * time.Second
 	ciFieldCap   = 200

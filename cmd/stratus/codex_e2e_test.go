@@ -10,7 +10,6 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
-	"github.com/MartinNevlaha/stratus-v2/swarm"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
 	"io"
@@ -59,7 +58,7 @@ func newCodexE2E(t *testing.T) *e2eFixture {
 	cfg := config.Default()
 	cfg.ProjectRoot = root
 	cfg.DataDir = filepath.Join(root, "data")
-	srv := api.NewServer(d, c, vexor.New("stratus-no-vexor", "", 1, 1), api.NewHub(), terminal.NewManager(), root, "", "", static, Version, Version, nil, swarm.NewStore(d, root), nil, &cfg)
+	srv := api.NewServer(d, c, vexor.New("stratus-no-vexor", "", 1, 1), api.NewHub(), terminal.NewManager(), root, "", "", static, Version, Version, nil, nil, &cfg)
 	var terminals atomic.Int64
 	done := make(chan struct{})
 	var finish sync.Once

@@ -105,9 +105,8 @@ var docsOnlyAgents = map[string]bool{
 }
 
 // architectWriteDenial returns why an architect may not write, or "" when it may: Write
-// and Edit to a Markdown file under the docs/ directory of the project, of a swarm
-// worktree (.stratus/worktrees/<name>/docs/), or of another git worktree of the same
-// repository. Bash may read but not write.
+// and Edit to a Markdown file under the docs/ directory of the project or of another
+// git worktree of the same repository. Bash may read but not write.
 func architectWriteDenial(event HookEvent) string {
 	if !docsOnlyAgents[event.AgentType] {
 		return ""
@@ -208,12 +207,9 @@ func isProjectDoc(path, root string) bool {
 			return false
 		}
 	}
-	// docs/ at the top of the project or of a swarm worktree, never one nested elsewhere
+	// docs/ at the top of the project, never one nested elsewhere
 	// (.claude/rules/docs/ would be read as instructions, node_modules/*/docs/ is not ours).
 	dirs := strings.Split(filepath.ToSlash(filepath.Dir(rel)), "/")
-	if len(dirs) >= 3 && dirs[0] == ".stratus" && dirs[1] == "worktrees" {
-		dirs = dirs[3:]
-	}
 	return len(dirs) > 0 && strings.EqualFold(dirs[0], "docs")
 }
 

@@ -2,7 +2,7 @@ import type { DashboardState, Language, VersionInfo } from './types'
 import { getDashboardState, getLanguage, getVersion, triggerUpdate } from './api'
 import { wsClient } from './ws'
 
-export type TabId = 'overview' | 'agents' | 'comms' | 'team' | 'memory' | 'retrieval' | 'wiki' | 'settings' | 'terminal'
+export type TabId = 'overview' | 'agents' | 'comms' | 'memory' | 'retrieval' | 'wiki' | 'settings' | 'terminal'
 
 interface AppState {
   dashboard: DashboardState | null
@@ -13,14 +13,10 @@ interface AppState {
   updateInProgress: boolean
   updateLog: string[]
   updateError: string | null
-  swarmUpdateCounter: number
   workflowActivityCounter: number
   toasts: Toast[]
-  lastHeartbeats: Record<string, number>
   activeTab: TabId
   pendingTerminalInput: string | null
-  pendingTeamTask: { text: string } | null
-  pendingTeamSelect: string | null
   language: Language
 }
 
@@ -44,10 +40,8 @@ export function dismissToast(id: number) {
   appState.toasts = appState.toasts.filter(t => t.id !== id)
 }
 
-function emitSwarmUpdate() { appState.swarmUpdateCounter++ }
-
 const TAB_KEY = 'stratus-active-tab'
-const TAB_IDS: TabId[] = ['overview', 'agents', 'comms', 'team', 'memory', 'retrieval', 'wiki', 'settings', 'terminal']
+const TAB_IDS: TabId[] = ['overview', 'agents', 'comms', 'memory', 'retrieval', 'wiki', 'settings', 'terminal']
 
 function loadActiveTab(): TabId {
   try {
@@ -68,14 +62,10 @@ export const appState: AppState = $state({
   updateInProgress: false,
   updateLog: [],
   updateError: null,
-  swarmUpdateCounter: 0,
   workflowActivityCounter: 0,
   toasts: [],
-  lastHeartbeats: {},
   activeTab: loadActiveTab(),
   pendingTerminalInput: null,
-  pendingTeamTask: null,
-  pendingTeamSelect: null,
   language: 'en',
 })
 
@@ -90,16 +80,6 @@ export function setActiveTab(id: TabId) {
 
 export function requestTerminalPrefill(text: string) {
   appState.pendingTerminalInput = text
-}
-
-export function requestTeamTask(task: NonNullable<AppState['pendingTeamTask']>) {
-  appState.pendingTeamTask = task
-  setActiveTab('team')
-}
-
-export function requestTeamSelect(teamId: string) {
-  appState.pendingTeamSelect = teamId
-  setActiveTab('team')
 }
 
 // Overview reads the `#/workflow/<id>` hash when it mounts, so set it before switching to the tab.
@@ -180,18 +160,6 @@ export function initStore() {
     appState.updateInProgress = false
     appState.updateError = data?.error ?? 'Unknown error'
     if (data?.error) appState.updateLog.push(`Error: ${data.error}`)
-  })
-
-  // Swarm real-time events — targeted refresh instead of full dashboard reload
-  const swarmTypes = ['mission_status', 'worker_spawned', 'worker_status', 'ticket_status', 'forge_update', 'signal_sent', 'gate_result', 'evidence_recorded']
-  for (const type of swarmTypes) {
-    wsClient.on(type, () => { emitSwarmUpdate() })
-  }
-  
-  wsClient.on('worker_heartbeat', (msg) => {
-    const data = msg.payload as { id?: string; ts?: string } | undefined
-    if (data?.id) appState.lastHeartbeats[data.id] = Date.now()
-    emitSwarmUpdate()
   })
 
   // Agent/task activity of normal workflows

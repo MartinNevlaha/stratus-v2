@@ -37,7 +37,6 @@ describe('CiFailurePanel', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     document.body.innerHTML = ''
-    appState.pendingTeamTask = null
     appState.activeTab = 'overview'
   })
 
@@ -69,23 +68,7 @@ describe('CiFailurePanel', () => {
     }
   })
 
-  it('should hand the draft to the team page when the prepare button is clicked', async () => {
-    vi.stubGlobal('fetch', async () => Response.json(failureResponse))
-    const { app, target, button } = setup()
-    try {
-      button('Skontrolovať CI')!.click()
-      await vi.waitFor(() => expect(button('Pripraviť opravu v tíme')).toBeTruthy())
-      button('Pripraviť opravu v tíme')!.click()
-      flushSync()
-      expect(appState.pendingTeamTask).toEqual({ text: failureResponse.draft.task_text })
-      expect(appState.activeTab).toBe('team')
-      expect(target.textContent).toBeTruthy()
-    } finally {
-      await unmount(app)
-    }
-  })
-
-  it('should show the reason and no prepare button when CI is unavailable', async () => {
+  it('should show the reason when CI is unavailable', async () => {
     vi.stubGlobal('fetch', async () =>
       Response.json({ available: false, reason: 'gh is not authenticated', failure: null, warnings: [] }),
     )
@@ -93,7 +76,6 @@ describe('CiFailurePanel', () => {
     try {
       button('Skontrolovať CI')!.click()
       await vi.waitFor(() => expect(target.textContent).toContain('gh is not authenticated'))
-      expect(button('Pripraviť opravu v tíme')).toBeUndefined()
     } finally {
       await unmount(app)
     }
@@ -105,7 +87,6 @@ describe('CiFailurePanel', () => {
     try {
       button('Skontrolovať CI')!.click()
       await vi.waitFor(() => expect(target.textContent).toContain('Žiadny neúspešný beh'))
-      expect(button('Pripraviť opravu v tíme')).toBeUndefined()
     } finally {
       await unmount(app)
     }
@@ -142,7 +123,7 @@ describe('CiFailurePanel', () => {
     }
   })
 
-  it('should not offer the prepare button when the draft is missing', async () => {
+  it('should show the warnings when the draft is missing', async () => {
     const { draft: _draft, ...noDraft } = failureResponse
     vi.stubGlobal('fetch', async () =>
       Response.json({ ...noDraft, warnings: ['The failed-step log could not be read (gh is not authenticated)'] }),
@@ -151,7 +132,6 @@ describe('CiFailurePanel', () => {
     try {
       button('Skontrolovať CI')!.click()
       await vi.waitFor(() => expect(target.textContent).toContain('could not be read'))
-      expect(button('Pripraviť opravu v tíme')).toBeUndefined()
     } finally {
       await unmount(app)
     }

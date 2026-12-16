@@ -12,7 +12,6 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
-	"github.com/MartinNevlaha/stratus-v2/teams"
 )
 
 const (
@@ -38,12 +37,10 @@ const (
 // when there is no review, no decisions and no pointers, so callers never
 // inject boilerplate.
 //
-// The review line comes from workflow_agents (hook-observed reviewers and the
-// projected team reviews alike); only counts are stored, so only counts are
-// shown. User-denied team approvals arrive as rejected decisions (see
-// recordApprovalDenial), so neither depends on agents saving anything.
+// The review line comes from workflow_agents (hook-observed reviewers); only
+// counts are stored, so only counts are shown.
 //
-// Decision convention (see the spec/swarm skills): save_memory with type
+// Decision convention (see the spec skills): save_memory with type
 // "decision", tags ["decision", "approved"|"rejected"] and refs
 // {status, workflow_id, files}. Rejected decisions are shown first, marked
 // "do not revisit". Events without a status render as plain decisions.
@@ -90,7 +87,7 @@ func (s *Server) buildBrief(workflowID, role string, since time.Time) string {
 	if len(rules) > 0 {
 		ruleSection = "Governance rules:\n" + strings.Join(rules, "\n")
 	}
-	if teams.CanonicalRole(role) == "review" {
+	if isReviewRole(role) {
 		sections = append(sections, ruleSection, pointerSection)
 	} else {
 		sections = append(sections, pointerSection, ruleSection)
@@ -361,4 +358,11 @@ func clipRunes(s string, n int) string {
 	}
 	r := []rune(s)
 	return string(r[:n-1]) + "…"
+}
+
+// isReviewRole reports whether a brief recipient's role is a reviewer's: the
+// lower-cased, trimmed role contains "review" or "governance".
+func isReviewRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	return strings.Contains(r, "review") || strings.Contains(r, "governance")
 }

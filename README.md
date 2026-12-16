@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A production-grade AI development framework for Codex and Claude Code.</strong><br/>
-  Persistent memory · semantic retrieval · spec-driven orchestration · multi-agent swarms · Playwright E2E testing · voice input · live dashboard.
+  Persistent memory · semantic retrieval · spec-driven orchestration · Playwright E2E testing · voice input · live dashboard.
 </p>
 
 <p align="center">
@@ -17,18 +17,17 @@
 
 ## What it is
 
-Stratus gives your AI coding assistant a persistent brain, a structured workflow engine, and the ability to coordinate multiple agents working in parallel — all visible from a live dashboard. It runs as a local server and exposes MCP tools for memory, retrieval, and coordination. [Managed project teams](#managed-project-teams) can run Codex and Claude Code sessions and attach an existing Codex desktop chat.
+Stratus gives your AI coding assistant a persistent brain, a structured workflow engine, and a way to hand work to specialised delivery agents — all visible from a live dashboard. It runs as a local server and exposes MCP tools for memory, retrieval, and workflow coordination.
 
 ### Why it matters
 
-Out of the box, Claude Code has no memory across sessions, no structure for complex multi-phase features, and no way to run multiple agents coordinating on the same codebase. Stratus fills all three gaps:
+Out of the box, Claude Code has no memory across sessions, no structure for complex multi-phase features, and no guard rails for the agents it delegates to. Stratus fills all three gaps:
 
 | Without Stratus | With Stratus |
 |-----------------|--------------|
 | Context window fills up, knowledge is lost | Persistent event store with FTS5 full-text search + semantic retrieval |
 | Each session starts from scratch | Agents build on previous decisions, bugs fixed, patterns learned |
-| One agent, one file at a time | Swarm: multiple agents in isolated worktrees, dispatched by domain |
-| No visibility into what agents are doing | Live dashboard: workflow state, ticket progress, worker heartbeats |
+| No visibility into what agents are doing | Live dashboard: workflow state, task progress, agent activity |
 | Governance docs ignored | Chunked, FTS-indexed, surfaced in context on every request |
 | Patterns die with the conversation | Learning pipeline: detect → propose → accept → embed as rules |
 | Type every prompt by hand | Voice input: describe features, dictate bug reports, think out loud — hands stay on code |
@@ -58,15 +57,6 @@ Out of the box, Claude Code has no memory across sessions, no structure for comp
 - **Task tracking** — per-workflow task list with progress visible in dashboard
 - **Guard hooks** — `phase_guard` blocks writes during verify/review and holds architects to `docs/`, `workflow_existence_guard` requires a registered workflow before delegation, `delegation_guard` enforces agent rules
 - **Autopilot (Claude Code)** — once the plan is approved, the coordinators offer a [`/goal`](https://code.claude.com/docs/en/goal) that keeps the workflow running to completion, judged on `get_workflow` output and the review verdict; the `/stratus` pane's **▶ Autopilot** button fills in the same goal for you to send
-
-### Multi-Agent Swarm
-
-**Claude Code** — parallel workers in isolated git worktrees:
-- Each worker gets its own `swarm/<mission>/<worker>` branch
-- Domain-based dispatch: backend → frontend → database → tests → infra
-- Workers run via Claude Code `Task` tool, truly parallel
-- Merge queue (Forge) collects completed branches for integration
-- Heartbeat monitoring — stale workers automatically detected and flagged
 
 ### Delivery Agents (14)
 Pre-configured, automatically written to `.claude/agents/`:
@@ -113,8 +103,7 @@ The `/e2e` command orchestrates the full flow:
 4. **Embed** — accepted proposals written as `.claude/rules/` files, indexed into governance FTS
 
 ### Dashboard
-- **Overview** — all workflows, missions, task progress, delegated agents, resume commands
-- **Active Missions** — expandable swarm missions: workers grid, ticket list with progress bar, forge queue
+- **Overview** — all workflows, task progress, delegated agents, resume commands
 - **Terminal** — full PTY terminal embedded 50/50 next to the overview via xterm.js + WebSocket
 - **Voice input (STT)** — talk instead of type: describe a feature, dictate a bug report, or think out loud while your hands stay on code. One click to record, one click to transcribe. Runs locally via faster-whisper — no cloud, no API keys, no latency
 - **Real-time** — all updates via WebSocket, no polling
@@ -232,34 +221,12 @@ open http://localhost:41777
 
 # 4. Start coding — in Claude Code:
 /spec add JWT authentication
-/swarm implement full auth system with refresh tokens
 /e2e create tests for the login flow
 ```
 
 Hooks ship in the `stratus` plugin and register automatically — no manual `.claude/settings.json` edits needed.
 
 The dashboard includes a terminal and has no login, so it answers only on the machine it runs on. To open it from another device, forward the port over SSH: `ssh -L 41777:localhost:41777 <host>`.
-
----
-
-## Managed project teams
-
-1. Start `stratus serve` from the project root. Open the dashboard at the address it prints, or find the port with `stratus port`.
-2. Open **Tím** (Team), then **Nový tím** (New team). Stratus checks which installed runtimes are ready. Choose the runtime, model, and reasoning effort for each role, set the team's limits, and click **Spustiť tím** (Start team).
-3. Enter a task and click **Odoslať** (Send). For example, ask the lead to implement a change and have a separate agent review it. The lead receives the task by default. Follow assignments and results in **Tím**.
-
-Stratus starts workers when they have work. It routes messages and waits without calling a model, so an idle team uses no model tokens. The team has limits on concurrency, team inputs, and automatic rounds. A token limit applies where runtimes report usage. The lead still follows the project's workflow phases and review gates, including `spec-complex`.
-
-### Attach an existing Codex chat
-
-1. Install the current Stratus binary using the [install command](#install) and run `stratus serve` with that binary from the chat's project root. In the same project, run `stratus init --target codex` for first-time setup or `stratus refresh --target codex` to update an existing adapter. See [Codex adapter](#codex-adapter).
-2. In Codex desktop, reload the project's MCP configuration and enable Stratus MCP in the trusted project. The app must make its native app-tools connector available to the chat. An existing standalone Codex CLI chat cannot attach through this connector.
-3. In the chat you want to keep using, say **“Connect this chat to the Stratus team.”** It leads a new project team if there is no active team. Otherwise it joins as a member. You can switch the lead from **Tím** with **Viesť tím z tohto chatu** (Lead from this chat) when the team's work allows it.
-4. Give the chat a team task. A member forwards the task to the lead, and Stratus delivers the final result to the original chat, waking it when needed. Its history and model carry over.
-
-To detach, say **“Disconnect this chat from the Stratus team”** or click **Odpojiť od tímu** (Detach from team). You can keep working in the chat. After a server restart, ask to join again in the same chat and use **Pokračovať** (Resume) if the team is paused.
-
-Stratus can launch new managed sessions in Codex and Claude Code. Attaching an existing chat currently requires Codex desktop with the app-tools connector. See the [managed teams guide](docs/usage/managed-teams.md) for model profiles, approvals, and recovery.
 
 ---
 
@@ -272,7 +239,6 @@ Stratus can launch new managed sessions in Codex and Claude Code. Attaching an e
 | `/spec` | Spec-driven delivery: plan → implement → verify → learn |
 | `/spec-complex` | Extended spec with discovery, design, governance, and accept phases |
 | `/bug` | Bug-fixing workflow: analyze → fix → review → complete |
-| `/swarm` | Multi-agent parallel execution in isolated git worktrees |
 | `/e2e` | Playwright E2E testing: setup → plan → generate → heal |
 | `/resume` | Resume a workflow from where it left off |
 | `/code-review` | Deep code review with structured feedback |
@@ -302,14 +268,6 @@ Stratus can launch new managed sessions in Codex and Claude Code. Attaching an e
 | `retrieve` | Semantic/keyword search across code + governance docs |
 | `index_status` | Index freshness and Vexor/FTS backend availability |
 | `delivery_dispatch` | Delivery phase briefing and delegation instructions |
-| `swarm_heartbeat` | Worker liveness signal (keeps worker marked active) |
-| `swarm_signals` | Poll unread signals for a worker |
-| `swarm_ticket_update` | Update ticket status (`in_progress` / `done` / `failed`) |
-| `swarm_submit_merge` | Submit worker branch to the Forge merge queue |
-| `swarm_send_signal` | Send a typed signal to another worker or broadcast |
-| `swarm_reserve_files` | Atomically reserve file patterns (conflict detection) |
-| `swarm_release_files` | Release all file reservations for a worker |
-| `swarm_checkpoint` | Save coordinator state snapshot for crash recovery |
 
 ---
 
@@ -367,67 +325,13 @@ GET    /api/metrics/trends         Trend analysis with top performers
 POST   /api/metrics/aggregate      Trigger daily aggregation manually
 ```
 
-### Swarm
-```
-POST   /api/swarm/missions                          Create mission
-GET    /api/swarm/missions                          List missions
-GET    /api/swarm/missions/{id}                     Mission detail (+ workers, tickets, forge)
-PUT    /api/swarm/missions/{id}/status              Update mission status
-PUT    /api/swarm/missions/{id}/strategy-outcome    Record decomposition strategy outcome
-DELETE /api/swarm/missions/{id}                     Cleanup worktrees + delete mission
-
-POST   /api/swarm/missions/{id}/workers             Spawn worker (creates git worktree)
-GET    /api/swarm/missions/{id}/workers             List workers
-POST   /api/swarm/workers/{id}/heartbeat            Worker heartbeat
-PUT    /api/swarm/workers/{id}/status               Update worker status
-
-POST   /api/swarm/missions/{id}/tickets             Create ticket
-POST   /api/swarm/missions/{id}/tickets/batch       Batch create tickets
-GET    /api/swarm/missions/{id}/tickets             List tickets
-PUT    /api/swarm/tickets/{id}/status               Update ticket status + result
-
-POST   /api/swarm/missions/{id}/dispatch            Run domain-based dispatch algorithm
-POST   /api/swarm/signals                           Send signal between workers
-GET    /api/swarm/workers/{id}/signals              Poll unread signals
-
-POST   /api/swarm/forge/submit                      Submit worker branch to forge
-GET    /api/swarm/missions/{id}/forge               List forge entries
-
-POST   /api/swarm/files/reserve                     Atomically reserve file patterns
-POST   /api/swarm/files/release                     Release file reservations for a worker
-POST   /api/swarm/files/check                       Check for conflicts without reserving
-
-POST   /api/swarm/missions/{id}/checkpoint          Save coordinator checkpoint
-GET    /api/swarm/missions/{id}/checkpoint/latest   Get latest checkpoint (for recovery)
-
-POST   /api/swarm/tickets/{id}/evidence             Record evidence (diff, test_result, review, build, gate, note, screenshot; optional revision)
-GET    /api/swarm/missions/{id}/evidence            List mission evidence
-GET    /api/swarm/missions/{id}/handoff             Handoff record: exact revision, gate results, review validity, diff stat, screenshots
-GET    /api/swarm/missions/{id}/screenshots/{eid}   Serve a screenshot evidence image (same-origin only)
-```
-
-### Teams
-```
-GET    /api/teams/preflight                 Ready runtimes, models, efforts, profiles and where each profile comes from
-PUT    /api/teams/profiles                  Save the project's default model/effort per role (.stratus.json managed_team)
-POST   /api/teams                           Create a team (optionally isolated_workspaces: own git worktree per implementer)
-GET    /api/teams, /api/teams/{id}          List / read teams of this project
-POST   /api/teams/{id}/tasks                Send a task (to the lead or a member)
-POST   /api/teams/{id}/approvals            Allow or deny a pending tool approval
-POST   /api/teams/{id}/recover              Recover a member after a restart
-POST   /api/teams/{id}/integrate            Isolated teams: merge committed member branches into the integration worktree
-POST   /api/teams/{id}/verify               Isolated teams: run the project checks on the integration revision
-GET    /api/teams/{id}/handoff              Isolated teams: revision, members, checks, review validity, diff stat
-DELETE /api/teams/{id}/workspaces           Isolated teams: remove worktrees (409 with blockers; ?force=true needs a same-origin request)
-```
-
 ### Briefs and integrations
 ```
 GET    /api/workflows/{id}/brief            Compact, capped brief for a worker (also returned by /dispatch as `brief`)
 GET    /api/integrations/github/ci/failure  Latest failed GitHub Actions run via `gh` -> redacted log + repair task draft (read-only)
 ```
 
-The brief also includes, automatically and without agents saving anything, the latest review verdict (PASS/FAIL with must_fix/should_fix counts, the phase it happened in, and a note when later work or a running re-review has outdated it; Codex workflows use the review of the current phase) and the approvals you denied for the workflow's team tasks, quoted as the agent's request and shown as "do not revisit".
+The brief also includes, automatically and without agents saving anything, the latest review verdict (PASS/FAIL with must_fix/should_fix counts, the phase it happened in, and a note when later work or a running re-review has outdated it; Codex workflows use the review of the current phase).
 
 ### System
 ```
@@ -506,9 +410,8 @@ cmd/stratus/        CLI entry point — go:embed for skills, agents, rules, comm
 config/             Config loading (.stratus.json + env overrides)
 db/                 SQLite wrapper — all queries in one package
 orchestration/      Pure phase state machine (spec + bug + e2e workflows)
-swarm/              Swarm engine: worktree manager, dispatch, signal bus, store
 api/                HTTP server, all REST routes, WebSocket hub, SPA handler
-mcp/                MCP stdio server (JSON-RPC, 35 tools) — thin HTTP proxy
+mcp/                MCP stdio server (JSON-RPC, 25 tools) — thin HTTP proxy
 hooks/              Hook handlers: phase_guard, workflow_existence_guard, delegation_guard, bash_write_guard, watcher, session_start
 terminal/           PTY session management + WebSocket I/O (creack/pty + xterm.js)
 vexor/              CLI wrapper for Vexor code embedding
@@ -535,59 +438,11 @@ frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)
 | `workflows` | Orchestration state machine |
 | `workflow_metrics` | Per-workflow performance metrics |
 | `daily_metrics` | Aggregated daily statistics |
-| `missions` | Swarm missions with strategy + outcome |
-| `workers` | Swarm workers + git worktree info |
-| `tickets` | Atomic work units with domain + dependencies |
-| `signals` | Inter-worker typed message bus |
-| `file_reservations` | Atomic file pattern locks (conflict prevention) |
-| `swarm_checkpoints` | Coordinator state snapshots for crash recovery |
-| `forge_entries` | Merge queue — worker branches awaiting integration |
 | `openclaw_state` | OpenClaw state management |
 | `openclaw_patterns` | OpenClaw pattern storage |
 | `openclaw_feedback` | OpenClaw feedback records |
 | `openclaw_analyses` | OpenClaw analysis results |
 | `schema_versions` | Applied migration tracking |
-
----
-
-## Swarm Deep Dive
-
-### Claude Code — Parallel Execution
-
-```
-/swarm implement user authentication with OAuth2 and JWT
-```
-
-The `/swarm` skill:
-1. Explores the codebase and delegates architecture breakdown to `@delivery-system-architect`
-2. Decomposes work into tickets with domains, priorities, and dependencies
-3. Presents the plan — **waits for your approval**
-4. Spawns one worker per domain (each gets an isolated git worktree + branch)
-5. Dispatches tickets using domain matching + round-robin load balancing
-6. Workers execute in parallel via Claude Code `Task` tool with `run_in_background: true`
-7. Workers signal each other via the DB bus (`TICKET_DONE`, `HELP`, `CONFLICT`)
-8. Completed branches enter the Forge merge queue for integration
-9. Code review + governance check before marking complete
-10. Learn phase: saves strategy outcome, generates rule proposals
-
-### Worker Lifecycle
-
-```
-pending → active → done
-                 ↘ failed
-                 ↘ stale   (missed heartbeat window)
-                 ↘ killed  (mission aborted)
-```
-
-### Git Worktree Layout (Claude Code)
-
-```
-.stratus/worktrees/
-  swarm-<mission>-<worker-a>/    ← branch: swarm/<mission>/<worker-a>
-  swarm-<mission>-<worker-b>/    ← branch: swarm/<mission>/<worker-b>
-```
-
-Worktrees are created at spawn and cleaned up when the mission is deleted.
 
 ---
 
@@ -684,11 +539,8 @@ GOOS=darwin GOARCH=arm64 go build -o stratus-darwin-arm64 ./cmd/stratus
 | Deployment | Python + pip + venv | Single binary (~15 MB) |
 | State | JSON files on disk | DB-backed state machine |
 | AI clients | Claude Code only | Claude Code + Codex |
-| Swarm | — | Parallel workers in git worktrees |
 | Voice | — | Local STT via faster-whisper |
 | Learning | — | Candidate → proposal pipeline |
-| File locking | — | Atomic reservations (SQLite tx) |
-| Recovery | — | Checkpoint/resume |
 
 ## Codex adapter
 

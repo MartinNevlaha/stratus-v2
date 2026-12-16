@@ -228,7 +228,6 @@ func registerCommsTools(s *Server, apiBase string, httpClient *http.Client, mapS
 			return c.patch(fmt.Sprintf("/api/shared-tasks/%d", id), payload)
 		}),
 	})
-	registerTeamTools(s, apiBase, httpClient, mapSession)
 }
 
 // inboxQuery builds the "?from=&kind=" suffix for inbox calls, plus any extra params.

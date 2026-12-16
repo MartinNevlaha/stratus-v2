@@ -445,7 +445,7 @@ func TestBuildBrief_Since_NewRejectedDecisionKeepsDoNotRevisitMarker(t *testing.
 }
 
 // saveBriefReview records a finished reviewer run in workflow_agents, the table
-// both the hook-observed and the team-evidence reviews are projected into.
+// the hook-observed reviews are stored in.
 func saveBriefReview(t *testing.T, database *db.DB, wf, id, agentType string, v db.ReviewVerdict) {
 	t.Helper()
 	saveBriefAgent(t, database, wf, id, agentType, "plan", v)
@@ -681,5 +681,25 @@ func TestBuildBrief_CodexReviewIsScopedToCurrentPhaseLikeAttention(t *testing.T)
 	want := "Latest review (code-reviewer, " + string(state.Phase) + "): FAIL (2 must_fix, 3 should_fix)"
 	if got := s.buildBrief("spec-c", "", time.Time{}); !strings.Contains(got, want) {
 		t.Fatalf("scoped Codex review missing %q:\n%s", want, got)
+	}
+}
+
+func TestIsReviewRole(t *testing.T) {
+	cases := []struct {
+		role string
+		want bool
+	}{
+		{"review", true},
+		{"delivery-code-reviewer", true},
+		{"Governance", true},
+		{"  governance-checker ", true},
+		{"implementation", false},
+		{"lead", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := isReviewRole(c.role); got != c.want {
+			t.Errorf("isReviewRole(%q) = %v, want %v", c.role, got, c.want)
+		}
 	}
 }

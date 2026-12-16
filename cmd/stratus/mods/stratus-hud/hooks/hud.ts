@@ -1,7 +1,7 @@
-// What the HUD shows, worked out from Stratus API payloads: which workflow and swarm mission
-// are this session's, a workflow's phases in order, and the denials worth a toast.
+// What the HUD shows, worked out from Stratus API payloads: which workflow
+// is this session's, a workflow's phases in order, and the denials worth a toast.
 
-import type { Denial, Mission, Workflow } from '../types'
+import type { Denial, Workflow } from '../types'
 
 // Phase order per workflow, mirroring validTransitions in orchestration/state.go.
 // A complex spec plans twice: once before discovery, once after governance.
@@ -87,14 +87,6 @@ export function freshDenials(denials: readonly Denial[], lastSeen: number, sessi
   return denials.filter(d => d.id > lastSeen && d.sessionId === sessionId).reverse()
 }
 
-const isMissionLive = (m: Mission) => ['planning', 'active', 'merging', 'verifying'].includes(m.status)
-
-// The live swarm mission of this workflow, else the first live one.
-export function pickMission(list: readonly Mission[], workflowId: string): Mission | null {
-  const live = list.filter(isMissionLive)
-  return live.find(m => m.workflow_id === workflowId) ?? live[0] ?? null
-}
-
 // Control characters in API strings (an escape sequence in a title, say) would reach the
 // terminal through the band and toasts; newlines and tabs stay for the plan's Markdown.
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
@@ -107,11 +99,11 @@ export function parseClean<T>(text: string): T {
 // skills offer once their approval step is done. The evaluator only reads the conversation,
 // so the condition names evidence Claude prints (get_workflow, the review verdict or test run)
 // and the coordinator instructions to continue with when they are not loaded yet.
-export function goalCondition(wf: Workflow, isSwarm: boolean): string {
+export function goalCondition(wf: Workflow): string {
   const evidence = wf.type === 'e2e'
     ? ', and the last Playwright test run shown passes'
     : ', and the last code review shown has verdict PASS'
-  const skill = wf.type === 'e2e' ? 'e2e' : isSwarm ? 'swarm' : wf.complexity === 'complex' ? 'spec-complex' : 'resume'
+  const skill = wf.type === 'e2e' ? 'e2e' : wf.complexity === 'complex' ? 'spec-complex' : 'resume'
   return `/goal Stratus workflow ${wf.id} is complete: the latest mcp__stratus__get_workflow output for ${wf.id} ` +
     `in this conversation (or the same fields from GET /api/workflows/${wf.id} when that tool is unavailable) ` +
     `shows phase "complete" and every task done${evidence}. Work through the remaining ` +

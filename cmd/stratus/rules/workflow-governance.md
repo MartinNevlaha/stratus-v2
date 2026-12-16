@@ -22,7 +22,7 @@
    - session_id: "<session id>"
    ```
 
-   The workflow skills (`/spec`, `/bug`, `/e2e`, `/swarm`) fill the session id in with
+   The workflow skills (`/spec`, `/bug`, `/e2e`) fill the session id in with
    `${CLAUDE_SESSION_ID}`; this rule file is not substituted, so register workflows through them.
 
 2. **Transition phases via MCP tools:**
@@ -86,7 +86,7 @@ what it reviews.
 
 Role discipline: `PhaseGuard` also holds `delivery-system-architect` and
 `delivery-strategic-architect` to Markdown files under a `docs/` directory (design docs,
-ADRs), in the project, a swarm worktree, or another git worktree of the same repository
+ADRs), in the project or another git worktree of the same repository
 (even one outside the project directory); their writes anywhere else are denied. A Bash
 redirect or `mkdir` is allowed only when every target is such a file or directory.
 

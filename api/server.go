@@ -7,7 +7,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,9 +20,6 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/product_intelligence"
 	wiki_engine "github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
-	"github.com/MartinNevlaha/stratus-v2/swarm"
-	"github.com/MartinNevlaha/stratus-v2/teamruntime"
-	"github.com/MartinNevlaha/stratus-v2/teams"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
 )
@@ -31,18 +27,6 @@ import (
 const emitEventTimeout = 5 * time.Second
 
 type Server struct {
-	teamEvidenceMu       sync.Mutex
-	designMu             sync.Mutex // serializes design review steps; see designStep
-	teamAttachmentJoinMu sync.Mutex
-	teamAttachmentsMu    sync.Mutex
-	teamAttachments      map[string]*teamAttachmentBroker
-
-	teams        *teams.Manager
-	teamAdapters map[string]teams.Adapter
-	teamsErr     error
-	teamChecks   teamChecksCache
-	gateRuns     teamChecksCache // swarm missions whose quality gates are running, keyed by mission id
-
 	// ciExec runs git/gh for the GitHub CI endpoint; nil means real exec (tests inject a stub).
 	ciExec  ciExecFunc
 	ciGuard ciGuardState // one CI check at a time plus a short cache
@@ -65,7 +49,6 @@ type Server struct {
 	version       string
 	syncedVersion string   // version when assets were last refreshed to disk
 	skippedFiles  []string // asset files skipped in last refresh (user-customized)
-	swarm         *swarm.Store
 	insight       *insight.Engine
 	eventBus      events.EventBus
 	piEngine      *product_intelligence.Engine
@@ -100,7 +83,6 @@ func NewServer(
 	version string,
 	syncedVersion string,
 	skippedFiles []string,
-	swarmStore *swarm.Store,
 	insightEngine *insight.Engine,
 	cfg *config.Config,
 ) *Server {
@@ -117,33 +99,11 @@ func NewServer(
 		version:       version,
 		syncedVersion: syncedVersion,
 		skippedFiles:  skippedFiles,
-		swarm:         swarmStore,
 		insight:       insightEngine,
 		cfg:           cfg,
 		vaultSync:     newVaultSyncForConfig(cfg, database),
 		dirtyFiles:    make(map[string]struct{}),
 		dirtyCh:       make(chan struct{}, 1),
-	}
-	s.teamAdapters = teamruntime.Adapters()
-	s.teams, s.teamsErr = teams.NewManager(database.SQL(), s.teamAdapters, func() {
-		if err := s.syncManagedTeamState(); err != nil {
-			log.Printf("team evidence: %v", err)
-		}
-		if s.hub != nil {
-			s.hub.BroadcastJSON("team_updated", map[string]any{})
-		}
-	})
-	if s.teams != nil {
-		s.teams.SetRevisionValidator(func(root, revision string) bool {
-			current, err := teamCodeRevision(root)
-			return err == nil && current == revision
-		})
-		s.teams.SetWorkspaceProvider(newGitWorkspaces())
-		s.teams.SetBriefBuilder(s.buildBrief)
-		s.setupDesignReview()
-	}
-	if s.teamsErr != nil {
-		log.Printf("teams unavailable: %v", s.teamsErr)
 	}
 	go s.indexWorker()
 	return s
@@ -294,8 +254,6 @@ func (s *Server) indexWorker() {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	s.registerTeamRoutes(mux)
-
 	// Health
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/stats", s.handleStats)
@@ -374,47 +332,6 @@ func (s *Server) Handler() http.Handler {
 	// STT
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)
 	mux.HandleFunc("GET /api/stt/status", s.handleSTTStatus)
-
-	// Swarm
-	mux.HandleFunc("POST /api/swarm/missions", s.handleCreateMission)
-	mux.HandleFunc("GET /api/swarm/missions", s.handleListMissions)
-	mux.HandleFunc("GET /api/swarm/missions/{id}", s.handleGetMission)
-	mux.HandleFunc("PUT /api/swarm/missions/{id}/status", s.handleUpdateMissionStatus)
-	mux.HandleFunc("DELETE /api/swarm/missions/{id}", s.handleDeleteMission)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/workers", s.handleSpawnWorker)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/workers", s.handleListWorkers)
-	mux.HandleFunc("POST /api/swarm/workers/{id}/heartbeat", s.handleWorkerHeartbeat)
-	mux.HandleFunc("PUT /api/swarm/workers/{id}/status", s.handleUpdateWorkerStatus)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/tickets", s.handleCreateTicket)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/tickets/batch", s.handleBatchCreateTickets)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/tickets", s.handleListTickets)
-	mux.HandleFunc("PUT /api/swarm/tickets/{id}/status", s.handleUpdateTicketStatus)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/dispatch", s.handleSwarmDispatch)
-	mux.HandleFunc("POST /api/swarm/signals", s.handleSendSignal)
-	mux.HandleFunc("GET /api/swarm/workers/{id}/signals", s.handlePollSignals)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/signals", s.handleListMissionSignals)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/forge", s.handleSubmitToForge)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/forge", s.handleListForgeEntries)
-	mux.HandleFunc("PUT /api/swarm/forge/{id}/status", s.handleUpdateForgeEntry)
-	mux.HandleFunc("POST /api/swarm/forge/submit", s.handleSubmitToForgeByWorker)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/forge/execute", s.handleExecuteForge)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/preview", s.handleCreatePreviewWorktree)
-	mux.HandleFunc("GET /api/swarm/workers/{id}", s.handleGetWorker)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/files", s.handleListMissionFiles)
-	mux.HandleFunc("POST /api/swarm/files/reserve", s.handleReserveFiles)
-	mux.HandleFunc("POST /api/swarm/files/release", s.handleReleaseFiles)
-	mux.HandleFunc("POST /api/swarm/files/check", s.handleCheckFileConflicts)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/checkpoint", s.handleSaveCheckpoint)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/checkpoint/latest", s.handleGetLatestCheckpoint)
-	mux.HandleFunc("PUT /api/swarm/missions/{id}/strategy-outcome", s.handleUpdateStrategyOutcome)
-	mux.HandleFunc("POST /api/swarm/tickets/{id}/evidence", s.handleRecordEvidence)
-	mux.HandleFunc("GET /api/swarm/tickets/{id}/evidence", s.handleListTicketEvidence)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/evidence", s.handleListMissionEvidence)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/handoff", s.handleMissionHandoff)
-	mux.HandleFunc("GET /api/swarm/missions/{id}/screenshots/{evidenceId}", s.handleMissionScreenshot)
-	mux.HandleFunc("POST /api/swarm/guardrails/track", s.handleTrackToolCall)
-	mux.HandleFunc("GET /api/swarm/workers/{id}/guardrails", s.handleGetGuardrail)
-	mux.HandleFunc("POST /api/swarm/missions/{id}/drift", s.handleCheckDrift)
 
 	// Insight
 	mux.HandleFunc("GET /api/insight/config", s.handleGetInsightConfig)
@@ -524,7 +441,7 @@ func (s *Server) Handler() http.Handler {
 	// Static files (embedded Svelte SPA) with SPA fallback to index.html
 	mux.Handle("/", s.spaHandler())
 
-	return corsMiddleware(s.managedTeamGuard(mux))
+	return corsMiddleware(mux)
 }
 
 // ListenAndServe starts the HTTP server on loopback.
@@ -539,14 +456,6 @@ func (s *Server) ListenAndServe(port int) error {
 
 // Serve starts the HTTP server on an existing listener.
 func (s *Server) Serve(ln net.Listener) error {
-	if s.teams != nil {
-		if exe, err := os.Executable(); err == nil {
-			_, port, err := net.SplitHostPort(ln.Addr().String())
-			if err == nil {
-				s.teams.SetRuntimeConfig(exe, "http://127.0.0.1:"+port)
-			}
-		}
-	}
 	return http.Serve(ln, localOnly(s.Handler()))
 }
 
