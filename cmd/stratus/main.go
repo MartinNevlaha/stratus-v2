@@ -192,19 +192,12 @@ func cmdServe() {
 
 	// Bind the port before the terminal manager starts: it takes the project's
 	// live terminals over, so a second server in the project must fail first.
-	ln, actualPort, err := listenAutoPort(cfg.Port)
+	configuredPort := cfg.Port
+	ln, actualPort, err := listenAutoPort(configuredPort)
 	if err != nil {
 		log.Fatalf("server error: %v", err)
 	}
-	if actualPort != cfg.Port {
-		log.Printf("stratus: port %d in use, serving on http://localhost:%d", cfg.Port, actualPort)
-		cfg.Port = actualPort
-		if err := config.SavePort(".stratus.json", actualPort); err != nil {
-			log.Printf("warning: could not update .stratus.json with port %d: %v", actualPort, err)
-		}
-	} else {
-		log.Printf("stratus serving on http://localhost:%d", cfg.Port)
-	}
+	cfg.Port = actualPort
 	if cfg.DevMode {
 		log.Printf("stratus running in DEV mode — open http://localhost:5173 for frontend")
 	}
@@ -343,6 +336,16 @@ func cmdServe() {
 		os.Exit(0)
 	}()
 
+	// Only a server that has started records its port: one that failed above
+	// must not point the project's hooks and MCP clients at a dead port.
+	if actualPort != configuredPort {
+		log.Printf("stratus: port %d in use, serving on http://localhost:%d", configuredPort, actualPort)
+		if err := config.SavePort(".stratus.json", actualPort); err != nil {
+			log.Printf("warning: could not update .stratus.json with port %d: %v", actualPort, err)
+		}
+	} else {
+		log.Printf("stratus serving on http://localhost:%d", cfg.Port)
+	}
 	if err := srv.Serve(ln); err != nil {
 		log.Fatalf("server error: %v", err)
 	}

@@ -158,6 +158,102 @@ func TestTerminal_SurvivesServerRestart(t *testing.T) {
 	}
 }
 
+// TestServe_SecondServerFailsAndKeepsPort runs the real binary the way projects
+// usually run it, with the port in .stratus.json and no STRATUS_PORT: a second
+// server in the project falls back to the next port, fails on the terminal
+// folder's lock, and leaves the first server's port in .stratus.json.
+func TestServe_SecondServerFailsAndKeepsPort(t *testing.T) {
+	bin := os.Getenv("STRATUS_E2E_BINARY")
+	if bin == "" {
+		t.Skip("STRATUS_E2E_BINARY is not set")
+	}
+	port := freeTCPPort(t)
+	project := t.TempDir()
+	cfgPath := filepath.Join(project, ".stratus.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"port": `+port+"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A short data folder keeps the terminal socket paths under their limit.
+	data, err := os.MkdirTemp("", "stratus-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(data) })
+	// A docker that fails keeps serve away from the machine's STT container.
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "docker"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "STRATUS_PORT=") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env,
+		"STRATUS_DATA_DIR="+data,
+		"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+	)
+
+	logs := t.TempDir()
+	var servers []*exec.Cmd
+	t.Cleanup(func() {
+		for _, cmd := range servers {
+			if cmd.ProcessState == nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		}
+	})
+	start := func(name string) *exec.Cmd {
+		t.Helper()
+		out, err := os.Create(filepath.Join(logs, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { out.Close() })
+		cmd := exec.Command(bin, "serve")
+		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = project, env, out, out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		servers = append(servers, cmd)
+		return cmd
+	}
+
+	first := start("first.log")
+	waitForHealth(t, port)
+	second := start("second.log")
+	if err := waitExit(second, 20*time.Second); second.ProcessState == nil || second.ProcessState.ExitCode() != 1 {
+		t.Fatalf("second server: %v, want exit status 1", err)
+	}
+	out, _ := os.ReadFile(filepath.Join(logs, "second.log"))
+	if !strings.Contains(string(out), "another Stratus server is already running for this project") {
+		t.Errorf("the second server's output lacks the in-use error:\n%s", out)
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Port int `json:"port"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("decode .stratus.json: %v", err)
+	}
+	if strconv.Itoa(cfg.Port) != port {
+		t.Errorf(".stratus.json holds port %d after the second server, want %s; its output:\n%s", cfg.Port, port, out)
+	}
+	waitForHealth(t, port) // the first server still answers on its port
+
+	if err := first.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitExit(first, 10*time.Second); err != nil {
+		t.Fatalf("first server after SIGTERM: %v", err)
+	}
+}
+
 func freeTCPPort(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
