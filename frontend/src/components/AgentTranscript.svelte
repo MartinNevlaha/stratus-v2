@@ -42,7 +42,7 @@
       {/if}
     {/each}
     {#if data.steps.length === 0}<div class="empty">No activity report available.</div>{/if}
-    {#if data.usage_available === false || !data.usage}
+    {#if !data.usage}
       <div class="usage">Usage unavailable</div>
     {:else}
     <div class="usage">

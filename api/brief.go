@@ -104,11 +104,9 @@ func (s *Server) buildBrief(workflowID, role string, since time.Time) string {
 
 // briefReviewLine renders the latest finished review of the workflow as one
 // line, or "" when there is none (or, with a non-zero since, none that finished
-// after it). Codex workflows use the same scoped projection as the attention
-// items (db.CodexReview: current phase, task and generation). Other runtimes
-// take the newest PASS/FAIL reviewer run across phases, so a FAIL stays
-// visible while the fix is made, and say when later work or a running
-// re-review makes it stale.
+// after it). It takes the newest PASS/FAIL reviewer run across phases, so a
+// FAIL stays visible while the fix is made, and says when later work or a
+// running re-review makes it stale.
 func (s *Server) briefReviewLine(state *orchestration.WorkflowState, since time.Time) string {
 	agents, err := s.db.ListWorkflowAgents(state.ID)
 	if err != nil {
@@ -117,30 +115,14 @@ func (s *Server) briefReviewLine(state *orchestration.WorkflowState, since time.
 	var latest *db.WorkflowAgent
 	mustFix, shouldFix := 0, 0
 	suffix := ""
-	if state.Runtime == "codex" {
-		rs := db.CodexReview(agents, string(state.Phase), state.CurrentTask, state.ReviewGeneration)
-		if rs.Status != "PASS" && rs.Status != "FAIL" && rs.Status != "outdated" {
-			return ""
+	for i := range agents {
+		if v := agents[i].Verdict; v == "PASS" || v == "FAIL" {
+			latest = &agents[i]
 		}
-		for i := range agents {
-			if agents[i].ID == rs.AgentID {
-				latest = &agents[i]
-			}
-		}
-		mustFix, shouldFix = rs.MustFix, rs.ShouldFix
-		if rs.Status == "outdated" {
-			suffix = " - outdated, work continued after it"
-		}
-	} else {
-		for i := range agents {
-			if v := agents[i].Verdict; v == "PASS" || v == "FAIL" {
-				latest = &agents[i]
-			}
-		}
-		if latest != nil {
-			mustFix, shouldFix = latest.MustFix, latest.ShouldFix
-			suffix = reviewFollowUp(agents, latest)
-		}
+	}
+	if latest != nil {
+		mustFix, shouldFix = latest.MustFix, latest.ShouldFix
+		suffix = reviewFollowUp(agents, latest)
 	}
 	if latest == nil || (latest.Verdict != "PASS" && latest.Verdict != "FAIL") {
 		return ""
@@ -175,7 +157,7 @@ func reviewEnd(a db.WorkflowAgent) string {
 	return ""
 }
 
-// isReviewAgent mirrors db.CodexReview's notion of a review run.
+// isReviewAgent says whether an agent ran a review.
 func isReviewAgent(a db.WorkflowAgent) bool {
 	return a.Verdict != "" || strings.Contains(a.AgentType, "reviewer")
 }

@@ -5,7 +5,7 @@
 <h1 align="center">stratus v2</h1>
 
 <p align="center">
-  <strong>A production-grade AI development framework for Codex and Claude Code.</strong><br/>
+  <strong>A production-grade AI development framework for Claude Code.</strong><br/>
   Persistent memory · semantic retrieval · spec-driven orchestration · Playwright E2E testing · voice input · live dashboard.
 </p>
 
@@ -211,7 +211,7 @@ make install     # builds frontend + Go binary → GOPATH/bin
 cd your-project
 stratus init                       # Claude Code (default)
 stratus init --target claude-code  # Claude Code only
-stratus init --target codex        # Codex adapter
+stratus init --target codex        # Messages between Claude Code and Codex sessions
 
 # 2. Start the server (dashboard + API on :41777)
 stratus serve
@@ -257,7 +257,7 @@ The dashboard includes a terminal and has no login, so it answers only on the ma
 
 ## MCP Tools
 
-`stratus init` registers MCP in `.mcp.json` (Claude Code) or `.codex/config.toml` (Codex), depending on the target. Core tools include:
+`stratus init` registers MCP in `.mcp.json` (Claude Code) or `.codex/config.toml` (Codex), depending on the target. A Codex session gets only the messaging tools (see [Codex messaging](#codex-messaging)). Core tools include:
 
 | Tool | Description |
 |------|-------------|
@@ -331,7 +331,7 @@ GET    /api/workflows/{id}/brief            Compact, capped brief for a worker (
 GET    /api/integrations/github/ci/failure  Latest failed GitHub Actions run via `gh` -> redacted log + repair task draft (read-only)
 ```
 
-The brief also includes, automatically and without agents saving anything, the latest review verdict (PASS/FAIL with must_fix/should_fix counts, the phase it happened in, and a note when later work or a running re-review has outdated it; Codex workflows use the review of the current phase).
+The brief also includes, automatically and without agents saving anything, the latest review verdict (PASS/FAIL with must_fix/should_fix counts, the phase it happened in, and a note when later work or a running re-review has outdated it).
 
 ### System
 ```
@@ -538,16 +538,12 @@ GOOS=darwin GOARCH=arm64 go build -o stratus-darwin-arm64 ./cmd/stratus
 | Databases | 4 SQLite, 18+ tables | 1 SQLite, 16 tables |
 | Deployment | Python + pip + venv | Single binary (~15 MB) |
 | State | JSON files on disk | DB-backed state machine |
-| AI clients | Claude Code only | Claude Code + Codex |
+| AI clients | Claude Code only | Claude Code (Codex sessions can exchange messages with it) |
 | Voice | — | Local STT via faster-whisper |
 | Learning | — | Candidate → proposal pipeline |
 
-## Codex adapter
+## Codex messaging
 
-Use `stratus init --target codex` to add the standalone Codex adapter, including to an existing Stratus project. Update its resources with `stratus refresh --target codex`. Both commands preserve shared configuration and customized Codex instructions, including when init is called with `--force`.
+`stratus init --target codex` installs the MCP entry (`.codex/config.toml`) and the hooks (`.codex/hooks.json`) that let a Codex session exchange messages with Claude Code sessions, and nothing else. Codex gets no workflows, roles, teams or project instructions from Stratus. `stratus refresh --target codex` updates both files and removes the unmodified instruction files that older versions put in `.codex/stratus/`. Both commands keep your own settings and hooks.
 
-Run `stratus serve` in the project and open it in Codex. Review its project MCP and hook definitions through Codex's normal trust flow. The adapter stores its files under `.codex/` and sync metadata in `.stratus.json`.
-
-Open `http://localhost:<configured-port>/?view=dashboard` in Codex's native browser for status without an embedded terminal. Obtain the port with `stratus port`. Native instructions live under `.codex/stratus/`. SessionStart supplies the native session ID for workflow registration; use `bind_workflow_session` to continue a Codex-owned workflow in a new session.
-
-Codex monitoring uses supported lifecycle hooks. Missing per-tool agent attribution, reports, or token counts are shown as unavailable. It does not parse Codex transcripts. To disable the adapter, disable only its `mcp_servers.stratus` entry and remove only `stratus codex-hook ...` handlers from `.codex/hooks.json`; retain user hooks and customized instruction files. The Claude Code integration continues through its own adapter.
+Codex sessions appear as peers next to Claude Code sessions and use the tools `peers_list`, `peer_rename`, `message_send`, `message_inbox` and `message_wait`. Review the project MCP and hook definitions through Codex's normal trust flow, and run `stratus serve` in the project. To turn it off, disable the `mcp_servers.stratus` entry and remove the `stratus codex-hook ...` handlers from `.codex/hooks.json`.

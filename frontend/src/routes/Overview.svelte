@@ -296,9 +296,7 @@
           >
             {copiedId === `skill-${wf.id}` ? 'Copied!' : continuationText(wf)}
           </button>
-          {#if wf.runtime === 'codex'}
-            <span class="phase">Codex</span>
-          {:else if wf.session_id}
+          {#if wf.session_id}
             <button
               class="btn-resume session"
               onclick={() => copyToClipboard(`claude --resume ${wf.session_id}`, `sess-${wf.id}`)}

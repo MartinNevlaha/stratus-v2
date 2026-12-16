@@ -5,8 +5,6 @@ PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 PRAGMA synchronous = NORMAL;
 
-CREATE TABLE IF NOT EXISTS integration_event_receipts (runtime TEXT NOT NULL,event_key TEXT NOT NULL,PRIMARY KEY(runtime,event_key));
-
 CREATE TABLE IF NOT EXISTS schema_versions (
     version INTEGER PRIMARY KEY,
     applied TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -101,6 +99,12 @@ CREATE TABLE IF NOT EXISTS workflows (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+-- Codex no longer runs workflows: close the ones it left open. Their history stays.
+UPDATE workflows SET state_json = json_set(state_json, '$.aborted', json('true'))
+ WHERE json_extract(state_json, '$.runtime') = 'codex'
+   AND COALESCE(json_extract(state_json, '$.aborted'), 0) = 0
+   AND phase <> 'complete';
+
 -- Removed features: swarm and managed teams. Their data goes with them.
 DROP TABLE IF EXISTS forge_entries;
 DROP TABLE IF EXISTS file_reservations;
@@ -113,6 +117,10 @@ DROP TABLE IF EXISTS workers;
 DROP TABLE IF EXISTS missions;
 DROP TABLE IF EXISTS team_workflow_evidence;
 DROP TABLE IF EXISTS managed_teams;
+
+-- The Codex adapter's tables. The role table is the child of workflows, so it goes first.
+DROP TABLE IF EXISTS codex_agent_roles;
+DROP TABLE IF EXISTS integration_event_receipts;
 
 -- The removed Guardian monitor stored its alerts here.
 DROP TABLE IF EXISTS guardian_alerts;
@@ -536,15 +544,6 @@ CREATE TABLE IF NOT EXISTS llm_token_usage (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_usage_date_sub
     ON llm_token_usage(date, subsystem);
-
-CREATE TABLE IF NOT EXISTS codex_agent_roles (
- workflow_id TEXT NOT NULL,
- session_id TEXT NOT NULL,
- native_agent_id TEXT NOT NULL,
- delivery_role TEXT NOT NULL,
- PRIMARY KEY(workflow_id,session_id,native_agent_id),
-    FOREIGN KEY(workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
-);
 
 -- Workflow agents: subagents observed by hooks inside spec/bug/e2e workflows
 CREATE TABLE IF NOT EXISTS workflow_agents (

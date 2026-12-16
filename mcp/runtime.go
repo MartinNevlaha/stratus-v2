@@ -3,133 +3,21 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"github.com/MartinNevlaha/stratus-v2/orchestration"
 	"net/http"
-	"net/url"
 )
 
 type RuntimeOptions struct{ Runtime string }
 
+// RegisterToolsForRuntime registers the tool set of a runtime. A Codex session only
+// sends and receives messages: it gets the comms tools and nothing else.
 func RegisterToolsForRuntime(s *Server, base string, h *http.Client, opts RuntimeOptions) {
-	RegisterTools(s, base, h)
-	if h == nil {
-		h = http.DefaultClient
-	}
-	if opts.Runtime != "codex" {
-		registerCommsTools(s, base, h, identitySession)
+	if opts.Runtime == "codex" {
+		registerCommsTools(s, base, h, codexSession)
+		s.instructions = commsInstructions
 		return
 	}
-	registerCommsTools(s, base, h, codexSession)
-	if h == nil {
-		h = http.DefaultClient
-	}
-	c := &apiClient{base: base, http: h}
-	s.instructions = "Stratus tracks this project's workflows, memory and wiki. Use the native Codex session ID from SessionStart when registering or binding a workflow. Follow the project Codex instructions and Superpowers. Change phases only with transition_phase; do not complete a workflow merely because a turn ends.\n" + commsInstructions
-	for name, tool := range s.tools {
-		if tool.ReadOnly || !workflowMutation(name) {
-			continue
-		}
-		handler := tool.Handler
-		toolName := name
-		tool.Handler = func(args map[string]any) (any, error) {
-			if e := c.guardMutation(toolName, args, opts); e != nil {
-				return nil, e
-			}
-			return handler(args)
-		}
-		s.tools[name] = tool
-	}
-	s.Register(Tool{Name: "bind_agent_role", Description: "Bind your exact native worker ID from SubagentStart to the explicit Delivery role in your brief. Never infer a role from timing or names.", InputSchema: obj(req("workflow_id", "string", "Explicit owned workflow"), req("session_id", "string", "Native parent Codex session ID"), req("agent_id", "string", "Your native worker ID from SubagentStart"), req("delivery_role", "string", "Explicit delivery-* role from your brief")), Handler: func(args map[string]any) (any, error) {
-		if _, e := codexSessionArgs(args); e != nil {
-			return nil, e
-		}
-		if e := c.guardMutation("bind_agent_role", args, opts); e != nil {
-			return nil, e
-		}
-		body := map[string]any{"event": "agent_role"}
-		for _, k := range []string{"workflow_id", "session_id", "agent_id", "delivery_role"} {
-			body[k] = args[k]
-		}
-		return c.post("/api/integrations/codex/events", body)
-	}})
-	register := s.tools["register_workflow"]
-	register.Description = "Register a Codex-owned spec, bug, or e2e workflow before tracked delivery. Pass the exact native session ID from SessionStart."
-	register.InputSchema = obj(
-		req("id", "string", "Unique workflow ID: <type>-<slug>"),
-		req("type", "string", "Workflow type: spec | bug | e2e"),
-		req("title", "string", "Human-readable workflow title"),
-		req("session_id", "string", "Exact native Codex session ID from SessionStart"),
-		opt("complexity", "string", "For spec workflows: simple | complex"),
-	)
-	register.Handler = func(args map[string]any) (any, error) {
-		body, e := codexSessionArgs(args)
-		if e != nil {
-			return nil, e
-		}
-		return c.post("/api/workflows", body)
-	}
-	s.tools[register.Name] = register
-	dispatch := s.tools["delivery_dispatch"]
-	dispatch.Handler = func(args map[string]any) (any, error) {
-		body, e := codexSessionArgs(args)
-		if e != nil {
-			return nil, e
-		}
-		dash, e := c.get("/api/integrations/codex/workflows", nil)
-		if e != nil {
-			return nil, e
-		}
-		id, _ := args["workflow_id"].(string)
-		var found []string
-		for _, wf := range dashboardWorkflows(dash) {
-			if id != "" && wf["id"] != id {
-				continue
-			}
-			if wf["runtime"] == "codex" && wf["session_id"] == body["session_id"] {
-				found = append(found, workflowID(wf))
-			} else if id != "" {
-				return nil, orchestration.ErrOwnershipConflict
-			}
-		}
-		if len(found) > 1 {
-			return nil, orchestration.ErrAmbiguousWorkflow
-		}
-		if len(found) == 0 {
-			if id != "" {
-				return nil, orchestration.ErrWorkflowNotFound
-			}
-			return map[string]any{"workflows": []any{}, "code": "WORKFLOW_NOT_RESOLVED"}, nil
-		}
-		return c.get("/api/workflows/"+url.PathEscape(found[0])+"/dispatch", nil)
-	}
-	s.tools[dispatch.Name] = dispatch
-	s.Register(Tool{Name: "bind_workflow_session", Description: "Bind a Codex-owned workflow to this native Codex session when resuming.", InputSchema: obj(req("workflow_id", "string", "Explicit workflow ID"), req("session_id", "string", "Native Codex session ID from SessionStart")), Handler: func(args map[string]any) (any, error) {
-		body, e := codexSessionArgs(args)
-		if e != nil {
-			return nil, e
-		}
-		if e = c.guardMutation("bind_workflow_session", args, opts); e != nil {
-			return nil, e
-		}
-		id, _ := args["workflow_id"].(string)
-		return c.patch("/api/workflows/"+url.PathEscape(id)+"/session", body)
-	}})
-}
-func codexSessionArgs(args map[string]any) (map[string]any, error) {
-	native, _ := args["session_id"].(string)
-	key, e := orchestration.SessionKey(orchestration.WorkflowOwner{Runtime: "codex", NativeSessionID: native})
-	if e != nil {
-		return nil, e
-	}
-	body := map[string]any{}
-	for k, v := range args {
-		body[k] = v
-	}
-	body["runtime"] = "codex"
-	body["runtime_session_id"] = native
-	body["session_id"] = key
-	return body, nil
+	RegisterTools(s, base, h)
+	registerCommsTools(s, base, h, identitySession)
 }
 func (c *apiClient) patch(path string, body any) (any, error) {
 	b, e := json.Marshal(body)
@@ -147,29 +35,4 @@ func (c *apiClient) patch(path string, body any) (any, error) {
 	}
 	defer res.Body.Close()
 	return c.decodeResponse(res, "PATCH", path)
-}
-func (c *apiClient) guardMutation(name string, args map[string]any, opts RuntimeOptions) error {
-	id, _ := args["workflow_id"].(string)
-	if id == "" {
-		return fmt.Errorf("workflow_id is required for %s", name)
-	}
-	v, e := c.get("/api/workflows/"+url.PathEscape(id), nil)
-	if e != nil {
-		return e
-	}
-	wf, _ := v.(map[string]any)
-	runtime, _ := wf["runtime"].(string)
-	if runtime != opts.Runtime {
-		return orchestration.ErrOwnershipConflict
-	}
-	return nil
-}
-
-// Shared wiki and memory operations are not workflow mutations.
-func workflowMutation(name string) bool {
-	switch name {
-	case "transition_phase", "delegate_agent", "start_task", "complete_task":
-		return true
-	}
-	return false
 }

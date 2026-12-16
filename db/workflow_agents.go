@@ -12,8 +12,6 @@ type WorkflowAgent struct {
 	ReviewGeneration int64    `json:"review_generation,omitempty"`
 	NativeAgentID    string   `json:"native_agent_id,omitempty"`
 	TurnID           string   `json:"turn_id,omitempty"`
-	Runtime          string   `json:"runtime,omitempty"`
-	UsageAvailable   *bool    `json:"usage_available,omitempty"`
 	ID               string   `json:"id"`
 	WorkflowID       string   `json:"workflow_id"`
 	SessionID        string   `json:"session_id"`

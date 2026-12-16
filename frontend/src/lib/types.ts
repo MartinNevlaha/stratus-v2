@@ -31,9 +31,6 @@ export interface ChangeSummary {
 }
 
 export interface WorkflowState {
-  review_generation?: number
-  runtime?: string
-  runtime_session_id?: string
   id: string
   type: 'spec' | 'bug' | 'e2e'
   phase: string
@@ -63,10 +60,6 @@ export interface Task {
 }
 
 export interface WorkflowAgent {
-  native_agent_id?: string
-  turn_id?: string
-  runtime?: string
-  usage_available?: boolean
   id: string
   workflow_id: string
   session_id: string
@@ -96,8 +89,6 @@ export interface TranscriptStep {
 }
 
 export interface AgentTranscript {
-  runtime?: string
-  usage_available?: boolean
   steps: TranscriptStep[]
   usage: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number } | null
 }
@@ -107,18 +98,7 @@ export interface MissionAgent extends WorkflowAgent {
   idle: boolean
 }
 
-export interface ReviewState {
-  status: 'awaiting' | 'running' | 'unverified' | 'outdated' | 'PASS' | 'FAIL'
-  agent_id?: string
-  must_fix: number
-  should_fix: number
-  suggestion: number
-  reviews: number
-  loops: number
-}
-
 export interface WorkflowAgentsResponse {
-  review?: ReviewState
   agents: WorkflowAgent[]
   conflicts: string[]
 }

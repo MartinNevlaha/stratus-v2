@@ -332,13 +332,23 @@ func TestCommsTools_CodexRewritesSessionID(t *testing.T) {
 	}
 }
 
-func TestCommsTools_NotWrappedByGuardMutation(t *testing.T) {
-	var calls []recordedCall
-	s := commsServer(t, "codex", `{}`, &calls)
-	callTool(t, s, "message_send", map[string]any{"session_id": "n", "to": "*", "body": "b"})
-	for _, c := range calls {
-		if c.Method == "GET" && strings.HasPrefix(c.Path, "/api/workflows") {
-			t.Fatalf("workflow ownership lookup: %+v", c)
+func TestCodexSession_BuildsPeerKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"nat1":          "codex:nat1",
+		"codex:nat1":    "codex:nat1",
+		"codex:codex:x": "codex:codex:x", // only one leading prefix is stripped
+	} {
+		got, err := codexSession(in)
+		if err != nil || got != want {
+			t.Errorf("codexSession(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestCodexSession_RejectsUnusableIDs(t *testing.T) {
+	for _, in := range []string{"", "   ", "codex:", "${CODEX_SESSION_ID}", "codex:${X}"} {
+		if got, err := codexSession(in); err == nil {
+			t.Errorf("codexSession(%q) = %q, want an error", in, got)
 		}
 	}
 }

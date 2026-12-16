@@ -25,6 +25,7 @@ var removedToolPrefixes = []string{
 	"guardian_", // Guardian, removed in 9f4f9ce
 	"team_",     // managed teams
 	"swarm_",
+	"bind_", // bind_agent_role and bind_workflow_session of the Codex adapter
 }
 
 // removedInstructionWords holds words that the server instructions must no longer

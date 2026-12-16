@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-var managedHookCommand = regexp.MustCompile(`^(stratus|/[^\s"']*/stratus|"/[^"\n]*/stratus"|'[^'\n]*/stratus')\s+codex-hook\s+(context|activity|guard)$`)
+var managedHookCommand = regexp.MustCompile(`^(stratus|/[^\s"']*/stratus|"/[^"\n]*/stratus"|'[^'\n]*/stratus')\s+codex-hook\s+(context|activity|guard|inbox)$`)
 
 func isCodexHook(v any) bool {
 	m, ok := v.(map[string]any)

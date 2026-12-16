@@ -232,7 +232,6 @@ func TestShippedAssets_CoversEveryEmbeddedTree(t *testing.T) {
 		"skills/spec/SKILL.md",
 		"agents/delivery-code-reviewer.md",
 		"mods/stratus/hooks/hooks.json",
-		"codex-assets/instructions.md",
 	} {
 		if !got[key] {
 			t.Errorf("shippedAssets() lacks %s", key)
@@ -241,7 +240,7 @@ func TestShippedAssets_CoversEveryEmbeddedTree(t *testing.T) {
 	// Every root shippedAssets walks must contribute at least one key; a tree
 	// that goes missing from the list makes prune delete its installed files.
 	// A task that removes a root from the walk removes it here too.
-	for _, root := range []string{"skills", "agents", "rules", "mods", "codex-assets"} {
+	for _, root := range []string{"skills", "agents", "rules", "mods"} {
 		var found bool
 		for key := range got {
 			if strings.HasPrefix(key, root+"/") {
@@ -272,6 +271,7 @@ func TestShippedAssets_CoversDotDirectoriesOfMods(t *testing.T) {
 var removedAssetPrefixes = []string{
 	"skills/learn/", "skills/team/", "skills/swarm/",
 	"agents-opencode/", "commands-opencode/", "plugins-opencode/", "prompts-opencode/",
+	"codex-assets/",
 }
 
 func TestShippedAssets_ExcludesRemovedTrees(t *testing.T) {
@@ -320,7 +320,9 @@ func TestCmdRefresh_CodexTargetPrunesOrphan(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
 	h := writeInstalled(t, root, ".claude/skills/learn/SKILL.md", "old")
-	cfg := `{"sync_state":{"synced_version":"old","asset_hashes":{"skills/learn/SKILL.md":"` + h + `"}}}`
+	// What a v0.25 `init --target codex` installed and recorded.
+	oldHash := writeInstalled(t, root, ".codex/stratus/instructions.md", "old codex instructions")
+	cfg := `{"sync_state":{"synced_version":"old","asset_hashes":{"skills/learn/SKILL.md":"` + h + `","codex-assets/instructions.md":"` + oldHash + `"}}}`
 	if err := os.WriteFile(filepath.Join(root, ".stratus.json"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -333,10 +335,16 @@ func TestCmdRefresh_CodexTargetPrunesOrphan(t *testing.T) {
 	if exists(root, ".claude/skills/learn") {
 		t.Fatal("codex-target refresh did not prune the orphan")
 	}
-	if !exists(root, ".codex/stratus/instructions.md") {
-		t.Fatal("codex assets were not installed")
+	if exists(root, ".codex/stratus") {
+		t.Fatal("codex-target refresh left the old Codex assets in .codex/stratus")
 	}
-	if _, ok := config.Load().SyncState.AssetHashes["skills/learn/SKILL.md"]; ok {
-		t.Fatal("key of the pruned file is still stored")
+	if !exists(root, ".codex/hooks.json") || !exists(root, ".codex/config.toml") {
+		t.Fatal("codex MCP entry and hooks were not installed")
+	}
+	hashes := config.Load().SyncState.AssetHashes
+	for _, key := range []string{"skills/learn/SKILL.md", "codex-assets/instructions.md"} {
+		if _, ok := hashes[key]; ok {
+			t.Fatalf("key %s of a pruned file is still stored", key)
+		}
 	}
 }

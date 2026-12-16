@@ -170,10 +170,6 @@ func (s *Server) handleAgentTranscript(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusNotFound, "agent not found")
 		return
 	}
-	if wf, err := s.coordinator.Get(a.WorkflowID); err == nil && wf.Runtime == "codex" {
-		s.codexTranscript(w, r, a)
-		return
-	}
 	path := subagentTranscriptPath(a.TranscriptPath, a.ID)
 	if path == "" {
 		jsonErr(w, http.StatusNotFound, "no transcript recorded for this agent")
@@ -223,7 +219,7 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		for _, a := range runtimeAgents(agents, wf.Runtime) {
+		for _, a := range agents {
 			idle := false
 			if a.Status == "running" {
 				if t, err := time.Parse("2006-01-02T15:04:05.000Z", a.LastActivity); err == nil && time.Since(t) > staleAgentAfter {
@@ -269,14 +265,7 @@ func (s *Server) handleListWorkflowAgents(w http.ResponseWriter, r *http.Request
 		jsonErr(w, http.StatusInternalServerError, "list agents failed")
 		return
 	}
-	body := map[string]any{"agents": agents, "conflicts": fileConflicts(agents)}
-	if wf, e := s.coordinator.Get(id); e == nil {
-		body["agents"] = runtimeAgents(agents, wf.Runtime)
-		if wf.Runtime == "codex" {
-			body["review"] = db.CodexReview(agents, string(wf.Phase), wf.CurrentTask, wf.ReviewGeneration)
-		}
-	}
-	json200(w, body)
+	json200(w, map[string]any{"agents": agents, "conflicts": fileConflicts(agents)})
 }
 
 func (s *Server) handleListWorkflowLogs(w http.ResponseWriter, r *http.Request) {

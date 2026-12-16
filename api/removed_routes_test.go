@@ -32,6 +32,10 @@ var removedRoutes = []struct{ method, path string }{
 	// The swarm.
 	{"GET", "/api/swarm/missions"},
 	{"POST", "/api/swarm/missions"},
+	// The Codex adapter: Codex keeps only messages between sessions.
+	{"POST", "/api/integrations/codex/events"},
+	{"GET", "/api/integrations/codex/agents/role"},
+	{"GET", "/api/integrations/codex/workflows"},
 }
 
 const testIndexHTML = "<!doctype html><title>stratus</title>"

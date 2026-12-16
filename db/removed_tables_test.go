@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -125,4 +126,59 @@ func TestMigrate_DeletesOpenCodePeers(t *testing.T) {
 	if len(keys) != 1 || keys[0] != "0b7c1f52-claude-session" {
 		t.Errorf("peers after migration = %v, want only the Claude peer", keys)
 	}
+}
+
+// TestMigrate_AbortsOpenCodexWorkflows requires that the next Open aborts the open
+// workflows Codex owned, and leaves everything else as it was: the history of Codex
+// workflows that already ended and the workflows of Claude Code.
+func TestMigrate_AbortsOpenCodexWorkflows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	first, err := Open(path)
+	if err != nil {
+		t.Fatalf("first open: %v", err)
+	}
+	rows := []struct{ id, phase, state string }{
+		{"codex-open", "implement", `{"runtime":"codex","session_id":"codex:s1","title":"open"}`},
+		{"codex-aborted", "implement", `{"runtime":"codex","aborted":true,"title":"aborted"}`},
+		{"codex-complete", "complete", `{"runtime":"codex","title":"complete"}`},
+		{"claude-open", "implement", `{"session_id":"s2","title":"claude"}`},
+	}
+	for _, r := range rows {
+		if _, err := first.sql.Exec(`INSERT INTO workflows (id, type, phase, complexity, state_json) VALUES (?, 'spec', ?, 'simple', ?)`, r.id, r.phase, r.state); err != nil {
+			t.Fatalf("insert %s: %v", r.id, err)
+		}
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first: %v", err)
+	}
+
+	second, err := Open(path)
+	if err != nil {
+		t.Fatalf("second open: %v", err)
+	}
+	defer second.Close()
+	for _, r := range rows {
+		var got string
+		if err := second.sql.QueryRow(`SELECT state_json FROM workflows WHERE id = ?`, r.id).Scan(&got); err != nil {
+			t.Fatalf("read %s: %v", r.id, err)
+		}
+		if r.id != "codex-open" {
+			if got != r.state {
+				t.Errorf("%s changed: %s, want %s", r.id, got, r.state)
+			}
+			continue
+		}
+		var state map[string]any
+		if err := json.Unmarshal([]byte(got), &state); err != nil {
+			t.Fatalf("decode %s: %v (%s)", r.id, err, got)
+		}
+		if state["aborted"] != true || state["title"] != "open" || state["session_id"] != "codex:s1" {
+			t.Errorf("codex-open = %s, want aborted with its other fields kept", got)
+		}
+	}
+	third, err := Open(path)
+	if err != nil {
+		t.Fatalf("third open: %v", err)
+	}
+	third.Close()
 }

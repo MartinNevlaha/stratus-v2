@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/MartinNevlaha/stratus-v2/orchestration"
 )
 
 // message_wait stays under the hosts' MCP tool timeout (Codex defaults to 60 s): a
@@ -36,10 +34,15 @@ func identitySession(id string) (string, error) {
 	return id, nil
 }
 
-// codexSession maps a native Codex session id to its peer key (codex:<native>).
+// codexSession maps a native Codex session id to its peer key (codex:<native>). The
+// id comes from the SessionStart hook; an unexpanded "${...}" placeholder means the
+// agent never saw the real one.
 func codexSession(id string) (string, error) {
 	native := strings.TrimPrefix(id, "codex:")
-	return orchestration.SessionKey(orchestration.WorkflowOwner{Runtime: "codex", NativeSessionID: native})
+	if strings.TrimSpace(native) == "" || strings.Contains(native, "${") {
+		return "", fmt.Errorf("invalid native Codex session identity")
+	}
+	return "codex:" + native, nil
 }
 
 func registerCommsTools(s *Server, apiBase string, httpClient *http.Client, mapSession sessionMapper) {

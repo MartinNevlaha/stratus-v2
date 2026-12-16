@@ -35,27 +35,24 @@ type ChangeSummary struct {
 
 // WorkflowState is the full state of a workflow.
 type WorkflowState struct {
-	ReviewGeneration int64               `json:"review_generation,omitempty"`
-	ID               string              `json:"id"`
-	Runtime          string              `json:"runtime,omitempty"`
-	RuntimeSessionID string              `json:"runtime_session_id,omitempty"`
-	Type             WorkflowType        `json:"type"`
-	Phase            Phase               `json:"phase"`
-	Complexity       Complexity          `json:"complexity"`
-	Delegated        map[string][]string `json:"delegated_agents"` // phase → agent list
-	Tasks            []Task              `json:"tasks"`
-	CurrentTask      *int                `json:"current_task,omitempty"`
-	TotalTasks       int                 `json:"total_tasks"`
-	Aborted          bool                `json:"aborted"`
-	Title            string              `json:"title"`
-	SessionID        string              `json:"session_id,omitempty"` // Claude Code session that owns this workflow
-	PlanContent      string              `json:"plan_content,omitempty"`
-	DesignContent    string              `json:"design_content,omitempty"`
-	BaseCommit       string              `json:"base_commit,omitempty"`    // git HEAD at workflow creation
-	ChangeSummary    *ChangeSummary      `json:"change_summary,omitempty"` // populated on complete
-	RunSummary       string              `json:"run_summary,omitempty"`    // markdown report written on complete
-	CreatedAt        string              `json:"created_at"`
-	UpdatedAt        string              `json:"updated_at"`
+	ID            string              `json:"id"`
+	Type          WorkflowType        `json:"type"`
+	Phase         Phase               `json:"phase"`
+	Complexity    Complexity          `json:"complexity"`
+	Delegated     map[string][]string `json:"delegated_agents"` // phase → agent list
+	Tasks         []Task              `json:"tasks"`
+	CurrentTask   *int                `json:"current_task,omitempty"`
+	TotalTasks    int                 `json:"total_tasks"`
+	Aborted       bool                `json:"aborted"`
+	Title         string              `json:"title"`
+	SessionID     string              `json:"session_id,omitempty"` // Claude Code session that owns this workflow
+	PlanContent   string              `json:"plan_content,omitempty"`
+	DesignContent string              `json:"design_content,omitempty"`
+	BaseCommit    string              `json:"base_commit,omitempty"`    // git HEAD at workflow creation
+	ChangeSummary *ChangeSummary      `json:"change_summary,omitempty"` // populated on complete
+	RunSummary    string              `json:"run_summary,omitempty"`    // markdown report written on complete
+	CreatedAt     string              `json:"created_at"`
+	UpdatedAt     string              `json:"updated_at"`
 }
 
 // Task is a single work item within a workflow.
@@ -129,21 +126,10 @@ func (c *Coordinator) SetLearnPipelineTimeout(d time.Duration) {
 
 // Start creates a new workflow or returns an existing one with the same ID.
 func (c *Coordinator) Start(id string, wtype WorkflowType, complexity Complexity, title string) (*WorkflowState, error) {
-	return c.StartOwned(id, wtype, complexity, title, WorkflowOwner{})
-}
-
-func (c *Coordinator) StartOwned(id string, wtype WorkflowType, complexity Complexity, title string, owner WorkflowOwner) (*WorkflowState, error) {
-	key, err := SessionKey(owner)
-	if err != nil {
-		return nil, err
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	existing, err := c.Get(id)
 	if err == nil {
-		if existing.Runtime != owner.Runtime || (owner.Runtime == "codex" && existing.SessionID != key) {
-			return nil, ErrOwnershipConflict
-		}
 		return existing, nil
 	}
 	if !errors.Is(err, ErrWorkflowNotFound) {
@@ -151,7 +137,6 @@ func (c *Coordinator) StartOwned(id string, wtype WorkflowType, complexity Compl
 	}
 
 	state := &WorkflowState{
-		Runtime: owner.Runtime, RuntimeSessionID: owner.NativeSessionID, SessionID: key,
 		ID:         id,
 		Type:       wtype,
 		Phase:      InitialPhase(wtype),
@@ -632,13 +617,8 @@ func (c *Coordinator) ListActive() ([]*WorkflowState, error) {
 	return c.listActive(`SELECT id, type, phase, complexity, state_json, created_at, updated_at FROM workflows WHERE JSON_EXTRACT(state_json, '$.aborted') IS NOT 1 AND phase != 'complete' ORDER BY updated_at DESC LIMIT 10`)
 }
 
-// ListActiveForRuntime is exhaustive; adapter ownership must not use dashboard limits.
-func (c *Coordinator) ListActiveForRuntime(runtime string) ([]*WorkflowState, error) {
-	return c.listActive(`SELECT id, type, phase, complexity, state_json, created_at, updated_at FROM workflows WHERE JSON_EXTRACT(state_json, '$.aborted') IS NOT 1 AND phase != 'complete' AND JSON_EXTRACT(state_json, '$.runtime') = ? ORDER BY updated_at DESC`, runtime)
-}
-
-func (c *Coordinator) listActive(query string, args ...any) ([]*WorkflowState, error) {
-	rows, err := c.db.SQL().Query(query, args...)
+func (c *Coordinator) listActive(query string) ([]*WorkflowState, error) {
+	rows, err := c.db.SQL().Query(query)
 	if err != nil {
 		return nil, err
 	}
@@ -681,9 +661,6 @@ func (c *Coordinator) SetSessionID(id, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	if state.Runtime == "codex" {
-		return ErrOwnershipConflict
-	}
 	if state.SessionID != "" {
 		return nil // already captured — don't overwrite
 	}
@@ -700,9 +677,6 @@ func (c *Coordinator) UpdateSessionID(id, sessionID string) (*WorkflowState, err
 	state, err := c.Get(id)
 	if err != nil {
 		return nil, err
-	}
-	if state.Runtime == "codex" {
-		return nil, ErrOwnershipConflict
 	}
 	state.SessionID = sessionID
 	return state, c.save(state)
@@ -872,23 +846,6 @@ func (c *Coordinator) Delete(id string) error {
 }
 
 func (c *Coordinator) save(state *WorkflowState) error {
-	// Only Codex uses generation-scoped review evidence. Keep legacy state unchanged.
-	if state.Runtime == "codex" {
-		previous, err := c.Get(state.ID)
-		if errors.Is(err, ErrWorkflowNotFound) {
-			state.ReviewGeneration = 1
-		} else if err != nil {
-			return err
-		} else {
-			before, _ := json.Marshal(previous.Tasks)
-			after, _ := json.Marshal(state.Tasks)
-			sameTask := previous.CurrentTask == nil && state.CurrentTask == nil || previous.CurrentTask != nil && state.CurrentTask != nil && *previous.CurrentTask == *state.CurrentTask
-			state.ReviewGeneration = previous.ReviewGeneration
-			if previous.Phase != state.Phase || !sameTask || string(before) != string(after) {
-				state.ReviewGeneration++
-			}
-		}
-	}
 	state.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	data, err := json.Marshal(state)
 	if err != nil {
