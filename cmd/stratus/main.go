@@ -879,8 +879,9 @@ func cmdUpdate() {
 }
 
 // cmdRefresh re-writes agents, skills, and rules from the current binary's
-// embedded content. Safe to run on an already-initialized project — never
-// touches .stratus.json or .mcp.json.
+// embedded content. Safe to run on an already-initialized project — it writes
+// sync_state to .stratus.json and keeps the file's other sections (including
+// those of removed features), and never touches .mcp.json.
 //
 // Smart mode: if sync_state.asset_hashes is present in .stratus.json, files
 // that the user has customized (disk hash differs from stored hash) are skipped

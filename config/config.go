@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,7 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -282,12 +285,90 @@ func (c *Config) Save(path string) error {
 }
 
 // SaveLocked is Save for callers that already hold the write lock.
+//
+// The top-level sections of the existing file that Config does not own (the
+// sections of removed features, such as "insight") are written back unchanged,
+// after the struct's own keys and sorted by name. A missing or unreadable file,
+// or one that is not a JSON object, is replaced by the struct alone.
 func (c *Config) SaveLocked(path string) error {
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
+	if kept := unownedSections(path); len(kept) > 0 {
+		data, err = appendSections(data, kept)
+		if err != nil {
+			return fmt.Errorf("keep unknown sections of %s: %w", path, err)
+		}
+	}
 	return WriteFileAtomic(path, data)
+}
+
+// ownedKeys returns the lower-cased json names of Config's top-level fields.
+func ownedKeys() map[string]bool {
+	t := reflect.TypeOf(Config{})
+	keys := make(map[string]bool, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		keys[strings.ToLower(name)] = true
+	}
+	return keys
+}
+
+// unownedSections reads the top-level keys of the JSON object at path that
+// Config does not own. A key counts as owned when it equals an owned name
+// case-insensitively, as encoding/json matches keys on Load. It returns nil
+// when the file cannot be read or is not a JSON object.
+func unownedSections(path string) map[string]json.RawMessage {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var all map[string]json.RawMessage
+	if json.Unmarshal(raw, &all) != nil {
+		return nil
+	}
+	owned := ownedKeys()
+	for key := range all {
+		if owned[strings.ToLower(key)] {
+			delete(all, key)
+		}
+	}
+	return all
+}
+
+// appendSections adds the kept sections, sorted by name, to the end of the
+// indented JSON object in data.
+func appendSections(data []byte, kept map[string]json.RawMessage) ([]byte, error) {
+	names := make([]string, 0, len(kept))
+	for name := range kept {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	out := bytes.TrimSuffix(data, []byte("\n}"))
+	if len(out) == len(data) {
+		return nil, errors.New("encoded config is not an indented object")
+	}
+	out = append([]byte(nil), out...)
+	for _, name := range names {
+		key, err := json.Marshal(name)
+		if err != nil {
+			return nil, fmt.Errorf("encode key %q: %w", name, err)
+		}
+		var value bytes.Buffer
+		if err := json.Indent(&value, kept[name], "  ", "  "); err != nil {
+			return nil, fmt.Errorf("indent section %q: %w", name, err)
+		}
+		out = append(out, ",\n  "...)
+		out = append(out, key...)
+		out = append(out, ": "...)
+		out = append(out, value.Bytes()...)
+	}
+	return append(out, "\n}"...), nil
 }
 
 // WriteFileAtomic replaces path through a unique temp file in the same

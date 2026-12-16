@@ -246,3 +246,156 @@ func TestWriteFileAtomic_ReadOnlyDirFailsCleanly(t *testing.T) {
 		t.Fatalf("stray files: %v", entries)
 	}
 }
+
+// loadFrom writes content to a fresh .stratus.json, makes its directory the
+// working directory and returns the loaded Config and the file path.
+func loadFrom(t *testing.T, content string) (Config, string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".stratus.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("STRATUS_PORT", "")
+	t.Setenv("STRATUS_DATA_DIR", "")
+	t.Setenv("STRATUS_DEV", "")
+	return Load(), path
+}
+
+func decodeObject(t *testing.T, raw []byte) map[string]json.RawMessage {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("not a JSON object: %v\n%s", err, raw)
+	}
+	return m
+}
+
+func sameJSON(t *testing.T, got, want json.RawMessage) bool {
+	t.Helper()
+	var g, w any
+	if err := json.Unmarshal(got, &g); err != nil {
+		t.Fatalf("decode got: %v", err)
+	}
+	if err := json.Unmarshal(want, &w); err != nil {
+		t.Fatalf("decode want: %v", err)
+	}
+	gb, _ := json.Marshal(g)
+	wb, _ := json.Marshal(w)
+	return string(gb) == string(wb)
+}
+
+func TestSave_KeepsUnknownSections(t *testing.T) {
+	sections := map[string]string{
+		"insight":      `{"llm": {"provider": "openai", "base_url": "https://llm.example.invalid/v1", "api_key": "test-key"}}`,
+		"guardian":     `{"enabled": true}`,
+		"managed_team": `{"enabled": false}`,
+	}
+	cfg, path := loadFrom(t, `{"port": 41777, "language": "sk",
+		"insight": `+sections["insight"]+`,
+		"guardian": `+sections["guardian"]+`,
+		"managed_team": `+sections["managed_team"]+`}`)
+
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeObject(t, first)
+	for key, want := range sections {
+		raw, ok := got[key]
+		if !ok {
+			t.Fatalf("key %q was dropped by Save:\n%s", key, first)
+		}
+		if !sameJSON(t, raw, json.RawMessage(want)) {
+			t.Errorf("%s = %s, want %s", key, raw, want)
+		}
+	}
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Errorf("second Save changed the bytes:\n%s\n---\n%s", first, second)
+	}
+}
+
+func TestSave_DropsClearedOmitemptyKeys(t *testing.T) {
+	cfg, path := loadFrom(t, `{"port": 41777, "dev_mode": true, "sync_state": {"version": "0.1.0"}}`)
+	cfg.DevMode = false
+	cfg.SyncState = nil
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeObject(t, raw)
+	for _, key := range []string{"dev_mode", "sync_state"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("%q is still in the file after it was cleared:\n%s", key, raw)
+		}
+	}
+}
+
+func TestSave_NoUnknownKeysWritesSameBytes(t *testing.T) {
+	cfg, path := loadFrom(t, `{"port": 41790, "language": "sk", "daily_token_budget": 5}`)
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("bytes differ from json.MarshalIndent:\n%s\n---\n%s", got, want)
+	}
+}
+
+func TestSave_DropsCaseVariantOfOwnedKey(t *testing.T) {
+	cfg, path := loadFrom(t, `{"port": 41777, "Port": 1}`)
+	cfg.Port = 41790
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decodeObject(t, raw)["Port"]; ok {
+		t.Errorf(`"Port" is still in the file:\n%s`, raw)
+	}
+	if back := Load(); back.Port != 41790 {
+		t.Errorf("reloaded port = %d, want 41790", back.Port)
+	}
+}
+
+func TestSave_NonObjectFileWritesStructOnly(t *testing.T) {
+	for name, content := range map[string]string{"array": `[1, 2]`, "garbage": `not json`, "empty": ``} {
+		t.Run(name, func(t *testing.T) {
+			cfg, path := loadFrom(t, content)
+			if err := cfg.Save(path); err != nil {
+				t.Fatal(err)
+			}
+			want, _ := json.MarshalIndent(cfg, "", "  ")
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(want) {
+				t.Errorf("got %s, want the struct only", got)
+			}
+		})
+	}
+}

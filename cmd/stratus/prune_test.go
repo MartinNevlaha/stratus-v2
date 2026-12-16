@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -346,5 +348,42 @@ func TestCmdRefresh_CodexTargetPrunesOrphan(t *testing.T) {
 		if _, ok := hashes[key]; ok {
 			t.Fatalf("key %s of a pruned file is still stored", key)
 		}
+	}
+}
+
+func TestCmdRefresh_KeepsSectionsOfRemovedFeatures(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	insight := `{"llm":{"provider":"openai","base_url":"https://llm.example.invalid/v1","api_key":"test-key"}}`
+	cfg := `{"port":41790,"insight":` + insight + `}`
+	if err := os.WriteFile(filepath.Join(root, ".stratus.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldArgs := os.Args
+	os.Args = []string{"stratus", "refresh"}
+	t.Cleanup(func() { os.Args = oldArgs })
+
+	cmdRefresh()
+
+	raw, err := os.ReadFile(filepath.Join(root, ".stratus.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("config is not valid JSON after refresh: %v\n%s", err, raw)
+	}
+	var gotInsight, wantInsight any
+	if err := json.Unmarshal(got["insight"], &gotInsight); err != nil {
+		t.Fatalf("insight section is missing or invalid after refresh: %v\n%s", err, raw)
+	}
+	if err := json.Unmarshal([]byte(insight), &wantInsight); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotInsight, wantInsight) {
+		t.Fatalf("insight = %v, want %v", gotInsight, wantInsight)
+	}
+	if config.Load().SyncState == nil {
+		t.Fatal("refresh did not write sync_state")
 	}
 }
