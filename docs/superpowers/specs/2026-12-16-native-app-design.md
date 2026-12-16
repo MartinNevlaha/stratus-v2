@@ -2,7 +2,7 @@
 
 Dátum: 2026-12-16. Stav: používateľ návrh schválil 2026-12-16. Plány sa píšu po etapách,
 prvý je pre etapu 1. Po schválení pribudli Remote Control (5, 6.1, 6.3) a hlasový režim
-(6.13, etapa 5). Hlasový režim čaká na schválenie.
+(6.13, etapa 5). Pri hlasovom režime nechal používateľ otvorené otázky na môj návrh.
 Nadväzuje na vydanie v0.25.1, v ktorom Stratus počúva len na tomto počítači.
 Nahrádza neúspešný pokus z vetvy `v3`.
 
@@ -182,10 +182,11 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 - Codex sa odpojí. Ostanú len správy medzi Claude a Codexom.
 - Možnosť Claude Remote Control musí ostať: relácie na tomto počítači sa dajú ovládať
   z claude.ai/code a z aplikácie Claude (doplnené po schválení návrhu).
-- Hlasový režim (doplnené po schválení návrhu): s Koordinátorom sa chce rozprávať hlasom
-  kedykoľvek, aj keď agenti bežia na pozadí, pýtať sa, čo robia, a usmerňovať ich.
-  Mozgom ostáva Claude, hlas dodá voliteľný endpoint. Režim sa zapína prepínačom a kým
-  je zapnutý, appka počúva stále, ako v Codexe. Beží v okne appky (6.13).
+- Hlasový režim (doplnené po schválení návrhu): rozprávať sa s Claudom hlasom kedykoľvek,
+  aj keď agenti bežia na pozadí, pýtať sa, čo robia, a usmerňovať ich. Mozgom ostáva
+  Claude. Režim sa zapína prepínačom a kým je zapnutý, appka počúva stále, ako v Codexe.
+  Beží v okne appky. Prepis aj hlas idú na lokálne modely s rozhraním OpenAI. Ostatné
+  otázky nechal používateľ na môj návrh (6.13).
 - Cesta A.
 - Malé zmeny robí Vedenie priamo, bez flow a bez schvaľovania. Flow so schváleným plánom
   je pre väčšiu prácu a Stratus Vedeniu zápis neblokuje.
@@ -214,7 +215,7 @@ nepotrebujú. Server pre každý projekt ostáva a okno ich spúšťa a sleduje.
 | Statusline a HUD v Claude Code | ostáva | ukáže flow namiesto fázy |
 | Mod mdview | ostáva | nesúvisí |
 | Claude Remote Control | ostáva | relácie v termináloch Stratusu aj relácie spustené z mobilu fungujú so Stratusom (6.3, 6.7) **[používateľ]** |
-| Hlasový režim | pribudne | rozhovor s Koordinátorom (6.13) **[používateľ]** |
+| Hlasový režim | pribudne | rozhovor s Vedením aj Koordinátorom (6.13) **[používateľ]** |
 | Memory, Retrieve | zlúči sa | do záložky Wiki ako hľadanie a pamäť |
 | Comms (správy, kto je online) | zlúči sa | do záložky Tím |
 | Pevné workflowy spec a bug, stavový automat fáz | nahradí sa | dynamickým flow (6.4) |
@@ -533,7 +534,7 @@ Koordinátor     opus · medium     (jedno nastavenie)
 
 **Nastavenia:**
 - STT,
-- hlasový režim: endpoint, model a hlas (6.13),
+- hlasový režim: endpoint hlasu, model a hlas (6.13),
 - Vexor (indexovanie),
 - Wiki,
 - upozornenia,
@@ -601,10 +602,10 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
    - kontrola modelu a úrovne uvažovania a pravidlá 2 a 3,
    - záložka Agenti s rolami.
 5. **Hlasový režim (6.13):**
-   - prepínač pri Koordinátorovi, počúvanie s rozpoznaním reči a ticha, prepis cez STT,
+   - prepínač pri termináloch s Claudom, počúvanie s rozpoznaním reči a ticha, prepis cez STT,
    - čítanie odpovedí cez nastaviteľný hlasový endpoint a nastavenie hlasu,
-   - nástroj so stavom agentov a pripomienka krátkych odpovedí.
-   - Potrebuje Koordinátora (etapa 4) a zvuk v okne (etapa 2).
+   - nástroj so stavom agentov a pokyn na krátke odpovede.
+   - Potrebuje len natívne okno (etapa 2), takže môže ísť aj skôr.
 
 ### 6.12 Ako overiť, že je hotovo
 
@@ -641,22 +642,29 @@ rieši dôvod, pre ktorý používateľ appku chce, teda zbytočnosti.
    - Kontrola ani Diagnostika nezapíšu súbor.
    - `git push` sa zamietne a po odpovedi Povoliť tento príkaz prejde raz.
 5. **Etapa 5:**
-   - Po zapnutí hlasového režimu príde povedaná veta Koordinátorovi a jej prepis je v okne.
-   - Koordinátorova odpoveď zaznie bez kódu a výpisov. Kým znie, mikrofón nič nezachytí.
-   - Na otázku, čo robia agenti, Koordinátor odpovie zo stavu, ktorý Stratus zbiera, kým
+   - Po zapnutí hlasového režimu príde povedaná veta relácii (Vedeniu alebo Koordinátorovi)
+     a jej prepis je v okne.
+   - Odpoveď zaznie bez kódu a výpisov. Kým znie, mikrofón nič nezachytí.
+   - Veta povedaná počas práce relácie dostane prečítanú odpoveď a priebežné hlásenia
+     nezaznejú.
+   - Na otázku, čo robia agenti, relácia odpovie zo stavu, ktorý Stratus zbiera, kým
      agenti bežia na pozadí.
-   - Schvaľovaciu otázku hlas prečíta, ale schváliť sa dá len výberom.
+   - Kým je v termináli otvorená otázka, povedaná veta sa nepošle a schváliť sa dá len
+     výberom.
+   - Prepis aj hlas fungujú s lokálnym endpointom s rozhraním OpenAI.
    - Vypnutý hlasový režim mikrofón uvoľní.
 
 ### 6.13 Hlasový režim **[doplnené po schválení]**
 
-Používateľ sa chce s Koordinátorom rozprávať hlasom kedykoľvek, aj keď agenti bežia
-na pozadí: pýtať sa, čo robia, a usmerňovať ich. Mozgom ostáva Claude **[používateľ]**.
+Používateľ sa chce s Claudom rozprávať hlasom kedykoľvek, aj keď agenti bežia na pozadí:
+pýtať sa, čo robia, a usmerňovať ich. Mozgom ostáva Claude **[používateľ]**. Prepis aj
+hlas majú ísť na jeho lokálne modely s rozhraním OpenAI a ostatné otázky nechal na môj
+návrh **[používateľ]**.
 
 Spôsoby:
-1. **V okne appky**, vybraté **[používateľ]**. Okno počúva mikrofón, prepis robí dnešné
-   STT a odpoveď prečíta nastaviteľný hlasový endpoint. Funguje ako hlasový režim
-   v Codexe a stavia na tom, čo už beží. Okno musí byť otvorené.
+1. **V okne appky**, vybraté **[používateľ]**. Okno počúva mikrofón, prepis robí STT
+   a odpoveď prečíta hlasový model. Funguje ako hlasový režim v Codexe a stavia na tom,
+   čo už beží. Okno musí byť otvorené.
 2. **V appke mimo okna:** mikrofón a reproduktor obsluhuje Go časť appky cez PipeWire.
    Ide aj so zatvoreným oknom, ale je to viac práce a ozvenu rieši len stlmením
    mikrofónu. Je to záloha, ak počúvanie vo WebKitGTK nebude fungovať (8).
@@ -667,30 +675,45 @@ Vypadol hlasový model, ktorý sa rozpráva sám a Clauda volá ako nástroj, le
 by nebol Claude.
 
 Ako to funguje:
-- **Zapnutie:** prepínač „Hlasový režim“ pri relácii Koordinátora. Kým je zapnutý, okno
-  počúva stále. Vypnutý režim mikrofón uvoľní **[používateľ]**. Hlasový režim má naraz
-  len jedna relácia **[návrh]**.
+- **S kým:** s reláciou Claude v ktoromkoľvek termináli Stratusu, teda s Vedením aj
+  s Koordinátorom. Prepínač „Hlasový režim“ je pri každom takom termináli a zapnutý je
+  naraz len na jednom **[používateľ, podľa návrhu]**.
+- **Zapnutie:** kým je hlasový režim zapnutý, okno počúva stále. Vypnutý režim mikrofón
+  uvoľní **[používateľ]**.
 - **Vstup:** okno rozpozná, kedy používateľ hovorí a kedy je ticho. Každú vetu prepíše
-  STT a odošle ju do relácie Koordinátora ako správu používateľa, rovnako ako dnešné
-  tlačidlo STT, len aj s odoslaním. Prepis každej odoslanej vety sa ukáže v okne.
-  Stratus sám do terminálu ďalej nepíše **[návrh]**.
-- **Výstup:** hook Stop dostane na konci každej odpovede jej text
-  (`last_assistant_message`). Stratus z neho vynechá kód, tabuľky a výpisy a okno ho
-  prečíta cez hlasový endpoint. Kým číta, mikrofón je stlmený **[návrh]**.
-- **Krátke odpovede:** kým je hlasový režim zapnutý, Stratus Koordinátorovi pri každej
-  správe pripomenie, aby odpovedal krátko a tak, aby sa to dalo počúvať **[návrh]**.
-- **„Čo robia agenti?“:** Koordinátor dostane nástroj MCP so stavom svojich agentov
-  (rola, úloha, posledný krok, čas). Stratus tieto údaje už zbiera pre záložku Agenti
+  STT a odošle ju do relácie ako správu používateľa, rovnako ako dnešné tlačidlo STT,
+  len aj s odoslaním. Prepis každej odoslanej vety sa ukáže v okne. Stratus sám do
+  terminálu ďalej nepíše **[návrh]**.
+- **Otvorená otázka v termináli:** kým relácia čaká na odpoveď na otázku alebo na
+  povolenie, povedaná veta sa nepošle, lebo jej Enter by vybral zvýraznenú možnosť.
+  Podrží sa v okne, kým otázka nezmizne alebo kým ju používateľ nezahodí **[návrh]**.
+- **Čo zaznie** **[používateľ, podľa návrhu]**:
+  - odpovede na vety povedané hlasom,
+  - schvaľovacie otázky; schváliť sa dá len výberom v termináli alebo cez Remote Control,
+    lebo zle počuté slovo nesmie nič schváliť ani pushnúť,
+  - keď relácia čaká na používateľa (tá istá udalosť ako upozornenie z etapy 2) a keď
+    skončí flow (od etapy 3). Tieto krátke vety skladá Stratus sám, nie model.
+  - Priebežné hlásenia medzi krokmi nezaznejú.
+- **Odkiaľ text:** Stratus číta odpovede zo záznamu relácie (transcript), nie z hooku
+  Stop. Veta povedaná počas práce totiž dostane odpoveď uprostred ťahu a po správe od
+  agenta prichádzajú krátke ťahy s hláseniami. Stratus si pamätá vety, ktoré poslal
+  hlasom, a prečíta text, ktorý relácia napíše po nich až do ďalšej správy používateľa.
+  Vynechá kód, tabuľky a výpisy. Kým okno číta, mikrofón je stlmený **[návrh]**.
+- **Krátke odpovede:** ku každej vete poslanej hlasom pridá hook UserPromptSubmit pokyn
+  odpovedať krátko a tak, aby sa to dalo počúvať **[návrh]**.
+- **„Čo robia agenti?“:** relácia dostane nástroj MCP so stavom svojich agentov (rola,
+  úloha, posledný krok, čas). Stratus tieto údaje už zbiera pre záložku Agenti
   **[návrh]**.
-- **Usmernenie:** Koordinátor pošle pokyn bežiacemu agentovi správou alebo agenta
-  zastaví a zadá úlohu nanovo **[návrh]**.
-- **Schvaľovanie hlasom nie:** otázku so schválením hlas prečíta, no odpovedá sa
-  výberom v termináli alebo cez Remote Control. Zle počuté slovo nesmie nič schváliť
-  ani pushnúť **[návrh]**.
-- **Hlasový endpoint:** v Nastaveniach adresa, model, hlas a voliteľný kľúč, s rozhraním
-  OpenAI `/v1/audio/speech`. Voliteľný endpoint chcel používateľ, rozhranie je
-  **[návrh]**. Predvolene ide o kontajner speaches, ktorý už beží pre STT. Endpoint
-  volá server, kľúč sa do okna nedostane **[návrh]**.
+- **Usmernenie:** relácia pošle pokyn bežiacemu agentovi správou alebo agenta zastaví
+  a zadá úlohu nanovo **[návrh]**.
+- **Endpointy:** prepis aj hlas idú na ľubovoľný endpoint s rozhraním OpenAI
+  (`/v1/audio/transcriptions` a `/v1/audio/speech`), napríklad na lokálne modely
+  používateľa **[používateľ]**. V Nastaveniach je adresa, model, hlas a voliteľný kľúč.
+  Predvolene ide o lokálny kontajner speaches, ktorý už beží pre STT, a Stratus ho
+  spúšťa, len keď endpoint ukazuje naň. Endpoint volá server a kľúč sa do okna
+  nedostane **[návrh]**.
+- **Poradie:** hlasový režim potrebuje len natívne okno (etapa 2). Je očíslovaný ako
+  etapa 5, ale môže ísť aj skôr **[návrh]**.
 
 ## 7. Čo je na staviteľovi
 
@@ -711,8 +734,10 @@ Ako to funguje:
 - Balíčky (deb alebo AppImage) a automatický štart po prihlásení.
 - Ako merať a znížiť záťaž Vexora.
 - Hlasový režim: ako okno rozpozná reč a ticho (knižnica alebo prah hlasitosti) a aké
-  dlhé ticho ukončí vetu, ako Stratus z odpovede vynechá kód a výpisy, ako Koordinátor
-  odovzdá pokyn bežiacemu agentovi a ako hook pozná, že správa prišla hlasom.
+  dlhé ticho ukončí vetu, ako Stratus pozná otvorenú otázku alebo povolenie v termináli
+  (napríklad hooky PreToolUse pri AskUserQuestion a Notification), ako priradí text zo
+  záznamu relácie k vete povedanej hlasom, ako z neho vynechá kód a výpisy a ako relácia
+  odovzdá pokyn bežiacemu agentovi.
 
 ## 8. Riziká a čo overiť najprv
 
