@@ -31,10 +31,12 @@
   async function reindex() {
     starting = true
     actionMsg = null
+    // Take the ticket before sending: the events of this run come after the POST,
+    // so a load they start must win over this answer when it arrives late.
+    const mine = ++latest
     try {
       const res = await triggerVexorIndex()
-      latest++ // this answer is newer than any load still on the way
-      status = res
+      if (mine === latest) status = res
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Failed to start the index run'
       // The API client's errors begin with the HTTP status.
@@ -84,7 +86,9 @@
 
       <dt>Last run</dt>
       <dd>
-        {#if status.last_started_at}
+        {#if status.last_started_at && status.indexing}
+          started {formatTime(status.last_started_at)} · running
+        {:else if status.last_started_at}
           {formatTime(status.last_started_at)} · took {formatDuration(status.last_duration_ms)}
         {:else}
           No run since the server started

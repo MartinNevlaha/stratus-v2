@@ -115,6 +115,41 @@ describe('VexorIndexStatus', () => {
     expect(text()).not.toContain('Idle')
   })
 
+  it('should keep a status loaded while the POST was pending when the POST answers last', async () => {
+    let resolvePost!: (r: Response) => void
+    let gets = 0
+    vi.stubGlobal('fetch', (_input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'POST') return new Promise<Response>((resolve) => (resolvePost = resolve))
+      // mount: idle; after the click: the run has already failed
+      return Promise.resolve(
+        ++gets === 1
+          ? status(idle)
+          : status({ ...idle, pending: true, last_error: 'vexor exited with status 2', interval_min: 30 }),
+      )
+    })
+    render()
+    await vi.waitFor(() => expect(button().disabled).toBe(false))
+    button().click()
+    await vi.waitFor(() => expect(typeof resolvePost).toBe('function'))
+    ;(wsClient as unknown as { emit(m: { type: string }): void }).emit({ type: 'vexor_index' })
+    await vi.waitFor(() => expect(target.querySelector('.error')?.textContent).toBe('vexor exited with status 2'))
+    resolvePost(Response.json({ ...idle, indexing: true }, { status: 202 })) // the older snapshot, late
+    await new Promise((r) => setTimeout(r, 20))
+    expect(target.querySelector('.error')?.textContent).toBe('vexor exited with status 2')
+    expect(text()).not.toContain('Indexing')
+    expect(button().disabled).toBe(false)
+  })
+
+  it('should show no duration while a run is going', async () => {
+    vi.stubGlobal('fetch', async () =>
+      status({ indexing: true, pending: false, last_started_at: '2026-12-16T10:00:00Z', interval_min: 30 }),
+    )
+    render()
+    await vi.waitFor(() => expect(text()).toContain('running'))
+    expect(text()).not.toContain('took')
+    expect(text()).not.toContain('0 s')
+  })
+
   it('should remove its WebSocket handler when destroyed', async () => {
     const fetchSpy = vi.fn(async () => status(idle))
     vi.stubGlobal('fetch', fetchSpy)
