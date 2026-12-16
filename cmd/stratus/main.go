@@ -1065,6 +1065,10 @@ func cmdRefresh() {
 	_, target := parseInitFlags() // reuse flag parser; force is ignored for refresh
 	if target == "codex" {
 		root, _ := os.Getwd()
+		// A project initialised for Codex only may have no .stratus.json yet: nothing to prune then.
+		if _, err := os.Stat(filepath.Join(root, ".stratus.json")); err == nil {
+			pruneAssets(root, filepath.Join(root, ".stratus.json"), storedAssetHashes())
+		}
 		if err := installCodex(root, true); err != nil {
 			log.Fatal(err)
 		}
@@ -1082,12 +1086,7 @@ func cmdRefresh() {
 		os.Exit(1)
 	}
 
-	cfg := config.Load()
-	var storedHashes map[string]string
-	if cfg.SyncState != nil {
-		storedHashes = cfg.SyncState.AssetHashes
-	}
-
+	storedHashes := storedAssetHashes()
 	pruneAssets(wd, cfgPath, storedHashes)
 
 	allHashes := make(map[string]string)
@@ -1138,6 +1137,15 @@ func cmdRefresh() {
 	} else {
 		fmt.Println("stratus refreshed — agents, skills, rules, mods, and hooks updated to latest version.")
 	}
+}
+
+// storedAssetHashes returns sync_state.asset_hashes of the .stratus.json in the working directory.
+func storedAssetHashes() map[string]string {
+	cfg := config.Load()
+	if cfg.SyncState == nil {
+		return nil
+	}
+	return cfg.SyncState.AssetHashes
 }
 
 // saveSyncState reloads the config from disk right before saving and applies

@@ -297,3 +297,28 @@ func TestPruneAssets_DropsPrunedKeysFromSyncState(t *testing.T) {
 		t.Fatal("orphan folder still exists")
 	}
 }
+
+func TestCmdRefresh_CodexTargetPrunesOrphan(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	h := writeInstalled(t, root, ".claude/skills/learn/SKILL.md", "old")
+	cfg := `{"sync_state":{"synced_version":"old","asset_hashes":{"skills/learn/SKILL.md":"` + h + `"}}}`
+	if err := os.WriteFile(filepath.Join(root, ".stratus.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldArgs := os.Args
+	os.Args = []string{"stratus", "refresh", "--target", "codex"}
+	t.Cleanup(func() { os.Args = oldArgs })
+
+	cmdRefresh()
+
+	if exists(root, ".claude/skills/learn") {
+		t.Fatal("codex-target refresh did not prune the orphan")
+	}
+	if !exists(root, ".codex/stratus/instructions.md") {
+		t.Fatal("codex assets were not installed")
+	}
+	if _, ok := config.Load().SyncState.AssetHashes["skills/learn/SKILL.md"]; ok {
+		t.Fatal("key of the pruned file is still stored")
+	}
+}
