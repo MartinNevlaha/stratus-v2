@@ -131,24 +131,6 @@ export interface WorkflowDenial {
   reason?: string
 }
 
-export interface DecisionAction {
-  name: 'approve' | 'deny' | 'recover' | 'dismiss' | 'override'
-  method: 'POST' | 'PUT'
-  path: string
-  body?: Record<string, unknown>
-}
-
-export interface DecisionItem {
-  id: string
-  kind: 'team_approval' | 'team_recover' | 'workflow' | 'guardian' | 'design_review'
-  severity: string
-  title: string
-  detail: string
-  created_at: string
-  link?: string
-  actions: DecisionAction[]
-}
-
 export type DesignReviewState =
   | 'none' | 'reviewing' | 'pass' | 'fail' | 'reworking' | 'waived' | 'exhausted'
   | 'review_failed' | 'documents_missing' | 'documents_invalid' | 'inactive'
@@ -174,12 +156,6 @@ export interface DesignReviewStatus {
   reviewer_state?: string
   stuck?: boolean
   reason?: string
-}
-
-export interface DecisionSummary {
-  new_items_since: number
-  guardian_new: number
-  teams_updated: boolean
 }
 
 export interface RunMetrics {
@@ -457,38 +433,6 @@ export interface PastItemsResponse {
   limit: number
 }
 
-export interface SimilarWorkflow {
-  id: string
-  title: string
-  type: string
-  complexity: string
-  duration_min: number
-  aborted: boolean
-}
-
-export interface AnalysisResult {
-  recommended_type: string
-  recommended_complexity: string
-  recommended_strategy: string
-  risk_score: number
-  risk_level: 'low' | 'medium' | 'high'
-  risk_factors: string[]
-  estimated_duration_min: number
-  suggested_domains: string[]
-  similar_past_workflows: SimilarWorkflow[]
-  llm_analysis?: string
-}
-
-export interface GuardianAlert {
-  id: number
-  type: string
-  severity: 'info' | 'warning' | 'critical'
-  message: string
-  metadata: Record<string, unknown>
-  dismissed_at: string | null
-  created_at: string
-}
-
 export interface LLMConfig {
   provider: string
   model: string
@@ -500,19 +444,6 @@ export interface LLMConfig {
   max_retries: number
   concurrency: number
   min_request_interval_ms?: number
-}
-
-export interface GuardianConfig {
-  enabled: boolean
-  interval_minutes: number
-  coverage_drift_pct: number
-  stale_workflow_hours: number
-  memory_threshold: number
-  tech_debt_threshold: number
-  reviewer_timeout_minutes: number
-  ticket_timeout_minutes: number
-  workflow_token_budget: number
-  llm: LLMConfig
 }
 
 export interface InsightConfig {

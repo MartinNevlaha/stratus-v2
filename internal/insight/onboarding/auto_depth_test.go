@@ -50,7 +50,7 @@ func TestResolveAutoDepth_LargeProject(t *testing.T) {
 			{Language: "Shell", FileCount: 20},
 			{Language: "Svelte", FileCount: 30},
 		},
-		DirectoryTree: "api\nconfig\ndb\nfrontend\ninternal\ncmd\norchestration\nswarm\nmcp\nhooks\nterminal\nvexor\ninsight\nguardian\ndocs\n",
+		DirectoryTree: "api\nconfig\ndb\nfrontend\ninternal\ncmd\norchestration\nswarm\nmcp\nhooks\nterminal\nvexor\ninsight\ndocs\n",
 		GitStats:      &GitStats{CommitCount: 800},
 		DetectedPatterns: []string{"monorepo"},
 	}

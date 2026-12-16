@@ -360,9 +360,6 @@ func TestDesignReview_NoGitForTeamsWithoutTheOption(t *testing.T) {
 	f.authorDesign("v1\n")
 	log := gitShim(t)
 	commsDo(t, f.s.handleDesignReviewStatus, "GET", "/x", "", map[string]string{"id": f.wfID})
-	if items := f.s.designReviewDecisions([]teams.Team{f.current()}); len(items) != 0 {
-		t.Fatalf("items=%v", items)
-	}
 	if got := gitCalls(t, log); got != "" {
 		t.Fatalf("git ran for a workflow without design review:\n%s", got)
 	}
@@ -406,47 +403,5 @@ func TestDesignReviewOverride_WritesAnAuditEvent(t *testing.T) {
 	if typ != "decision" || title != "Design review waived by user: spec-x" || strings.Contains(text, "\x1b") || !strings.Contains(text, "Accepted") ||
 		!strings.Contains(tags, "design_review_waived") || !strings.Contains(refs, f.team.ID) || !strings.Contains(refs, "doc_hash") {
 		t.Fatalf("event: %q %q %q %q %q", typ, title, text, tags, refs)
-	}
-}
-
-// ---------- decision queue: stuck reviews ----------
-
-func TestDesignReviewDecisions_StuckReviewOffersOverride(t *testing.T) {
-	f := newDRFixture(t, drOpts{complex: true})
-	f.authorDesign("v1\n")
-	if _, err := f.s.teams.Action(context.Background(), f.team.ID, "pause"); err != nil {
-		t.Fatal(err)
-	}
-	f.expect409(f.leadPut("governance"), "design_review_required", drReviewing)
-	items := f.s.designReviewDecisions([]teams.Team{f.current()})
-	if len(items) != 1 {
-		t.Fatalf("items=%+v", items)
-	}
-	it := items[0]
-	if it.ID != "design_review:"+f.team.ID+":spec-x" || it.Kind != "design_review" || it.Severity != "warning" || it.Link != "#/workflow/spec-x" {
-		t.Fatalf("item=%+v", it)
-	}
-	if !strings.Contains(it.Title+it.Detail, "Review návrhu je zaseknuté") || !strings.Contains(it.Title+it.Detail, "paused") {
-		t.Fatalf("the stuck reason is missing: title=%q detail=%q", it.Title, it.Detail)
-	}
-	if len(it.Actions) != 1 || it.Actions[0].Name != "override" || it.Actions[0].Path != "/teams/"+f.team.ID+"/design-review/override" || it.Actions[0].Body["workflow_id"] != "spec-x" {
-		t.Fatalf("actions=%+v", it.Actions)
-	}
-	if ov := f.override(); ov.Code != 200 {
-		t.Fatalf("the offered override must work: %d %s", ov.Code, ov.Body)
-	}
-	if items = f.s.designReviewDecisions([]teams.Team{f.current()}); len(items) != 0 {
-		t.Fatalf("item after the override: %+v", items)
-	}
-}
-
-func TestDesignReviewDecisions_HealthyReviewOffersNothing(t *testing.T) {
-	f := newDRFixture(t, drOpts{complex: true})
-	f.ad.hold = make(chan struct{})
-	defer close(f.ad.hold)
-	f.authorDesign("v1\n")
-	f.expect409(f.leadPut("governance"), "design_review_required", drReviewing)
-	if items := f.s.designReviewDecisions([]teams.Team{f.current()}); len(items) != 0 {
-		t.Fatalf("a healthy review produced %+v", items)
 	}
 }

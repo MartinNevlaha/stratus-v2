@@ -3,7 +3,6 @@ package db
 import (
 	"reflect"
 	"testing"
-	"time"
 )
 
 func TestWorkflowAgent_StartAndList(t *testing.T) {
@@ -85,23 +84,6 @@ func TestWorkflowAgent_StopSetsVerdictAndEnd(t *testing.T) {
 	}
 	if a[0].Verdict != "FAIL" || a[0].MustFix != 2 || a[0].ShouldFix != 1 {
 		t.Errorf("verdict not stored: %+v", a[0])
-	}
-}
-
-func TestWorkflowAgent_ListStaleRunning(t *testing.T) {
-	d := openTestDB(t)
-	_ = d.StartWorkflowAgent(WorkflowAgent{ID: "old", WorkflowID: "wf-1", AgentType: "x"})
-	_ = d.StartWorkflowAgent(WorkflowAgent{ID: "fresh", WorkflowID: "wf-1", AgentType: "x"})
-	old := time.Now().UTC().Add(-time.Hour).Format("2006-01-02T15:04:05.000Z")
-	if _, err := d.SQL().Exec(`UPDATE workflow_agents SET last_activity = ? WHERE id = 'old'`, old); err != nil {
-		t.Fatal(err)
-	}
-	stale, err := d.ListStaleWorkflowAgents(10 * time.Minute)
-	if err != nil {
-		t.Fatalf("stale: %v", err)
-	}
-	if len(stale) != 1 || stale[0].ID != "old" {
-		t.Fatalf("stale = %+v, want only old", stale)
 	}
 }
 

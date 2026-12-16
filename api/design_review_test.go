@@ -989,40 +989,6 @@ func TestDesignReviewStatus_Shapes(t *testing.T) {
 	}
 }
 
-func TestDesignReviewDecisions_ExhaustedItem(t *testing.T) {
-	f := newDRFixture(t, drOpts{complex: true, maxRounds: 1})
-	f.authorDesign("v1\n")
-	if items := f.s.designReviewDecisions([]teams.Team{f.current()}); len(items) != 0 {
-		t.Fatalf("item before any review: %+v", items)
-	}
-	f.ad.verdicts = []string{"[must_fix] x — docs/plans/spec-x-design.md:1\nVerdict: FAIL"}
-	f.expect409(f.leadPut("governance"), "design_review_required", "")
-	f.waitState(drExhausted)
-	items := f.s.designReviewDecisions([]teams.Team{f.current()})
-	if len(items) != 1 {
-		t.Fatalf("items=%+v", items)
-	}
-	it := items[0]
-	if it.ID != "design_review:"+f.team.ID+":spec-x" || it.Kind != "design_review" || it.Link != "#/workflow/spec-x" || len(it.Actions) != 1 {
-		t.Fatalf("item=%+v", it)
-	}
-	a := it.Actions[0]
-	if a.Name != "override" || a.Method != "POST" || a.Path != "/teams/"+f.team.ID+"/design-review/override" || a.Body["workflow_id"] != "spec-x" || a.Body["reason"] != "Schválené používateľom" {
-		t.Fatalf("action=%+v", a)
-	}
-	// Reachable through the real decisions handler too.
-	w := commsDo(t, f.s.handleDecisions, "GET", "/api/decisions", "", nil)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"kind":"design_review"`) {
-		t.Fatalf("decisions: %d %s", w.Code, w.Body)
-	}
-	if w := f.override(); w.Code != 200 {
-		t.Fatalf("override: %d %s", w.Code, w.Body)
-	}
-	if items = f.s.designReviewDecisions([]teams.Team{f.current()}); len(items) != 0 {
-		t.Fatalf("item after the user decided: %+v", items)
-	}
-}
-
 func (f *drFixture) override() *httptest.ResponseRecorder {
 	return commsDo(f.t, f.s.handleDesignReviewOverride, "POST", "/x", `{"workflow_id":"spec-x","reason":"Schválené používateľom"}`, map[string]string{"id": f.team.ID})
 }

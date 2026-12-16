@@ -30,8 +30,6 @@
     { id: 'settings' as const, label: 'Settings' },
   ]
 
-  let guardianAlerts = $derived(appState.guardianAlertCount)
-
   // Resizable split pane
   function savedSplitRatio(): number {
     try { const n = Number(localStorage.getItem('stratus-split-ratio') ?? '0.5'); return Number.isFinite(n) && n >= 0.2 && n <= 0.8 ? n : 0.5 } catch { return 0.5 }
@@ -79,9 +77,6 @@
           onclick={() => setActiveTab(t.id)}
         >
           {t.label}
-          {#if t.id === 'settings' && guardianAlerts > 0}
-            <span class="badge guardian-badge">{guardianAlerts}</span>
-          {/if}
         </button>
       {/each}
     </nav>
@@ -212,20 +207,6 @@
   }
   nav button:hover { color: #c9d1d9; background: #21262d; }
   nav button.active { color: #c9d1d9; background: #21262d; }
-
-  .badge {
-    font-size: 11px;
-    background: #da3633;
-    color: white;
-    border-radius: 10px;
-    padding: 0 5px;
-    min-width: 16px;
-    text-align: center;
-  }
-
-  .guardian-badge {
-    background: #d29922;
-  }
 
   .update-btn {
     padding: 4px 10px;

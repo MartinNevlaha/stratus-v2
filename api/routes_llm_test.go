@@ -240,7 +240,7 @@ func TestHandleGetLLMUsage_TotalTokensCalculation(t *testing.T) {
 	// (the DB query filters on date('now', '-N days'), so a hardcoded date rots).
 	today := time.Now().UTC().Format("2006-01-02")
 	_ = database.RecordTokenUsage(today, "wiki_engine", 100, 50)
-	_ = database.RecordTokenUsage(today, "guardian", 200, 100)
+	_ = database.RecordTokenUsage(today, "onboarding", 200, 100)
 
 	server := &Server{db: database}
 	req := httptest.NewRequest(http.MethodGet, "/api/llm/usage?days=7", nil)

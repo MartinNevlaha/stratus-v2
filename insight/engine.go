@@ -366,14 +366,14 @@ func (e *Engine) checkStartupStaleness() {
 	currentSHA = strings.TrimSpace(currentSHA)
 
 	// Get stored HEAD.
-	storedSHA, err := e.database.GetGuardianBaseline("wiki_last_head_sha")
+	storedSHA, err := e.database.GetBaseline("wiki_last_head_sha")
 	if err != nil {
 		slog.Warn("startup staleness: get baseline failed", "err", err)
 	}
 
 	// Always update stored HEAD before returning.
 	defer func() {
-		if setErr := e.database.SetGuardianBaseline("wiki_last_head_sha", currentSHA); setErr != nil {
+		if setErr := e.database.SetBaseline("wiki_last_head_sha", currentSHA); setErr != nil {
 			slog.Warn("startup staleness: set baseline failed", "err", setErr)
 		}
 	}()

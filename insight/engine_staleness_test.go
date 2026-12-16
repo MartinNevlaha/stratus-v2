@@ -73,9 +73,9 @@ func TestCheckStartupStaleness_FirstRun_StoresCurrentHead(t *testing.T) {
 
 	e.checkStartupStaleness()
 
-	stored, err := database.GetGuardianBaseline("wiki_last_head_sha")
+	stored, err := database.GetBaseline("wiki_last_head_sha")
 	if err != nil {
-		t.Fatalf("GetGuardianBaseline: %v", err)
+		t.Fatalf("GetBaseline: %v", err)
 	}
 	if stored != sha {
 		t.Errorf("stored SHA = %q, want %q", stored, sha)
@@ -92,8 +92,8 @@ func TestCheckStartupStaleness_SameSha_NoUpdate(t *testing.T) {
 	e.SetProjectRoot(dir)
 
 	// Pre-store the current SHA so we simulate "same SHA at startup".
-	if err := database.SetGuardianBaseline("wiki_last_head_sha", sha); err != nil {
-		t.Fatalf("SetGuardianBaseline: %v", err)
+	if err := database.SetBaseline("wiki_last_head_sha", sha); err != nil {
+		t.Fatalf("SetBaseline: %v", err)
 	}
 
 	// Insert a wiki page and make it referenced to a source file.
@@ -128,8 +128,8 @@ func TestCheckStartupStaleness_DifferentSha_BoostsStaleness(t *testing.T) {
 	e.SetProjectRoot(dir)
 
 	// Store the old SHA so the engine sees a diff.
-	if err := database.SetGuardianBaseline("wiki_last_head_sha", oldSHA); err != nil {
-		t.Fatalf("SetGuardianBaseline: %v", err)
+	if err := database.SetBaseline("wiki_last_head_sha", oldSHA); err != nil {
+		t.Fatalf("SetBaseline: %v", err)
 	}
 
 	// Create a wiki page that references foo.go.
@@ -160,9 +160,9 @@ func TestCheckStartupStaleness_DifferentSha_BoostsStaleness(t *testing.T) {
 	}
 
 	// Stored SHA must now be the new one.
-	stored, err := database.GetGuardianBaseline("wiki_last_head_sha")
+	stored, err := database.GetBaseline("wiki_last_head_sha")
 	if err != nil {
-		t.Fatalf("GetGuardianBaseline: %v", err)
+		t.Fatalf("GetBaseline: %v", err)
 	}
 	if stored != newSHA {
 		t.Errorf("stored SHA = %q, want %q", stored, newSHA)
@@ -179,8 +179,8 @@ func TestCheckStartupStaleness_StalenessClampedAt1(t *testing.T) {
 	e := NewEngine(database, cfg)
 	e.SetProjectRoot(dir)
 
-	if err := database.SetGuardianBaseline("wiki_last_head_sha", oldSHA); err != nil {
-		t.Fatalf("SetGuardianBaseline: %v", err)
+	if err := database.SetBaseline("wiki_last_head_sha", oldSHA); err != nil {
+		t.Fatalf("SetBaseline: %v", err)
 	}
 
 	// Create a page already at staleness 0.9 — boost would exceed 1.0.
@@ -223,9 +223,9 @@ func TestCheckStartupStaleness_NotGitRepo_Skips(t *testing.T) {
 	// Should not panic or return an error — just silently skip.
 	e.checkStartupStaleness()
 
-	stored, err := database.GetGuardianBaseline("wiki_last_head_sha")
+	stored, err := database.GetBaseline("wiki_last_head_sha")
 	if err != nil {
-		t.Fatalf("GetGuardianBaseline: %v", err)
+		t.Fatalf("GetBaseline: %v", err)
 	}
 	// Nothing should be stored.
 	if stored != "" {

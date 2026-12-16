@@ -214,7 +214,7 @@ it('explains why each task got its model', async () => {
 
 const taskInput = () => document.querySelector('#team-input') as HTMLTextAreaElement
 
-it('pre-fills the task textarea from a pending Risk Analyzer hand-off and clears it', async () => {
+it('pre-fills the task textarea from a pending hand-off and clears it', async () => {
  appState.pendingTeamTask = { text: 'Add Excel export' }
  await show()
  expect(taskInput().value).toBe('Add Excel export')

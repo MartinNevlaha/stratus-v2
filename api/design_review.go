@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1059,73 +1058,4 @@ func (s *Server) recordDesignWaiverEvent(t teams.Team, wf orchestration.Workflow
 	}); err != nil {
 		log.Printf("warning: design review: save waiver audit event for %s: %v", wf.ID, err)
 	}
-}
-
-// designReviewDecisions lists the workflows whose design review ran out of rounds or is
-// stuck: only the user can decide there. It reads documents only for workflows that used
-// all rounds or have a review or rework in flight.
-func (s *Server) designReviewDecisions(list []teams.Team) []decisionItem {
-	enabled := false
-	for _, t := range list {
-		enabled = enabled || (t.State != "stopped" && t.DesignReview != nil && t.DesignReview.Enabled)
-	}
-	if !enabled || s.coordinator == nil {
-		return nil
-	}
-	active, err := s.coordinator.ListActive()
-	if err != nil {
-		log.Printf("warning: decisions: list workflows: %v", err)
-		return nil
-	}
-	var out []decisionItem
-	for _, t := range list {
-		if t.State == "stopped" || t.DesignReview == nil || !t.DesignReview.Enabled {
-			continue
-		}
-		for _, wf := range active {
-			if _, gated := designGate(wf); !gated || designLead(t, *wf) == nil {
-				continue
-			}
-			// Only a workflow that used all its rounds or has work in flight can need the user.
-			rounds, active := 0, false
-			for _, task := range t.Tasks {
-				if task.WorkflowID != wf.ID {
-					continue
-				}
-				if task.Purpose == teams.PurposeDesignReview && designTaskTerminal(task.State) {
-					rounds++
-				}
-				active = active || ((task.Purpose == teams.PurposeDesignReview || task.Purpose == teams.PurposeDesignRework) && designTaskActive(task.State))
-			}
-			if rounds < t.DesignReview.MaxRounds && !active {
-				continue
-			}
-			snap := designState(t, *wf)
-			title := wf.Title
-			if title == "" {
-				title = wf.ID
-			}
-			var heading, detail string
-			switch {
-			case snap.Status.State == drExhausted:
-				heading = "Tím " + t.ID + ": kontrola návrhu neprešla ani po " + fmt.Sprint(snap.Status.MaxRounds) + " kolách (" + title + ")"
-				detail = snap.Status.IssuesExcerpt
-			case snap.Status.Stuck:
-				heading = "Tím " + t.ID + ": Review návrhu je zaseknuté: " + snap.Status.Reason + " (" + title + ")"
-				detail = "Review návrhu je zaseknuté: " + snap.Status.Reason
-			default:
-				continue
-			}
-			out = append(out, decisionItem{
-				ID: "design_review:" + t.ID + ":" + wf.ID, Kind: "design_review", Severity: "warning",
-				Title:     heading,
-				Detail:    detail,
-				CreatedAt: t.UpdatedAt.UTC().Format(time.RFC3339Nano), ts: t.UpdatedAt,
-				Link: "#/workflow/" + url.PathEscape(wf.ID),
-				Actions: []decisionAction{{Name: "override", Method: "POST", Path: "/teams/" + t.ID + "/design-review/override",
-					Body: map[string]any{"workflow_id": wf.ID, "reason": "Schválené používateľom"}}},
-			})
-		}
-	}
-	return out
 }

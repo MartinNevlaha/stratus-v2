@@ -91,7 +91,7 @@ func TestBudgetedClient_BudgetExhausted_HighPriority(t *testing.T) {
 	inner := &mockClient{resp: &CompletionResponse{Content: "high priority ok", InputTokens: 20, OutputTokens: 10}}
 
 	client := NewBudgetedClient(inner, store, 1000)
-	resp, err := client.CompleteWithPriority(context.Background(), CompletionRequest{}, PriorityHigh, "guardian")
+	resp, err := client.CompleteWithPriority(context.Background(), CompletionRequest{}, PriorityHigh, "onboarding")
 
 	if err != nil {
 		t.Fatalf("expected no error for high priority, got: %v", err)

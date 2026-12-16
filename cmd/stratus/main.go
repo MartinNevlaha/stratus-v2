@@ -25,7 +25,6 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/events"
-	"github.com/MartinNevlaha/stratus-v2/guardian"
 	"github.com/MartinNevlaha/stratus-v2/hooks"
 	"github.com/MartinNevlaha/stratus-v2/insight"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
@@ -233,8 +232,9 @@ func cmdServe() {
 
 	coord := orchestration.NewCoordinator(database)
 	coord.SetWikiStore(database)
-	// The event bus is always created: Guardian uses it regardless of the
-	// Insight toggle, and no-op cost is negligible when nobody subscribes.
+	// The event bus is always created: the coordinator and the dashboard's
+	// prefetcher use it regardless of the Insight toggle, and no-op cost is
+	// negligible when nobody subscribes.
 	eventBus := events.NewInMemoryBus(1000)
 	coord.SetEventBus(eventBus)
 	vexorClient := vexor.New(cfg.Vexor.BinaryPath, cfg.Vexor.Model, cfg.Vexor.TimeoutSec, cfg.Vexor.IndexTimeoutSec).WithRoot(cfg.ProjectRoot)
@@ -257,7 +257,6 @@ func cmdServe() {
 
 	// Resolve LLM configs: top-level → subsystem-specific overrides
 	cfg.Insight.LLM = config.ResolveLLMConfig(cfg.LLM, cfg.Insight.LLM)
-	cfg.Guardian.LLM = config.ResolveLLMConfig(cfg.LLM, cfg.Guardian.LLM)
 	cfg.STT.Model = normalizeSTTModel(cfg.STT.Model)
 
 	// Initialize Insight engine
@@ -284,44 +283,13 @@ func cmdServe() {
 		srv.SetProductIntelligenceEngine(insightEngine.ProductIntelligence())
 	}
 
-	// Start Guardian background service.
-	guardianCtx, guardianCancel := context.WithCancel(context.Background())
-	g := guardian.New(database, coord, func() config.GuardianConfig { return config.Load().Guardian }, hub, cfg.ProjectRoot)
-	// Wire language function so alert messages honour the configured language.
-	g.SetLangFn(func() string { return config.Load().Language })
-	// Wire Guardian into the shared event bus: outbound alert.emitted /
-	// governance.violation events, inbound agent.failed / review.failed.
-	g.SetEventBus(eventBus)
-	srv.SetGuardian(g)
+	// bgCtx stops the background loops started below on shutdown.
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 
-	// Wire shared LLM client into guardian if configured.
-	if cfg.Guardian.LLM.Provider != "" && cfg.Guardian.LLM.Model != "" {
-		llmCfg := llm.Config{
-			Provider:             cfg.Guardian.LLM.Provider,
-			Model:                cfg.Guardian.LLM.Model,
-			APIKey:               cfg.Guardian.LLM.APIKey,
-			BaseURL:              cfg.Guardian.LLM.BaseURL,
-			Timeout:              cfg.Guardian.LLM.Timeout,
-			MaxTokens:            cfg.Guardian.LLM.MaxTokens,
-			Temperature:          cfg.Guardian.LLM.Temperature,
-			MaxRetries:           cfg.Guardian.LLM.MaxRetries,
-			Concurrency:          cfg.Guardian.LLM.Concurrency,
-			MinRequestIntervalMs: cfg.Guardian.LLM.MinRequestIntervalMs,
-			Effort:               cfg.Guardian.LLM.Effort,
-		}
-		llmCfg = llmCfg.WithEnv()
-		if guardianClient, err := llm.NewClient(llmCfg); err == nil {
-			g.SetLLMClient(guardianClient)
-			srv.SetGuardianLLM(guardianClient)
-			log.Printf("guardian: using shared LLM client (provider=%s, model=%s)", llmCfg.Provider, llmCfg.Model)
-		} else {
-			log.Printf("guardian: failed to initialize LLM client: %v", err)
-		}
-	}
-
-	// Wire optional LLM enricher for wiki autodoc (learn→complete). Fail-open:
-	// if no top-level provider is configured or the client fails to init, the
-	// coordinator falls back to the template-only autodoc.
+	// Wire optional LLM enricher for wiki autodoc (learn→complete) and wiki link
+	// suggestions. Fail-open: if no top-level provider is configured or the
+	// client fails to init, the coordinator falls back to the template-only
+	// autodoc and link rebuilds skip suggestions.
 	if cfg.LLM.Provider != "" && cfg.LLM.Model != "" {
 		autodocCfg := llm.Config{
 			Provider:             cfg.LLM.Provider,
@@ -338,6 +306,7 @@ func cmdServe() {
 		}.WithEnv()
 		if autodocClient, err := llm.NewClient(autodocCfg); err == nil {
 			coord.SetAutodocEnricher(&llmAutodocEnricher{client: autodocClient, language: cfg.Language})
+			srv.SetLLMClient(autodocClient)
 			log.Printf("autodoc: using LLM enricher (provider=%s, model=%s)", autodocCfg.Provider, autodocCfg.Model)
 		} else {
 			log.Printf("autodoc: LLM client unavailable, using template fallback: %v", err)
@@ -357,8 +326,6 @@ func cmdServe() {
 		coord.SetLearnPipelineTimeout(time.Duration(cfg.Learn.PipelineTimeoutSec) * time.Second)
 	}
 
-	go g.Run(guardianCtx)
-
 	// Periodic vault pull: pull external .md edits from the Obsidian vault back
 	// into the DB. Fail-open; intervals < 1 or wiki disabled skip the loop.
 	if cfg.Wiki.Enabled && cfg.Wiki.VaultPath != "" && cfg.Wiki.VaultPullIntervalMinutes > 0 {
@@ -369,14 +336,14 @@ func cmdServe() {
 			log.Printf("vault pull: enabled, every %s", interval)
 			for {
 				select {
-				case <-guardianCtx.Done():
+				case <-bgCtx.Done():
 					return
 				case <-ticker.C:
 					vs := srv.GetVaultSync()
 					if vs == nil {
 						continue
 					}
-					ctx, cancel := context.WithTimeout(guardianCtx, interval)
+					ctx, cancel := context.WithTimeout(bgCtx, interval)
 					status, err := vs.PullAll(ctx)
 					cancel()
 					if err != nil {
@@ -404,7 +371,7 @@ func cmdServe() {
 		if err := srv.CloseTeams(); err != nil {
 			log.Printf("team shutdown: %v", err)
 		}
-		guardianCancel()
+		bgCancel()
 		if insightEngine != nil {
 			insightEngine.Stop()
 		}
@@ -908,7 +875,7 @@ Statusline registered in .claude/settings.json — workflow status visible in Cl
 Plugins written to .claude/skills/ (Claude Code loads them once the project folder is trusted):
   stratus     — the hooks above
   mdview      — click a .md path to read it rendered beside the session (Claude Code 2.1.287+)
-  stratus-hud — active workflow above the prompt, phase/denial/Guardian toasts, /stratus pane with Autopilot (/goal)`
+  stratus-hud — active workflow above the prompt, phase/denial toasts, /stratus pane with Autopilot (/goal)`
 
 	fmt.Println("stratus initialized!")
 	fmt.Println()

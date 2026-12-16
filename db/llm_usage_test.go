@@ -83,7 +83,7 @@ func TestGetTokenUsageHistory(t *testing.T) {
 	// date('now', '-N days'), so hardcoded calendar dates rot over time.
 	now := time.Now().UTC()
 	_ = d.RecordTokenUsage(now.Format("2006-01-02"), "wiki_engine", 100, 50)
-	_ = d.RecordTokenUsage(now.AddDate(0, 0, -1).Format("2006-01-02"), "guardian", 200, 100)
+	_ = d.RecordTokenUsage(now.AddDate(0, 0, -1).Format("2006-01-02"), "onboarding", 200, 100)
 
 	rows, err := d.GetTokenUsageHistory(7)
 	if err != nil {

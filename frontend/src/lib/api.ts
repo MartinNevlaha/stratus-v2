@@ -8,8 +8,6 @@ import type {
   AgentTranscript,
   WorkflowDenial,
   MissionAgent,
-  DecisionItem,
-  DecisionSummary,
   RunComparison,
   WorkflowLog,
   ChangeSummary,
@@ -24,9 +22,6 @@ import type {
   RulesResponse,
   RuleDef,
   PastItemsResponse,
-  AnalysisResult,
-  GuardianAlert,
-  GuardianConfig,
   InsightConfig,
   LLMConfig,
   SwarmSignal,
@@ -133,8 +128,6 @@ export const getWorkflowDenials = (id: string) =>
   get<{ denials: WorkflowDenial[] }>(`/workflows/${encodeURIComponent(id)}/denials`)
 export const getCiFailure = (branch?: string) =>
   get<CiFailureResponse>('/integrations/github/ci/failure', branch ? { branch } : undefined)
-export const getDecisions = (since?: string) =>
-  get<{ items: DecisionItem[]; summary: DecisionSummary }>('/decisions', since ? { since } : undefined)
 export const getRunSummary = (id: string) =>
   get<{ markdown: string }>(`/workflows/${encodeURIComponent(id)}/run-summary`)
 export const getRunComparison = (id: string) =>
@@ -156,11 +149,6 @@ export const setWorkflowAgentStatus = (agentId: string, status: 'done' | 'failed
 export const deleteWorkflow = (id: string) => del<{ deleted: boolean }>(`/workflows/${id}`)
 export const listPastItems = (limit = 20, offset = 0) =>
   get<PastItemsResponse>('/past', { limit: String(limit), offset: String(offset) })
-export const analyzeWorkflow = (description: string, filesHint?: string[]) =>
-  post<AnalysisResult>('/workflows/analyze', { description, files_hint: filesHint ?? [] })
-
-export const startWorkflow = (id: string, type: 'spec' | 'bug', title: string, complexity = 'simple') =>
-  post<WorkflowState>('/workflows', { id, type, title, complexity })
 
 export const getWorkflow = (id: string) => get<WorkflowState>(`/workflows/${id}`)
 
@@ -172,9 +160,6 @@ export const updateWorkflowSummary = (id: string, summary: Partial<ChangeSummary
 
 export const transitionPhase = (id: string, phase: string) =>
   put<WorkflowState>(`/workflows/${id}/phase`, { phase })
-
-export const recordDelegation = (id: string, agentId: string) =>
-  post<WorkflowState>(`/workflows/${id}/delegate`, { agent_id: agentId })
 
 export const setTasks = (id: string, tasks: string[]) =>
   post<WorkflowState>(`/workflows/${id}/tasks`, { tasks })
@@ -248,24 +233,6 @@ export const createRule = (data: { name: string; title?: string; body?: string }
 export const updateRule = (name: string, data: { title?: string; body?: string }) =>
   put<{ status: string; name: string }>(`/rules/${name}`, data)
 export const deleteRule = (name: string) => del<{ status: string; name: string }>(`/rules/${name}`)
-
-// Guardian
-export const listGuardianAlerts = (type?: string) =>
-  get<GuardianAlert[]>('/guardian/alerts' + (type ? `?type=${type}` : ''))
-export const dismissGuardianAlert = (id: number) =>
-  put<{ ok: boolean }>(`/guardian/alerts/${id}/dismiss`, {})
-export const dismissAllGuardianAlerts = () =>
-  post<{ ok: boolean; dismissed: number }>('/guardian/alerts/dismiss-all', {})
-export const deleteGuardianAlert = (id: number) =>
-  del<{ ok: boolean }>(`/guardian/alerts/${id}`)
-export const killSwarmWorker = (id: string) =>
-  put<unknown>(`/swarm/workers/${id}/status`, { status: 'killed' })
-export const getGuardianConfig = () => get<GuardianConfig>('/guardian/config')
-export const updateGuardianConfig = (cfg: GuardianConfig) =>
-  put<GuardianConfig>('/guardian/config', cfg)
-export const runGuardianScan = () => post<{ ok: boolean }>('/guardian/run', {})
-export const testGuardianLLM = (llm: LLMConfig) =>
-  post<{ ok: boolean }>('/guardian/test-llm', { llm })
 
 export const getLLMConfig = () => get<LLMConfig>('/llm/config')
 export const updateLLMConfig = (cfg: LLMConfig) =>

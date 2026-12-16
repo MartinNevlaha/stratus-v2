@@ -12,7 +12,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 )
 
-// staleAgentAfter mirrors the Guardian threshold for an idle running agent.
+// staleAgentAfter is how long a running agent may stay idle before it is flagged.
 const staleAgentAfter = 10 * time.Minute
 
 // handleWorkflowDenials lists guard denials recorded for the workflow's session, so the

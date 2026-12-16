@@ -228,18 +228,11 @@ CREATE TABLE IF NOT EXISTS swarm_guardrails (
     updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- Guardian: proactive codebase health alerts
-CREATE TABLE IF NOT EXISTS guardian_alerts (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    type         TEXT NOT NULL,
-    severity     TEXT NOT NULL DEFAULT 'info',
-    message      TEXT NOT NULL,
-    metadata     TEXT NOT NULL DEFAULT '{}',
-    dismissed_at TEXT,
-    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
+-- The removed Guardian monitor stored its alerts here.
+DROP TABLE IF EXISTS guardian_alerts;
 
--- Guardian: baseline values for drift detection
+-- Key/value baselines (e.g. the Insight engine's wiki_last_head_sha). The table
+-- keeps the name the removed Guardian gave it so existing databases keep their rows.
 CREATE TABLE IF NOT EXISTS guardian_baselines (
     key        TEXT PRIMARY KEY,
     value      TEXT NOT NULL,

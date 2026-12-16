@@ -17,14 +17,13 @@ type Priority int
 const (
 	PriorityLow    Priority = iota // evolution loop
 	PriorityMedium                 // wiki engine, product intel
-	PriorityHigh                   // user queries, guardian
+	PriorityHigh                   // user queries
 )
 
 // AllowedSubsystems defines the valid subsystem names for budget tracking.
 var AllowedSubsystems = map[string]bool{
 	"wiki_engine":    true,
 	"evolution_loop": true,
-	"guardian":       true,
 	"synthesizer":    true,
 	"product_intel":  true,
 	"onboarding":     true,

@@ -87,28 +87,6 @@ type LearnConfig struct {
 	PipelineTimeoutSec int `json:"pipeline_timeout_sec"`
 }
 
-// GuardianConfig configures the Ambient Codebase Guardian.
-type GuardianConfig struct {
-	Enabled                bool      `json:"enabled"`
-	IntervalMinutes        int       `json:"interval_minutes"`
-	CoverageDriftPct       float64   `json:"coverage_drift_pct"`
-	StaleWorkflowHours     int       `json:"stale_workflow_hours"`
-	MemoryThreshold        int       `json:"memory_threshold"`
-	TechDebtThreshold      int       `json:"tech_debt_threshold"`
-	ReviewerTimeoutMinutes int       `json:"reviewer_timeout_minutes"`
-	TicketTimeoutMinutes   int       `json:"ticket_timeout_minutes"`
-	WorkflowTokenBudget    int       `json:"workflow_token_budget"` // subagent tokens per active workflow; warns at 80%, critical at 100%; 0 = off
-	LLM                    LLMConfig `json:"llm"`
-
-	// Legacy flat fields — read on load and migrated into LLM.
-	// TODO(v0.10.0): remove legacy guardian.llm_* fields.
-	LegacyLLMEndpoint    string  `json:"llm_endpoint,omitempty"`
-	LegacyLLMAPIKey      string  `json:"llm_api_key,omitempty"`
-	LegacyLLMModel       string  `json:"llm_model,omitempty"`
-	LegacyLLMTemperature float64 `json:"llm_temperature,omitempty"`
-	LegacyLLMMaxTokens   int     `json:"llm_max_tokens,omitempty"`
-}
-
 // WikiConfig configures the Wiki ingestion and Vault sync subsystem.
 type WikiConfig struct {
 	Enabled       bool `json:"enabled"`
@@ -177,19 +155,18 @@ type WikiConfig struct {
 
 // Config holds the stratus configuration.
 type Config struct {
-	Port                     int            `json:"port"`
-	DevMode                  bool           `json:"dev_mode,omitempty"`
-	DataDir                  string         `json:"data_dir"`
-	ProjectRoot              string         `json:"project_root"`
-	Language                 string         `json:"language"`
-	LLM                      LLMConfig      `json:"llm"`
-	Vexor                    VexorConfig    `json:"vexor"`
-	STT                      STTConfig      `json:"stt"`
-	Guardian                 GuardianConfig `json:"guardian"`
-	SyncState                *SyncState     `json:"sync_state,omitempty"`
-	MetricsBroadcastInterval int            `json:"metrics_broadcast_interval"`
-	Insight                  InsightConfig  `json:"insight"`
-	Wiki                     WikiConfig     `json:"wiki"`
+	Port                     int           `json:"port"`
+	DevMode                  bool          `json:"dev_mode,omitempty"`
+	DataDir                  string        `json:"data_dir"`
+	ProjectRoot              string        `json:"project_root"`
+	Language                 string        `json:"language"`
+	LLM                      LLMConfig     `json:"llm"`
+	Vexor                    VexorConfig   `json:"vexor"`
+	STT                      STTConfig     `json:"stt"`
+	SyncState                *SyncState    `json:"sync_state,omitempty"`
+	MetricsBroadcastInterval int           `json:"metrics_broadcast_interval"`
+	Insight                  InsightConfig `json:"insight"`
+	Wiki                     WikiConfig    `json:"wiki"`
 	// DailyTokenBudget caps LLM tokens per day across all subsystems.
 	DailyTokenBudget int         `json:"daily_token_budget"`
 	Learn            LearnConfig `json:"learn"`
@@ -258,20 +235,6 @@ func Default() Config {
 			Endpoint: "http://localhost:8011",
 			Model:    "matoog/whisper-large-v3-turbo-sk-ct2",
 			Language: "sk",
-		},
-		Guardian: GuardianConfig{
-			Enabled:                true,
-			IntervalMinutes:        15,
-			CoverageDriftPct:       5.0,
-			StaleWorkflowHours:     2,
-			MemoryThreshold:        5000,
-			TechDebtThreshold:      50,
-			ReviewerTimeoutMinutes: 30,
-			TicketTimeoutMinutes:   30,
-			LLM: LLMConfig{
-				Temperature: 0.3,
-				MaxTokens:   1024,
-			},
 		},
 		MetricsBroadcastInterval: 30,
 		Insight: InsightConfig{
@@ -446,9 +409,6 @@ func Load() Config {
 		}
 	}
 
-	// Migrate legacy flat Guardian LLM fields into the nested LLM struct.
-	migrateGuardianLegacyLLM(&cfg.Guardian)
-
 	// Env vars override JSON values.
 	if v := os.Getenv("STRATUS_DATA_DIR"); v != "" {
 		cfg.DataDir = v
@@ -481,44 +441,6 @@ func applyLegacyDailyTokenBudget(data []byte, cfg *Config) {
 	if raw.DailyTokenBudget == nil && raw.Evolution.DailyTokenBudget > 0 {
 		cfg.DailyTokenBudget = raw.Evolution.DailyTokenBudget
 	}
-}
-
-// migrateGuardianLegacyLLM populates cfg.LLM from legacy flat fields if the
-// nested shape is empty. Used to upgrade v0.9.20 and older .stratus.json files.
-// TODO(v0.10.0): delete along with the Legacy* fields.
-func migrateGuardianLegacyLLM(g *GuardianConfig) {
-	hasLegacy := g.LegacyLLMEndpoint != "" || g.LegacyLLMAPIKey != "" ||
-		g.LegacyLLMModel != "" || g.LegacyLLMTemperature != 0 || g.LegacyLLMMaxTokens != 0
-	if !hasLegacy {
-		return
-	}
-	// Nested shape wins if populated.
-	if g.LLM.BaseURL == "" && g.LLM.Model == "" && g.LLM.APIKey == "" {
-		if g.LLM.Provider == "" {
-			g.LLM.Provider = "openai"
-		}
-		if g.LegacyLLMEndpoint != "" {
-			g.LLM.BaseURL = g.LegacyLLMEndpoint
-		}
-		if g.LegacyLLMAPIKey != "" {
-			g.LLM.APIKey = g.LegacyLLMAPIKey
-		}
-		if g.LegacyLLMModel != "" {
-			g.LLM.Model = g.LegacyLLMModel
-		}
-		if g.LegacyLLMTemperature != 0 {
-			g.LLM.Temperature = g.LegacyLLMTemperature
-		}
-		if g.LegacyLLMMaxTokens != 0 {
-			g.LLM.MaxTokens = g.LegacyLLMMaxTokens
-		}
-	}
-	// Clear legacy so subsequent Save() writes only the nested shape.
-	g.LegacyLLMEndpoint = ""
-	g.LegacyLLMAPIKey = ""
-	g.LegacyLLMModel = ""
-	g.LegacyLLMTemperature = 0
-	g.LegacyLLMMaxTokens = 0
 }
 
 // findStratusJSON walks up from the current working directory looking for

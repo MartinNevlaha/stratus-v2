@@ -1,7 +1,7 @@
 // What the HUD shows, worked out from Stratus API payloads: which workflow and swarm mission
-// are this session's, a workflow's phases in order, and the denials and alerts worth a toast.
+// are this session's, a workflow's phases in order, and the denials worth a toast.
 
-import type { Alert, Denial, Mission, Workflow } from '../types'
+import type { Denial, Mission, Workflow } from '../types'
 
 // Phase order per workflow, mirroring validTransitions in orchestration/state.go.
 // A complex spec plans twice: once before discovery, once after governance.
@@ -93,11 +93,6 @@ const isMissionLive = (m: Mission) => ['planning', 'active', 'merging', 'verifyi
 export function pickMission(list: readonly Mission[], workflowId: string): Mission | null {
   const live = list.filter(isMissionLive)
   return live.find(m => m.workflow_id === workflowId) ?? live[0] ?? null
-}
-
-// Guardian warnings newer than lastSeen, oldest first; info alerts stay in the pane.
-export function freshAlerts(alerts: readonly Alert[], lastSeen: number): Alert[] {
-  return alerts.filter(a => a.id > lastSeen && a.severity === 'warning').sort((a, b) => a.id - b.id)
 }
 
 // Control characters in API strings (an escape sequence in a title, say) would reach the

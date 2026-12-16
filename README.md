@@ -445,9 +445,8 @@ GET    /api/teams/{id}/handoff              Isolated teams: revision, members, c
 DELETE /api/teams/{id}/workspaces           Isolated teams: remove worktrees (409 with blockers; ?force=true needs a same-origin request)
 ```
 
-### Decisions, briefs and integrations
+### Briefs and integrations
 ```
-GET    /api/decisions                       "Needs your decision": team approvals, workflow attention, Guardian alerts (&since=)
 GET    /api/workflows/{id}/brief            Compact, capped brief for a worker (also returned by /dispatch as `brief`)
 GET    /api/integrations/github/ci/failure  Latest failed GitHub Actions run via `gh` -> redacted log + repair task draft (read-only)
 ```

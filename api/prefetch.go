@@ -52,8 +52,8 @@ func (p *prefetcher) handleEvent(_ context.Context, evt events.Event) {
 	if wfID == "" || toPhase == "" {
 		return
 	}
-	// handleAnalyzeWorkflow (routes_orchestration.go) already prefetches on
-	// bug.analyze via direct vexor/governance calls — skip to avoid duplicates.
+	// bug.analyze is not prefetched (buildPrefetchQueries has no mapping for
+	// it); return before recording a dedupe entry.
 	if wfType == "bug" && toPhase == "analyze" {
 		return
 	}

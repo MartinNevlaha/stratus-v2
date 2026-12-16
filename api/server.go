@@ -15,7 +15,6 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/events"
-	"github.com/MartinNevlaha/stratus-v2/guardian"
 	"github.com/MartinNevlaha/stratus-v2/insight"
 	insightllm "github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/onboarding"
@@ -68,9 +67,8 @@ type Server struct {
 	insight       *insight.Engine
 	eventBus      events.EventBus
 	piEngine      *product_intelligence.Engine
-	guardianSvc   *guardian.Guardian
-	guardianLLM   insightllm.Client // shared LLM client for orchestration risk analysis
-	cfg           *config.Config    // pointer so guardian config updates are reflected
+	llmClient     insightllm.Client // shared LLM client for wiki link suggestions
+	cfg           *config.Config    // pointer so config updates are reflected
 	vaultSync     *wiki_engine.VaultSync
 	vaultSyncMu   sync.RWMutex // guards vaultSync (rebuilt when vault_path changes)
 
@@ -182,15 +180,10 @@ func (s *Server) rebuildVaultSync() {
 	s.vaultSync = newVaultSyncForConfig(s.cfg, s.db)
 }
 
-// SetGuardian attaches the guardian service so routes can trigger manual scans.
-func (s *Server) SetGuardian(g *guardian.Guardian) {
-	s.guardianSvc = g
-}
-
-// SetGuardianLLM injects the shared LLM client used for orchestration risk
-// analysis and Guardian governance checks. Idempotent; safe to call at startup.
-func (s *Server) SetGuardianLLM(c insightllm.Client) {
-	s.guardianLLM = c
+// SetLLMClient injects the shared LLM client used for wiki link suggestions.
+// Idempotent; safe to call at startup.
+func (s *Server) SetLLMClient(c insightllm.Client) {
+	s.llmClient = c
 }
 
 // markDirty adds file paths to the dirty set and signals the index worker.
@@ -331,7 +324,6 @@ func (s *Server) Handler() http.Handler {
 
 	// Orchestration
 	mux.HandleFunc("GET /api/past", s.handleListPast)
-	mux.HandleFunc("POST /api/workflows/analyze", s.handleAnalyzeWorkflow)
 	mux.HandleFunc("GET /api/workflows", s.handleListWorkflows)
 	mux.HandleFunc("POST /api/workflows", s.handleStartWorkflow)
 	mux.HandleFunc("GET /api/workflows/{id}", s.handleGetWorkflow)
@@ -360,7 +352,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/workflows/{id}/run-summary", s.handleRunSummary)
 	mux.HandleFunc("GET /api/workflows/{id}/comparison", s.handleRunComparison)
 	mux.HandleFunc("GET /api/workflow-agents/attention", s.handleAttention)
-	mux.HandleFunc("GET /api/decisions", s.handleDecisions)
 	mux.HandleFunc("POST /api/workflow-agents/events", s.handleWorkflowAgentEvent)
 	mux.HandleFunc("POST /api/integrations/codex/events", s.handleCodexEvent)
 	mux.HandleFunc("GET /api/integrations/codex/agents/role", s.handleCodexAgentRole)
@@ -465,16 +456,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/rules", s.handleCreateRule)
 	mux.HandleFunc("PUT /api/rules/{name}", s.handleUpdateRule)
 	mux.HandleFunc("DELETE /api/rules/{name}", s.handleDeleteRule)
-
-	// Guardian
-	mux.HandleFunc("GET /api/guardian/alerts", s.handleListGuardianAlerts)
-	mux.HandleFunc("PUT /api/guardian/alerts/{id}/dismiss", s.handleDismissGuardianAlert)
-	mux.HandleFunc("POST /api/guardian/alerts/dismiss-all", s.handleDismissAllGuardianAlerts)
-	mux.HandleFunc("DELETE /api/guardian/alerts/{id}", s.handleDeleteGuardianAlert)
-	mux.HandleFunc("GET /api/guardian/config", s.handleGetGuardianConfig)
-	mux.HandleFunc("PUT /api/guardian/config", s.handleUpdateGuardianConfig)
-	mux.HandleFunc("POST /api/guardian/run", s.handleRunGuardianScan)
-	mux.HandleFunc("POST /api/guardian/test-llm", s.handleTestGuardianLLM)
 
 	// Metrics
 	mux.HandleFunc("POST /api/metrics/aggregate", s.handleMetricsAggregate)

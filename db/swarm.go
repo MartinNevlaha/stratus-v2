@@ -472,43 +472,6 @@ func (d *DB) UpdateTicketStatus(id, status, result string, maxRevisions, maxReje
 	return nil
 }
 
-// ListOverdueTickets returns in_progress tickets whose status hasn't changed for
-// longer than threshold. Uses updated_at as the last-activity timestamp.
-func (d *DB) ListOverdueTickets(threshold time.Duration) ([]SwarmTicket, error) {
-	cutoff := time.Now().UTC().Add(-threshold).Format("2006-01-02T15:04:05.000Z")
-	rows, err := d.sql.Query(`
-		SELECT id, mission_id, title, description, domain, priority,
-		       status, worker_id, depends_on, files, result, revision_count, rejection_count, created_at, updated_at
-		FROM tickets WHERE status = 'in_progress' AND updated_at < ?`, cutoff)
-	if err != nil {
-		return nil, fmt.Errorf("list overdue tickets: %w", err)
-	}
-	defer rows.Close()
-	return scanTickets(rows)
-}
-
-// ListStaleVerifyingMissions returns missions stuck in the 'verifying' phase
-// for longer than threshold.
-func (d *DB) ListStaleVerifyingMissions(threshold time.Duration) ([]SwarmMission, error) {
-	cutoff := time.Now().UTC().Add(-threshold).Format("2006-01-02T15:04:05.000Z")
-	rows, err := d.sql.Query(`
-		SELECT id, workflow_id, title, status, base_branch, merge_branch, strategy, strategy_outcome, verifying_since, created_at, updated_at
-		FROM missions WHERE status = 'verifying' AND verifying_since != '' AND verifying_since < ?`, cutoff)
-	if err != nil {
-		return nil, fmt.Errorf("list stale verifying missions: %w", err)
-	}
-	defer rows.Close()
-	var missions []SwarmMission
-	for rows.Next() {
-		var m SwarmMission
-		if err := rows.Scan(&m.ID, &m.WorkflowID, &m.Title, &m.Status, &m.BaseBranch, &m.MergeBranch, &m.Strategy, &m.StrategyOutcome, &m.VerifyingSince, &m.CreatedAt, &m.UpdatedAt); err != nil {
-			return nil, err
-		}
-		missions = append(missions, m)
-	}
-	return missions, rows.Err()
-}
-
 // GetDispatchableTickets returns pending tickets whose dependencies are all done.
 func (d *DB) GetDispatchableTickets(missionID string) ([]SwarmTicket, error) {
 	// Get all tickets for the mission, then filter in Go for dependency resolution.
@@ -1130,31 +1093,6 @@ func (d *DB) ListActiveGuardrails(missionID string) ([]SwarmGuardrail, error) {
 		result = append(result, g)
 	}
 	return result, rows.Err()
-}
-
-// ListStaleWorkers returns active workers whose last heartbeat is older than threshold.
-func (d *DB) ListStaleWorkers(threshold time.Duration) ([]SwarmWorker, error) {
-	cutoff := time.Now().UTC().Add(-threshold).Format("2006-01-02T15:04:05.000Z")
-	rows, err := d.sql.Query(`
-		SELECT id, mission_id, agent_type, worktree_path, branch_name, status, session_id, last_heartbeat, created_at, updated_at
-		FROM workers WHERE status = 'active' AND last_heartbeat < ?`, cutoff)
-	if err != nil {
-		return nil, fmt.Errorf("list stale workers: %w", err)
-	}
-	defer rows.Close()
-	var workers []SwarmWorker
-	for rows.Next() {
-		var w SwarmWorker
-		var sessionID sql.NullString
-		if err := rows.Scan(&w.ID, &w.MissionID, &w.AgentType, &w.WorktreePath, &w.BranchName, &w.Status, &sessionID, &w.LastHeartbeat, &w.CreatedAt, &w.UpdatedAt); err != nil {
-			return nil, err
-		}
-		if sessionID.Valid {
-			w.SessionID = &sessionID.String
-		}
-		workers = append(workers, w)
-	}
-	return workers, rows.Err()
 }
 
 // GetRecentDailyMetrics returns aggregated daily metrics for the last n days.

@@ -143,7 +143,7 @@ func (s *Server) handleRebuildWikiLinks(w http.ResponseWriter, r *http.Request) 
 
 	// Step 10: Suggester (skip if disabled or no LLM).
 	var suggesterInvokedFor, suggesterErrors int
-	if includeSuggester && s.guardianLLM != nil {
+	if includeSuggester && s.llmClient != nil {
 		// Build set of page IDs that already have links after steps 7-9.
 		linkedIDs := make(map[string]bool)
 		_, graphLinks, err := s.db.GetWikiGraph("", maxPages*2)
@@ -154,7 +154,7 @@ func (s *Server) handleRebuildWikiLinks(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 
-		suggester := wiki_engine.NewLinkSuggester(store, s.guardianLLM)
+		suggester := wiki_engine.NewLinkSuggester(store, s.llmClient)
 		for i := range pages {
 			if linkedIDs[pages[i].ID] {
 				continue

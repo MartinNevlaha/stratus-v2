@@ -50,7 +50,6 @@ beforeEach(() => {
     }
     if (path === '/api/workflows') return Response.json(workflows)
     if (path === '/api/past') return Response.json({ items: [], total: 0, offset: 0, limit: 20 })
-    if (path === '/api/decisions') return Response.json({ items: [], summary: { new_items_since: 0, guardian_new: 0, teams_updated: false } })
     if (path.endsWith('/denials')) return Response.json({ denials: [] })
     if (path.endsWith('/agents') || path === '/api/workflow-agents') return Response.json({ agents: [] })
     if (path.includes('/search')) return Response.json({ results: [] })

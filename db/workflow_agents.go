@@ -134,25 +134,6 @@ func (d *DB) SetWorkflowAgentUsage(id string, tokensIn, tokensOut int) error {
 	return nil
 }
 
-// SumWorkflowAgentTokens returns the token total (in + out) per workflow.
-func (d *DB) SumWorkflowAgentTokens() (map[string]int, error) {
-	rows, err := d.sql.Query(`SELECT workflow_id, SUM(tokens_in + tokens_out) FROM workflow_agents GROUP BY workflow_id`)
-	if err != nil {
-		return nil, fmt.Errorf("sum workflow agent tokens: %w", err)
-	}
-	defer rows.Close()
-	out := map[string]int{}
-	for rows.Next() {
-		var id string
-		var n int
-		if err := rows.Scan(&id, &n); err != nil {
-			return nil, fmt.Errorf("scan workflow token sum: %w", err)
-		}
-		out[id] = n
-	}
-	return out, rows.Err()
-}
-
 // GetWorkflowAgent returns one agent of a workflow, or sql.ErrNoRows.
 func (d *DB) GetWorkflowAgent(workflowID, id string) (WorkflowAgent, error) {
 	rows, err := d.sql.Query(`SELECT `+wfAgentCols+` FROM workflow_agents WHERE workflow_id = ? AND id = ?`, workflowID, id)
@@ -189,22 +170,6 @@ func (d *DB) ListWorkflowAgents(workflowID string) ([]WorkflowAgent, error) {
 	rows, err := d.sql.Query(`SELECT `+wfAgentCols+` FROM workflow_agents WHERE workflow_id = ? ORDER BY started_at, id`, workflowID)
 	if err != nil {
 		return nil, fmt.Errorf("list workflow agents: %w", err)
-	}
-	defer rows.Close()
-	return scanWorkflowAgents(rows)
-}
-
-// ListStaleWorkflowAgents returns running agents with no activity for longer than threshold.
-// Agents of a completed or aborted workflow are left out: a missed SubagentStop leaves them
-// "running" forever, and nobody can act on them any more.
-func (d *DB) ListStaleWorkflowAgents(threshold time.Duration) ([]WorkflowAgent, error) {
-	cutoff := time.Now().UTC().Add(-threshold).Format("2006-01-02T15:04:05.000Z")
-	rows, err := d.sql.Query(`SELECT `+wfAgentCols+` FROM workflow_agents
-		WHERE status = 'running' AND last_activity < ?
-		  AND workflow_id NOT IN (
-		    SELECT id FROM workflows WHERE phase = 'complete' OR JSON_EXTRACT(state_json, '$.aborted') IS 1)`, cutoff)
-	if err != nil {
-		return nil, fmt.Errorf("list stale workflow agents: %w", err)
 	}
 	defer rows.Close()
 	return scanWorkflowAgents(rows)

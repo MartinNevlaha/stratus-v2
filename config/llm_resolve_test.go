@@ -37,11 +37,11 @@ func TestResolveLLMConfig_EmptyOverride(t *testing.T) {
 	}
 }
 
-func TestResolveLLMConfig_GuardianNested(t *testing.T) {
-	t.Run("guardian only populated uses guardian", func(t *testing.T) {
+func TestResolveLLMConfig_SubsystemOverride(t *testing.T) {
+	t.Run("subsystem only populated uses subsystem", func(t *testing.T) {
 		top := LLMConfig{}
-		guardianLLM := LLMConfig{Provider: "openai", Model: "gpt-4o", APIKey: "sk-g", BaseURL: "https://api.openai.com/v1", Temperature: 0.5, MaxTokens: 2048}
-		result := ResolveLLMConfig(top, guardianLLM)
+		subsystemLLM := LLMConfig{Provider: "openai", Model: "gpt-4o", APIKey: "sk-g", BaseURL: "https://api.openai.com/v1", Temperature: 0.5, MaxTokens: 2048}
+		result := ResolveLLMConfig(top, subsystemLLM)
 		if result.Provider != "openai" {
 			t.Errorf("provider = %s, want openai", result.Provider)
 		}
@@ -56,10 +56,10 @@ func TestResolveLLMConfig_GuardianNested(t *testing.T) {
 		}
 	})
 
-	t.Run("top level populated guardian empty uses top level", func(t *testing.T) {
+	t.Run("top level populated subsystem empty uses top level", func(t *testing.T) {
 		top := LLMConfig{Provider: "ollama", Model: "llama3.1", APIKey: "key1", Temperature: 0.7}
-		guardianLLM := LLMConfig{}
-		result := ResolveLLMConfig(top, guardianLLM)
+		subsystemLLM := LLMConfig{}
+		result := ResolveLLMConfig(top, subsystemLLM)
 		if result.Provider != "ollama" {
 			t.Errorf("provider = %s, want ollama", result.Provider)
 		}
@@ -71,21 +71,21 @@ func TestResolveLLMConfig_GuardianNested(t *testing.T) {
 		}
 	})
 
-	t.Run("both populated guardian overrides top level field by field", func(t *testing.T) {
+	t.Run("both populated subsystem overrides top level field by field", func(t *testing.T) {
 		top := LLMConfig{Provider: "ollama", Model: "llama3.1", APIKey: "top-key", Temperature: 0.7, Timeout: 120}
-		guardianLLM := LLMConfig{Provider: "openai", Model: "gpt-4o", APIKey: "guardian-key", Temperature: 0.3}
-		result := ResolveLLMConfig(top, guardianLLM)
+		subsystemLLM := LLMConfig{Provider: "openai", Model: "gpt-4o", APIKey: "subsystem-key", Temperature: 0.3}
+		result := ResolveLLMConfig(top, subsystemLLM)
 		if result.Provider != "openai" {
-			t.Errorf("provider = %s, want openai (guardian overrides)", result.Provider)
+			t.Errorf("provider = %s, want openai (subsystem overrides)", result.Provider)
 		}
 		if result.Model != "gpt-4o" {
-			t.Errorf("model = %s, want gpt-4o (guardian overrides)", result.Model)
+			t.Errorf("model = %s, want gpt-4o (subsystem overrides)", result.Model)
 		}
-		if result.APIKey != "guardian-key" {
-			t.Errorf("api_key = %s, want guardian-key (guardian overrides)", result.APIKey)
+		if result.APIKey != "subsystem-key" {
+			t.Errorf("api_key = %s, want subsystem-key (subsystem overrides)", result.APIKey)
 		}
 		if result.Temperature != 0.3 {
-			t.Errorf("temperature = %f, want 0.3 (guardian overrides)", result.Temperature)
+			t.Errorf("temperature = %f, want 0.3 (subsystem overrides)", result.Temperature)
 		}
 		if result.Timeout != 120 {
 			t.Errorf("timeout = %d, want 120 (inherited from top-level)", result.Timeout)

@@ -1,9 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    getGuardianConfig,
-    updateGuardianConfig,
-    testGuardianLLM,
     getInsightConfig,
     updateInsightConfig,
     getLLMConfig,
@@ -13,7 +10,7 @@
     getLanguage,
     setLanguage,
   } from '$lib/api'
-  import type { GuardianConfig, InsightConfig, Language, LLMConfig, WikiConfig } from '$lib/types'
+  import type { InsightConfig, Language, LLMConfig, WikiConfig } from '$lib/types'
   import { appState } from '$lib/store.svelte'
 
   const emptyLLM = (): LLMConfig => ({
@@ -34,19 +31,6 @@
   let globalLLMSaving = $state(false)
   let globalLLMApiKeyChanged = $state(false)
 
-  let cfg = $state<GuardianConfig>({
-    enabled: true,
-    interval_minutes: 15,
-    coverage_drift_pct: 5,
-    stale_workflow_hours: 2,
-    memory_threshold: 5000,
-    tech_debt_threshold: 50,
-    reviewer_timeout_minutes: 30,
-    ticket_timeout_minutes: 30,
-    workflow_token_budget: 0,
-    llm: emptyLLM(),
-  })
-
   let insightCfg = $state<InsightConfig>({
     enabled: false,
     interval: 1,
@@ -54,19 +38,13 @@
   })
 
   let loading = $state(true)
-  let saving = $state(false)
-  let testing = $state(false)
-  let saveMsg = $state<string | null>(null)
-  let saveError = $state<string | null>(null)
-  let testMsg = $state<string | null>(null)
-  let testError = $state<string | null>(null)
+  let loadError = $state<string | null>(null)
 
   let insightSaving = $state(false)
   let insightSaveMsg = $state<string | null>(null)
   let insightSaveError = $state<string | null>(null)
   let insightApiKeyChanged = $state(false)
 
-  let guardianOverride = $state(false)
   let insightOverride = $state(false)
 
   let language = $state<Language>('en')
@@ -91,22 +69,19 @@
 
   onMount(async () => {
     try {
-      const [guardianCfg, iCfg, llmCfg, wCfg, langRes] = await Promise.all([
-        getGuardianConfig(),
+      const [iCfg, llmCfg, wCfg, langRes] = await Promise.all([
         getInsightConfig(),
         getLLMConfig(),
         getWikiConfig(),
         getLanguage(),
       ])
-      cfg = guardianCfg
       insightCfg = iCfg
       globalLLM = llmCfg
       wikiCfg = wCfg
       language = langRes.language as Language
-      guardianOverride = cfg.llm.provider !== '' || cfg.llm.base_url !== ''
       insightOverride = insightCfg.llm.provider !== '' || insightCfg.llm.base_url !== ''
     } catch (e) {
-      saveError = 'Failed to load config'
+      loadError = 'Failed to load config'
     } finally {
       loading = false
     }
@@ -160,40 +135,6 @@
     }
   }
 
-  async function save() {
-    saving = true
-    saveMsg = null
-    saveError = null
-    try {
-      const payload: GuardianConfig = { ...cfg }
-      if (!guardianOverride) {
-        payload.llm = emptyLLM()
-      }
-      cfg = await updateGuardianConfig(payload)
-      saveMsg = 'Saved successfully'
-      setTimeout(() => { saveMsg = null }, 3000)
-    } catch (e) {
-      saveError = e instanceof Error ? e.message : 'Save failed'
-    } finally {
-      saving = false
-    }
-  }
-
-  async function testLLM() {
-    testing = true
-    testMsg = null
-    testError = null
-    try {
-      await testGuardianLLM(cfg.llm)
-      testMsg = 'Connection successful'
-      setTimeout(() => { testMsg = null }, 4000)
-    } catch (e) {
-      testError = e instanceof Error ? e.message : 'Test failed'
-    } finally {
-      testing = false
-    }
-  }
-
   async function saveInsight() {
     insightSaving = true
     insightSaveMsg = null
@@ -221,6 +162,9 @@
   {#if loading}
     <p class="muted">Loading...</p>
   {:else}
+    {#if loadError}
+      <p class="err-msg">{loadError}</p>
+    {/if}
     <section class="card">
       <h3>General</h3>
       <p class="section-desc">Application-wide preferences.</p>
@@ -237,7 +181,7 @@
             <option value="en">English</option>
             <option value="sk">Slovenčina</option>
           </select>
-          <span class="hint">Controls the language of Guardian findings.</span>
+          <span class="hint">Controls the language of LLM-written wiki pages.</span>
         </div>
       </div>
 
@@ -252,7 +196,7 @@
     <section class="card">
       <h3>Global LLM</h3>
       <p class="section-desc">
-        Default LLM endpoint used by Insight, Guardian, and wiki subsystems.
+        Default LLM endpoint used by Insight and wiki subsystems.
         Subsystems can override individual fields.
       </p>
 
@@ -487,155 +431,6 @@
         {/if}
       </div>
     </section>
-
-    <section class="card">
-      <h3>Guardian — Ambient Codebase Monitor</h3>
-      <p class="section-desc">Background checks that surface codebase health issues proactively.</p>
-
-      <div class="form-group row">
-        <label class="checkbox-label">
-          <input type="checkbox" bind:checked={cfg.enabled} />
-          Enabled
-        </label>
-      </div>
-
-      <div class="form-row">
-        <div class="form-group">
-          <label>Check interval (minutes)</label>
-          <input type="number" min="1" max="1440" bind:value={cfg.interval_minutes} />
-        </div>
-        <div class="form-group">
-          <label>Stale workflow threshold (hours)</label>
-          <input type="number" min="1" bind:value={cfg.stale_workflow_hours} />
-        </div>
-      </div>
-
-      <div class="form-row">
-        <div class="form-group">
-          <label>Coverage drift alert (% drop)</label>
-          <input type="number" min="0.1" step="0.1" bind:value={cfg.coverage_drift_pct} />
-        </div>
-        <div class="form-group">
-          <label>Memory threshold (event count)</label>
-          <input type="number" min="100" bind:value={cfg.memory_threshold} />
-        </div>
-      </div>
-
-      <div class="form-row">
-        <div class="form-group">
-          <label>Tech debt alert (new files since baseline)</label>
-          <input type="number" min="1" bind:value={cfg.tech_debt_threshold} />
-        </div>
-        <div class="form-group">
-          <label>Reviewer timeout (minutes)</label>
-          <input type="number" min="1" bind:value={cfg.reviewer_timeout_minutes} />
-        </div>
-        <div class="form-group">
-          <label>Ticket timeout (minutes)</label>
-          <input type="number" min="1" bind:value={cfg.ticket_timeout_minutes} />
-        </div>
-        <div class="form-group">
-          <label>Workflow token budget (0 = off)</label>
-          <input type="number" min="0" step="10000" bind:value={cfg.workflow_token_budget} />
-        </div>
-      </div>
-
-      <div class="guardian-llm-section">
-        <label class="checkbox-label">
-          <input type="checkbox" bind:checked={guardianOverride} />
-          Override global LLM
-        </label>
-
-        {#if guardianOverride}
-          <h4>LLM override (for governance analysis)</h4>
-
-          <div class="form-row">
-            <div class="form-group">
-              <label>Provider</label>
-              <select bind:value={cfg.llm.provider}>
-                <option value="">— none —</option>
-                <option value="zai">zai</option>
-                <option value="anthropic">anthropic</option>
-                <option value="openai">openai</option>
-                <option value="ollama">ollama</option>
-            <option value="lmstudio">lmstudio</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label>Model</label>
-              <input type="text" placeholder="glm-5.1, gpt-4o" bind:value={cfg.llm.model} />
-              <span class="hint">Examples: glm-5.1, glm-4.7, gpt-4o, claude-3-5-haiku-20241022</span>
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label>Base URL</label>
-            <input type="url" placeholder="https://api.z.ai/api/coding/paas/v4" bind:value={cfg.llm.base_url} />
-          </div>
-
-          <div class="form-group">
-            <label>API Key</label>
-            <input
-              type="password"
-              placeholder={cfg.llm.api_key === '***' ? '(saved — enter new value to change)' : ''}
-              bind:value={cfg.llm.api_key}
-            />
-          </div>
-
-          <div class="form-row">
-            <div class="form-group">
-              <label>Temperature</label>
-              <input type="number" min="0" max="2" step="0.05" bind:value={cfg.llm.temperature} />
-            </div>
-            <div class="form-group">
-              <label>Max tokens</label>
-              <input type="number" min="0" max="200000" bind:value={cfg.llm.max_tokens} />
-            </div>
-            <div class="form-group">
-              <label>Timeout (seconds)</label>
-              <input type="number" min="0" max="600" bind:value={cfg.llm.timeout} />
-            </div>
-            <div class="form-group">
-              <label>Max retries</label>
-              <input type="number" min="0" max="10" bind:value={cfg.llm.max_retries} />
-            </div>
-            <div class="form-group">
-              <label for="guardian-concurrency">Concurrency</label>
-              <input id="guardian-concurrency" type="number" min="0" max="100" bind:value={cfg.llm.concurrency} />
-            </div>
-            <div class="form-group">
-              <label for="guardian-min-interval">Min request interval (ms)</label>
-              <input id="guardian-min-interval" type="number" min="0" max="60000" step="500" bind:value={cfg.llm.min_request_interval_ms} />
-              <small>0 = disabled. Use to stay under provider rate limits (e.g. 3000 = max ~20 req/min).</small>
-            </div>
-          </div>
-
-          <div class="test-row">
-            <button class="btn-secondary" onclick={testLLM} disabled={testing || !cfg.llm.base_url || !cfg.llm.model}>
-              {testing ? 'Testing...' : 'Test connection'}
-            </button>
-            {#if testMsg}
-              <span class="ok-msg">{testMsg}</span>
-            {/if}
-            {#if testError}
-              <span class="err-msg">{testError}</span>
-            {/if}
-          </div>
-        {/if}
-      </div>
-
-      <div class="actions">
-        <button class="btn-primary" onclick={save} disabled={saving}>
-          {saving ? 'Saving...' : 'Save Guardian settings'}
-        </button>
-        {#if saveMsg}
-          <span class="ok-msg">{saveMsg}</span>
-        {/if}
-        {#if saveError}
-          <span class="err-msg">{saveError}</span>
-        {/if}
-      </div>
-    </section>
   {/if}
 </div>
 
@@ -737,13 +532,6 @@
     color: #6e7681;
   }
 
-  .test-row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-top: 4px;
-  }
-
   .actions {
     display: flex;
     align-items: center;
@@ -764,26 +552,12 @@
   .btn-primary:hover:not(:disabled) { background: #2ea043; }
   .btn-primary:disabled { opacity: 0.5; cursor: default; }
 
-  .btn-secondary {
-    background: #21262d;
-    color: #c9d1d9;
-    border: 1px solid #30363d;
-    border-radius: 6px;
-    padding: 6px 14px;
-    font-size: 0.82rem;
-    cursor: pointer;
-  }
-
-  .btn-secondary:hover:not(:disabled) { background: #30363d; }
-  .btn-secondary:disabled { opacity: 0.5; cursor: default; }
-
   .ok-msg { color: #3fb950; font-size: 0.82rem; }
   .err-msg { color: #f85149; font-size: 0.82rem; }
 
   .muted { color: #8b949e; font-size: 0.85rem; }
 
-  .insight-llm-section,
-  .guardian-llm-section {
+  .insight-llm-section {
     border-top: 1px solid #21262d;
     margin-top: 8px;
     padding-top: 12px;

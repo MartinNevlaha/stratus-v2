@@ -17,7 +17,6 @@ interface AppState {
   workflowActivityCounter: number
   toasts: Toast[]
   lastHeartbeats: Record<string, number>
-  guardianAlertCount: number
   activeTab: TabId
   pendingTerminalInput: string | null
   pendingTeamTask: { text: string } | null
@@ -73,7 +72,6 @@ export const appState: AppState = $state({
   workflowActivityCounter: 0,
   toasts: [],
   lastHeartbeats: {},
-  guardianAlertCount: 0,
   activeTab: loadActiveTab(),
   pendingTerminalInput: null,
   pendingTeamTask: null,
@@ -210,14 +208,6 @@ export function initStore() {
     if (d?.verdict === 'FAIL') pushToast('warn', `Review FAILED (${who})`, href)
     else if (d?.status === 'failed') pushToast('error', `${who} marked as failed`, href)
   })
-  // Alerts that mean something is stuck or over budget; routine health alerts stay in Guardian.
-  const toastAlertTypes = new Set(['stale_agent', 'token_budget', 'stale_worker', 'reviewer_timeout', 'agent_failed', 'review_failed'])
-  wsClient.on('guardian_alert', (msg) => {
-    const a = msg.payload as { type?: string; severity?: string; message?: string; metadata?: { workflow_id?: string } } | undefined
-    if (!a?.type || !toastAlertTypes.has(a.type) || !a.message) return
-    const wfId = a.metadata?.workflow_id
-    pushToast(a.severity === 'critical' ? 'error' : 'warn', a.message, wfId ? `#/workflow/${encodeURIComponent(wfId)}` : undefined)
-  })
   // Claude is waiting for the human: a permission prompt, an idle prompt or a question.
   wsClient.on('workflow_waiting', (msg) => {
     const d = msg.payload as { workflow_id?: string; title?: string; message?: string } | undefined
@@ -228,10 +218,6 @@ export function initStore() {
   wsClient.on('workflow_completed', (msg) => {
     const d = msg.payload as { workflow_id?: string } | undefined
     if (d?.workflow_id) pushToast('success', `Workflow ${d.workflow_id} completed`, `#/workflow/${encodeURIComponent(d.workflow_id)}`)
-  })
-
-  wsClient.on('guardian_alert', () => {
-    appState.guardianAlertCount++
   })
 
   refreshDashboard()

@@ -1218,8 +1218,8 @@ func TestRebuildLinks_NoLLMClient_SkipsSuggester(t *testing.T) {
 	database := setupTestDB(t)
 	defer database.Close()
 
-	// guardianLLM is nil — suggester must be skipped even when include_suggester=true.
-	server := &Server{db: database, guardianLLM: nil}
+	// llmClient is nil — suggester must be skipped even when include_suggester=true.
+	server := &Server{db: database, llmClient: nil}
 
 	page := &db.WikiPage{
 		ID: "nollm-1", PageType: "concept", Title: "No LLM Page",

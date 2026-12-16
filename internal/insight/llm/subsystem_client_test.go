@@ -55,19 +55,19 @@ func TestSubsystemClient_LowPriorityBlockedByBudget(t *testing.T) {
 }
 
 func TestSubsystemClient_HighPriorityBypassesBudget(t *testing.T) {
-	// guardian is PriorityHigh; exhausted budget must NOT block it
+	// a PriorityHigh subsystem must NOT be blocked by an exhausted budget
 	store := &mockBudgetStore{totalInput: 500, totalOutput: 500}
-	inner := &mockClient{resp: &CompletionResponse{Content: "guardian ok", InputTokens: 5, OutputTokens: 3}}
+	inner := &mockClient{resp: &CompletionResponse{Content: "high ok", InputTokens: 5, OutputTokens: 3}}
 	budgeted := NewBudgetedClient(inner, store, 1000)
 
-	sc := NewSubsystemClient(budgeted, "guardian", PriorityHigh)
+	sc := NewSubsystemClient(budgeted, "onboarding", PriorityHigh)
 	resp, err := sc.Complete(context.Background(), CompletionRequest{})
 
 	if err != nil {
 		t.Fatalf("expected no error for high priority, got: %v", err)
 	}
-	if resp.Content != "guardian ok" {
-		t.Errorf("expected 'guardian ok', got %q", resp.Content)
+	if resp.Content != "high ok" {
+		t.Errorf("expected 'high ok', got %q", resp.Content)
 	}
 }
 

@@ -1,5 +1,5 @@
 // Package scheduler provides a shared ticker-loop primitive used by long-lived
-// background observers (Guardian, Insight). It centralises the concerns those
+// background observers (Insight). It centralises the concerns those
 // observers all had to re-implement: hot-reloading the interval, single-flight
 // protection, and graceful shutdown on ctx cancellation.
 package scheduler

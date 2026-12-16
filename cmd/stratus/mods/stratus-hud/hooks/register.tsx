@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { ElementConstructor, EngineInterface, HttpResponse, Register, RenderElement, TextProps } from 'claude-code'
 
-import type { Alert, Mission, Pending, Snapshot, Swarm, Tab, Workflow } from '../types'
-import { agentsNow, denialsOf, freshAlerts, freshDenials, goalCondition, isOwn, nextPhases, parseClean, pickMission, pickWorkflow, steps, taskCount } from './hud'
+import type { Mission, Pending, Snapshot, Swarm, Tab, Workflow } from '../types'
+import { agentsNow, denialsOf, freshDenials, goalCondition, isOwn, nextPhases, parseClean, pickMission, pickWorkflow, steps, taskCount } from './hud'
 
 const PANE = 'stratus'
 const POLL_MS = 5_000
@@ -14,7 +14,7 @@ const snapshot = atom({ plugin: 'stratus-hud', key: 'snapshot' } as const, null)
 const tab = atom({ plugin: 'stratus-hud', key: 'tab' } as const, 'workflow')
 const pending = atom({ plugin: 'stratus-hud', key: 'pending' } as const, null)
 
-const TABS: [Tab, string][] = [['workflow', 'Workflow'], ['plan', 'Plan'], ['swarm', 'Swarm'], ['guardian', 'Guardian'], ['denials', 'Denials']]
+const TABS: [Tab, string][] = [['workflow', 'Workflow'], ['plan', 'Plan'], ['swarm', 'Swarm'], ['denials', 'Denials']]
 const MARK: Record<string, string> = { done: '✓', in_progress: '▸', active: '▸', failed: '✗', blocked: '⏸' }
 
 // A long title leaves the phases room on the band.
@@ -38,7 +38,6 @@ let isPrimed = false
 // This session's workflow as last shown; another session's workflow is never tracked.
 let shown: { id: string; title: string; phase: string } | null = null
 let lastDenial = 0
-let lastAlert = 0
 let lastDrawn = ''
 let offlinePolls = 0
 let polling: Promise<void> | null = null
@@ -81,7 +80,6 @@ async function poll($: EngineInterface) {
   const denials = denialsOf(events?.results ?? [])
   const mission = state && pickMission((await getJSON<Mission[]>($, '/api/swarm/missions')) ?? [], workflow?.id ?? '')
   const swarm = mission ? await getJSON<Swarm>($, `/api/swarm/missions/${encodeURIComponent(mission.id)}`) : null
-  const alerts = (state && (await getJSON<Alert[]>($, '/api/guardian/alerts'))) ?? []
 
   if (isPrimed && state) {
     if (shown && workflow?.id !== shown.id) await toastEnd($, shown)
@@ -89,16 +87,14 @@ async function poll($: EngineInterface) {
       $.ui.toast(`◈ ${workflow.title || workflow.id}: ${shown.phase} → ${workflow.phase}`)
     }
     for (const d of freshDenials(denials, lastDenial, sessionId)) $.ui.toast(`⛔ ${d.hook} blocked ${d.tool}: ${d.reason}`)
-    for (const a of freshAlerts(alerts, lastAlert)) $.ui.toast(`⚠ Guardian: ${a.message}`)
   }
   if (state) {
     isPrimed = true
     shown = isMine ? { id: workflow.id, title: workflow.title, phase: workflow.phase } : null
     lastDenial = Math.max(lastDenial, denials[0]?.id ?? 0)
-    lastAlert = Math.max(lastAlert, ...alerts.map(a => a.id))
   }
 
-  const snap: Snapshot = { isOnline: state !== null, workflow, isOwn: isMine, denials, swarm, alerts }
+  const snap: Snapshot = { isOnline: state !== null, workflow, isOwn: isMine, denials, swarm }
   const drawn = JSON.stringify(snap)
   if (drawn === lastDrawn) return
   lastDrawn = drawn
@@ -169,7 +165,7 @@ async function autopilot($: EngineInterface, wf: Workflow, isSwarm: boolean) {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'stratus', description: 'Show the active Stratus workflow, its plan, swarm, Guardian alerts and hook denials' })
+    await $.command.register({ name: 'stratus', description: 'Show the active Stratus workflow, its plan, swarm and hook denials' })
     // Nothing draws outside an interactive session, so there is nothing to poll for.
     if (e.isInteractive) {
       projectDir = e.cwd
@@ -254,18 +250,6 @@ export const register: Register = on => {
               <Text dimColor> · {d.ts}</Text>
             </Text>
             <Text dimColor>{d.reason}</Text>
-          </Box>
-        ))
-      }
-
-      if (current === 'guardian') {
-        if (snap.alerts.length === 0) return <Text dimColor>No open Guardian alerts.</Text>
-        return snap.alerts.map(a => (
-          <Box key={`alert-${a.id}`} flexDirection="column">
-            <Text>
-              <Text color={a.severity === 'warning' ? 'warning' : undefined} dimColor={a.severity !== 'warning'}>{a.severity}</Text> {a.message}
-            </Text>
-            <Text dimColor>{a.type} · {a.created_at}</Text>
           </Box>
         ))
       }

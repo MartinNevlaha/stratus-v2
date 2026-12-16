@@ -2,8 +2,8 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { MockClock } from 'claude-code/testing'
 
-import type { Alert, Mission, Swarm, Workflow } from '../types'
-import { denialsOf, freshAlerts, freshDenials, goalCondition, isOwn, nextPhases, parseClean, pickMission, pickWorkflow, steps } from './hud'
+import type { Mission, Swarm, Workflow } from '../types'
+import { denialsOf, freshDenials, goalCondition, isOwn, nextPhases, parseClean, pickMission, pickWorkflow, steps } from './hud'
 
 const wf = (over: Partial<Workflow> = {}): Workflow => ({
   id: 'spec-a', type: 'spec', phase: 'implement', complexity: 'simple', title: 'Add mods',
@@ -92,25 +92,22 @@ describe('hud', () => {
     expect(goalCondition(wf({ complexity: 'complex' }), false)).toContain('.claude/skills/spec-complex/SKILL.md')
   })
 
-  test('pickMission prefers the workflow’s live mission; freshAlerts toasts only new warnings', () => {
+  test('pickMission prefers the workflow’s live mission', () => {
     const m = (id: string, workflow_id: string, status = 'active'): Mission => ({ id, workflow_id, title: id, status, strategy: 'parallel' })
     expect(pickMission([m('a', 'x'), m('b', 'spec-a')], 'spec-a')?.id).toBe('b')
     expect(pickMission([m('a', 'spec-a', 'complete'), m('b', 'x', 'verifying')], 'spec-a')?.id).toBe('b')
     expect(pickMission([m('a', 'spec-a', 'aborted')], 'spec-a')).toBeNull()
-    const a = (id: number, severity: string): Alert => ({ id, type: 'stale', severity, message: `m${id}`, created_at: '' })
-    expect(freshAlerts([a(4, 'warning'), a(3, 'info'), a(2, 'warning')], 1).map(x => x.id)).toEqual([2, 4])
-    expect(freshAlerts([a(4, 'warning'), a(2, 'warning')], 2).map(x => x.id)).toEqual([4])
   })
 })
 
 type World = {
-  workflows: Workflow[]; events: object[]; missions: Mission[]; swarm: Swarm | null; alerts: Alert[]
+  workflows: Workflow[]; events: object[]; missions: Mission[]; swarm: Swarm | null
   isDown: boolean; failWrite?: string; isOldServer?: boolean; toasts: string[]; urls: string[]; writes: string[]; opened: string[]
   filled: string[]; fillRefusal?: string; clock?: MockClock
   sessionId: string; port: string; draft: string; ended: Workflow[]; stall?: Promise<void>
 }
 const world = (): World => ({
-  workflows: [wf()], events: [], missions: [], swarm: null, alerts: [], isDown: false, toasts: [], urls: [], writes: [], opened: [], filled: [],
+  workflows: [wf()], events: [], missions: [], swarm: null, isDown: false, toasts: [], urls: [], writes: [], opened: [], filled: [],
   sessionId: 'sess-1', port: '41999', draft: '', ended: [],
 })
 const JSON_TYPE = { 'content-type': 'application/json' }
@@ -137,7 +134,6 @@ const start = async ($: { session: { start: (e: never) => Promise<unknown> } }, 
     if (path === '/api/events/search') return respond({ results: w.events })
     if (path === '/api/swarm/missions') return respond(w.missions)
     if (path.startsWith('/api/swarm/missions/')) return respond(w.swarm)
-    if (path === '/api/guardian/alerts') return respond(w.alerts)
     if (path.startsWith('/api/workflows/')) {
       const id = decodeURIComponent(path.slice('/api/workflows/'.length))
       const found = [...w.workflows, ...w.ended].find(x => x.id === id)
@@ -235,26 +231,6 @@ test('a non-interactive session registers the command but never polls', async ($
   expect(w.urls).toEqual([])
 })
 
-test('a new Guardian warning toasts once; info alerts only show in the pane', async ($, on) => {
-  const w = world()
-  w.alerts = [{ id: 1, type: 'stale_workflow', severity: 'warning', message: 'old warning', created_at: 'c1' }]
-  await start($, on, w)
-  w.alerts = [
-    { id: 3, type: 'coverage', severity: 'info', message: 'just info', created_at: 'c3' },
-    { id: 2, type: 'drift', severity: 'warning', message: 'governance drift', created_at: 'c2' },
-    ...w.alerts,
-  ]
-  await w.clock!.advance(5_000)
-  expect(w.toasts).toEqual(['⚠ Guardian: governance drift'])
-
-  await $.command.run({ command: 'stratus', args: '' } as never)
-  const p = await $.ui.mount(pane)
-  await p.press({ key: 'tab-guardian' })
-  expect(await p.find({ text: 'just info' })).toBeDefined()
-  expect(await p.find({ text: 'old warning' })).toBeDefined()
-  await p.unmount()
-})
-
 test('the swarm tab shows the workflow’s live mission with its workers and tickets', async ($, on) => {
   const w = world()
   const mission: Mission = { id: 'm1', workflow_id: 'spec-a', title: 'Parallel build', status: 'active', strategy: 'parallel' }
@@ -281,7 +257,7 @@ test('a phase button asks first; Confirm moves the workflow, Cancel leaves it', 
   await start($, on, w)
   const p = await $.ui.mount(pane)
   expect((await p.findAll({ type: 'Button' })).map(b => b.key)).toEqual(
-    ['tab-workflow', 'tab-plan', 'tab-swarm', 'tab-guardian', 'tab-denials', 'autopilot', 'go-implement', 'go-learn', 'abort'],
+    ['tab-workflow', 'tab-plan', 'tab-swarm', 'tab-denials', 'autopilot', 'go-implement', 'go-learn', 'abort'],
   )
 
   await p.press({ key: 'go-learn' })
@@ -381,7 +357,7 @@ test('another session’s workflow is shown as such, without toasts or actions',
   expect(await ui.find({ text: ' (another session)' })).toBeDefined()
   await ui.unmount()
   const p = await $.ui.mount(pane)
-  expect((await p.findAll({ type: 'Button' })).map(b => b.key)).toEqual(['tab-workflow', 'tab-plan', 'tab-swarm', 'tab-guardian', 'tab-denials'])
+  expect((await p.findAll({ type: 'Button' })).map(b => b.key)).toEqual(['tab-workflow', 'tab-plan', 'tab-swarm', 'tab-denials'])
   expect(await p.find({ text: /`\/resume spec-a` here takes it over/ })).toBeDefined()
   await p.unmount()
 })

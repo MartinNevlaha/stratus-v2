@@ -18,24 +18,6 @@ const (
 	EventReviewStarted EventType = "review.started"
 	EventReviewPassed  EventType = "review.passed"
 	EventReviewFailed  EventType = "review.failed"
-
-	// EventAlertEmitted is published by Guardian after an alert has been saved
-	// and broadcast. Subscribers (Insight) use this to correlate alerts with
-	// their pattern/proposal streams. Payload: id, type, severity, message,
-	// metadata, lang.
-	EventAlertEmitted EventType = "alert.emitted"
-
-	// EventGovernanceViolation is published by Guardian's governance check
-	// when a changed file is flagged as (potentially) violating governance
-	// rules. Subscribers (Insight proposal engine) use this to attach a
-	// paired remediation proposal. Payload: file, rule_titles, reason,
-	// alert_id (if already saved).
-	EventGovernanceViolation EventType = "governance.violation"
-
-	// EventCoverageDrift is published when Guardian's coverage-drift check
-	// detects a material drop. Subscribers (Insight scorecards) consume the
-	// numeric delta as an input signal. Payload: baseline, current, delta.
-	EventCoverageDrift EventType = "coverage.drift"
 )
 
 func (e EventType) Category() string {
@@ -46,12 +28,6 @@ func (e EventType) Category() string {
 		return "agent"
 	case strings.HasPrefix(string(e), "review"):
 		return "review"
-	case strings.HasPrefix(string(e), "alert"):
-		return "alert"
-	case strings.HasPrefix(string(e), "governance"):
-		return "governance"
-	case strings.HasPrefix(string(e), "coverage"):
-		return "coverage"
 	default:
 		return "unknown"
 	}
