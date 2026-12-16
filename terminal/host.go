@@ -482,3 +482,22 @@ func (h *host) sendExit(client *hostConn, code int) {
 		h.log.Printf("send exit: %v", err)
 	}
 }
+
+// scrollbackCap is how much recent PTY output is kept for replay on reattach.
+const scrollbackCap = 256 << 10
+
+// scrollback keeps the newest scrollbackCap bytes of PTY output.
+type scrollback struct {
+	data []byte
+}
+
+func (sb *scrollback) write(p []byte) {
+	sb.data = append(sb.data, p...)
+	if over := len(sb.data) - scrollbackCap; over > 0 {
+		sb.data = append(sb.data[:0], sb.data[over:]...)
+	}
+}
+
+func (sb *scrollback) bytes() []byte {
+	return append([]byte(nil), sb.data...)
+}

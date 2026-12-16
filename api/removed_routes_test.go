@@ -9,7 +9,6 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
-	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
 )
 
@@ -74,7 +73,7 @@ func newRoutedTestHandler(t *testing.T) http.Handler {
 	cfg.DataDir = root
 	static := fstest.MapFS{"index.html": {Data: []byte(testIndexHTML)}}
 	srv := NewServer(database, orchestration.NewCoordinator(database), vexor.New("stratus-no-vexor", "", 1, 1),
-		NewHub(), terminal.NewManager(), root, "", "", static, "test", "test", nil, &cfg)
+		NewHub(), newTestTerminal(t), root, "", "", static, "test", "test", nil, &cfg)
 	return srv.Handler()
 }
 

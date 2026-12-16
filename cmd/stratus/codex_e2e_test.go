@@ -50,7 +50,11 @@ func newCodexE2E(t *testing.T) *e2eFixture {
 	cfg := config.Default()
 	cfg.ProjectRoot = root
 	cfg.DataDir = filepath.Join(root, "data")
-	srv := api.NewServer(d, c, vexor.New("stratus-no-vexor", "", 1, 1), api.NewHub(), terminal.NewManager(), root, "", "", static, Version, Version, nil, &cfg)
+	termMgr, e := terminal.NewManager(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	srv := api.NewServer(d, c, vexor.New("stratus-no-vexor", "", 1, 1), api.NewHub(), termMgr, root, "", "", static, Version, Version, nil, &cfg)
 	server := httptest.NewServer(srv.Handler())
 	t.Cleanup(server.Close)
 	u, _ := url.Parse(server.URL)

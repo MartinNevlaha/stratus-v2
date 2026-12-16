@@ -189,7 +189,30 @@ func cmdServe() {
 	coord.SetEventBus(eventBus)
 	vexorClient := vexor.New(cfg.Vexor.BinaryPath, cfg.Vexor.Model, cfg.Vexor.TimeoutSec, cfg.Vexor.IndexTimeoutSec).WithRoot(cfg.ProjectRoot)
 	hub := api.NewHub()
-	termMgr := terminal.NewManager()
+
+	// Bind the port before the terminal manager starts: it takes the project's
+	// live terminals over, so a second server in the project must fail first.
+	ln, actualPort, err := listenAutoPort(cfg.Port)
+	if err != nil {
+		log.Fatalf("server error: %v", err)
+	}
+	if actualPort != cfg.Port {
+		log.Printf("stratus: port %d in use, serving on http://localhost:%d", cfg.Port, actualPort)
+		cfg.Port = actualPort
+		if err := config.SavePort(".stratus.json", actualPort); err != nil {
+			log.Printf("warning: could not update .stratus.json with port %d: %v", actualPort, err)
+		}
+	} else {
+		log.Printf("stratus serving on http://localhost:%d", cfg.Port)
+	}
+	if cfg.DevMode {
+		log.Printf("stratus running in DEV mode — open http://localhost:5173 for frontend")
+	}
+
+	termMgr, err := terminal.NewManager(filepath.Join(cfg.ProjectDataDir(), "pty"))
+	if err != nil {
+		log.Fatalf("terminal manager: %v", err)
+	}
 
 	// Strip the "static/" prefix so the FS root is the build output directory.
 	staticFS, err := fs.Sub(staticFiles, "static")
@@ -315,25 +338,11 @@ func cmdServe() {
 		if eventBus != nil {
 			eventBus.Close()
 		}
+		// The terminals keep running; the next server attaches to them again.
+		termMgr.Disconnect()
 		os.Exit(0)
 	}()
 
-	ln, actualPort, err := listenAutoPort(cfg.Port)
-	if err != nil {
-		log.Fatalf("server error: %v", err)
-	}
-	if actualPort != cfg.Port {
-		log.Printf("stratus: port %d in use, serving on http://localhost:%d", cfg.Port, actualPort)
-		cfg.Port = actualPort
-		if err := config.SavePort(".stratus.json", actualPort); err != nil {
-			log.Printf("warning: could not update .stratus.json with port %d: %v", actualPort, err)
-		}
-	} else {
-		log.Printf("stratus serving on http://localhost:%d", cfg.Port)
-	}
-	if cfg.DevMode {
-		log.Printf("stratus running in DEV mode — open http://localhost:5173 for frontend")
-	}
 	if err := srv.Serve(ln); err != nil {
 		log.Fatalf("server error: %v", err)
 	}

@@ -62,8 +62,7 @@ func readUntil(t *testing.T, conn *websocket.Conn, pred func(status, output stri
 }
 
 func TestServeWS_CreateExistingID_Attaches(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
-	m := NewManager()
+	m := newTestManager(t)
 	srv := httptest.NewServer(http.HandlerFunc(m.ServeWS))
 	defer srv.Close()
 
@@ -98,8 +97,7 @@ func TestServeWS_CreateExistingID_Attaches(t *testing.T) {
 }
 
 func TestServeWS_Disconnect_KeepsSessionAlive(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
-	m := NewManager()
+	m := newTestManager(t)
 	srv := httptest.NewServer(http.HandlerFunc(m.ServeWS))
 	defer srv.Close()
 
@@ -122,8 +120,7 @@ func TestServeWS_Disconnect_KeepsSessionAlive(t *testing.T) {
 }
 
 func TestServeWS_DistinctIDs_AreIndependentSessions(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
-	m := NewManager()
+	m := newTestManager(t)
 	srv := httptest.NewServer(http.HandlerFunc(m.ServeWS))
 	defer srv.Close()
 
@@ -146,8 +143,7 @@ func TestServeWS_DistinctIDs_AreIndependentSessions(t *testing.T) {
 }
 
 func TestServeWS_Adopt_TakesDetachedSessionAndReportsID(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
-	m := NewManager()
+	m := newTestManager(t)
 	srv := httptest.NewServer(http.HandlerFunc(m.ServeWS))
 	defer srv.Close()
 
@@ -187,8 +183,7 @@ func TestServeWS_Adopt_TakesDetachedSessionAndReportsID(t *testing.T) {
 }
 
 func TestServeWS_Adopt_NoDetachedSession_CreatesWithGivenID(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
-	m := NewManager()
+	m := newTestManager(t)
 	srv := httptest.NewServer(http.HandlerFunc(m.ServeWS))
 	defer srv.Close()
 
