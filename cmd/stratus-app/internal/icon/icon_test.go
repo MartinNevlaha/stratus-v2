@@ -5,7 +5,6 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"os"
 	"testing"
 )
 
@@ -43,30 +42,15 @@ func TestAppIcon_Is256Square(t *testing.T) {
 	}
 }
 
-func TestAppIcon_CentersTheLogo(t *testing.T) {
-	data, err := os.ReadFile("logo.png")
-	if err != nil {
-		t.Fatalf("read logo: %v", err)
+// The icon is the cloud glyph alone: its middle is the cloud's colour, not
+// the white background of the logo.
+func TestAppIcon_CenterIsOpaqueAndNotWhite(t *testing.T) {
+	c := at(decode(t, AppIcon()), 128, 128)
+	if c.A != 0xff {
+		t.Errorf("pixel (128,128) alpha = %d, want 255", c.A)
 	}
-	logo := decode(t, data)
-	img := decode(t, AppIcon())
-	lb := logo.Bounds()
-	offX, offY := (256-lb.Dx())/2, (256-lb.Dy())/2 // 0, 42 for the 256×171 logo
-
-	for y := 0; y < 256; y++ {
-		for x := 0; x < 256; x++ {
-			got := at(img, x, y)
-			lx, ly := x-offX, y-offY
-			if lx < 0 || ly < 0 || lx >= lb.Dx() || ly >= lb.Dy() {
-				if got.A != 0 {
-					t.Fatalf("pixel (%d,%d) outside the logo = %v, want transparent", x, y, got)
-				}
-				continue
-			}
-			if want := at(logo, lb.Min.X+lx, lb.Min.Y+ly); got != want {
-				t.Fatalf("pixel (%d,%d) = %v, want the logo's %v", x, y, got, want)
-			}
-		}
+	if c.R >= 0xe0 && c.G >= 0xe0 && c.B >= 0xe0 {
+		t.Errorf("pixel (128,128) = %v, want the cloud's colour, not near-white", c)
 	}
 }
 

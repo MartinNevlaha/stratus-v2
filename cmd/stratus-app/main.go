@@ -218,6 +218,9 @@ func runApp(hidden bool) error {
 		MinHeight: 600,
 		URL:       "http://" + ln.Addr().String() + "/?t=" + token,
 		Hidden:    hidden,
+		// The page's background, so the window does not flash white before
+		// the page paints.
+		BackgroundColour: application.NewRGB(0x0d, 0x11, 0x17),
 	})
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		window.Hide() // the app stays in the tray
