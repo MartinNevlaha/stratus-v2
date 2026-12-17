@@ -178,11 +178,11 @@ export async function transcribeAudio(blob: Blob, filename = 'recording.wav'): P
   return res.json()
 }
 
-// Terminal image upload
-export async function uploadTerminalImage(blob: Blob, filename: string): Promise<{ path: string; filename: string }> {
+// Terminal file upload (any type; the server answers the stored absolute path)
+export async function uploadTerminalFile(file: Blob, filename: string): Promise<{ path: string; filename: string }> {
   const form = new FormData()
-  form.append('image', blob, filename)
-  const res = await fetch(BASE + '/terminal/upload-image', { method: 'POST', body: form })
+  form.append('file', file, filename)
+  const res = await fetch(BASE + '/terminal/upload', { method: 'POST', body: form })
   if (!res.ok) throw new Error(`Upload error: ${res.status}`)
   return res.json()
 }

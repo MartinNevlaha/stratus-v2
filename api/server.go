@@ -346,7 +346,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/llm/test", s.handleTestLLM)
 
 	// Terminal
-	mux.HandleFunc("POST /api/terminal/upload-image", s.handleTerminalUploadImage)
+	mux.HandleFunc("POST /api/terminal/upload", s.terminalUploadHandler("file"))
+	mux.HandleFunc("POST /api/terminal/upload-image", s.terminalUploadHandler("image"))
 	mux.HandleFunc("GET /api/terminals", s.handleListTerminals)
 	mux.HandleFunc("POST /api/terminals", s.handleCreateTerminal)
 	mux.HandleFunc("GET /api/terminals/preflight", s.handleTerminalPreflight)

@@ -5,7 +5,8 @@
   import '@xterm/xterm/css/xterm.css'
   import SttButton from './SttButton.svelte'
   import ImageUploadToast from './ImageUploadToast.svelte'
-  import { uploadTerminalImage } from '$lib/api'
+  import { uploadTerminalFile } from '$lib/api'
+  import { shellQuote } from '$lib/fileDrop'
   import { appState } from '$lib/store'
   import { sanitizeTerminalPayload } from '$lib/ui'
   import { readClipboard, writeClipboard } from '$lib/embed'
@@ -120,18 +121,21 @@
     fitTimer = setTimeout(() => fitAndNotify(), 80)
   }
 
-  async function handleImageUpload(blob: Blob, filename: string) {
-    if (uploading) return
+  // Upload the files one after another, then type their quoted paths into the
+  // terminal. If any upload fails nothing is typed.
+  async function handleFileUpload(files: Array<{ file: Blob; name: string }>) {
+    if (uploading || files.length === 0) return
     uploading = true
     try {
-      const result = await uploadTerminalImage(blob, filename)
+      const stored: Array<{ path: string; filename: string }> = []
+      for (const f of files) stored.push(await uploadTerminalFile(f.file, f.name))
       if (canSend()) {
         autoScroll = true
-        send('input', { id, data: result.path })
+        send('input', { id, data: stored.map((r) => shellQuote(r.path)).join(' ') + ' ' })
       }
-      toastMessage = `Image: ${result.path}`
+      toastMessage = stored.length === 1 ? `Súbor: ${stored[0].filename}` : `Súbory: ${stored.length}`
     } catch (e) {
-      toastMessage = `Upload failed: ${e instanceof Error ? e.message : 'unknown error'}`
+      toastMessage = `Nahranie zlyhalo: ${e instanceof Error ? e.message : 'unknown error'}`
     } finally {
       uploading = false
     }
@@ -338,7 +342,7 @@
           const blob = item.getAsFile()
           if (blob) {
             const ext = item.type.split('/')[1] || 'png'
-            await handleImageUpload(blob, `paste.${ext}`)
+            await handleFileUpload([{ file: blob, name: `paste.${ext}` }])
           }
           return
         }
@@ -346,7 +350,7 @@
     }
     container.addEventListener('paste', onPaste)
 
-    // Drag-and-drop image handling.
+    // Drag-and-drop of files of any type.
     const onDragOver = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes('Files')) {
         e.preventDefault()
@@ -363,12 +367,7 @@
       dragOver = false
       const files = e.dataTransfer?.files
       if (!files?.length) return
-      const file = files[0]
-      if (!file.type.startsWith('image/')) {
-        toastMessage = 'Only image files are supported'
-        return
-      }
-      await handleImageUpload(file, file.name)
+      await handleFileUpload(Array.from(files, (file) => ({ file, name: file.name })))
     }
     container.addEventListener('dragover', onDragOver)
     container.addEventListener('dragleave', onDragLeave)
@@ -479,7 +478,7 @@
       {connected ? '● Connected' : '○ Disconnected'}
     </span>
     {#if uploading}
-      <span class="upload-status">Uploading image...</span>
+      <span class="upload-status">Nahrávam…</span>
     {/if}
     {#if error}
       <span class="error">{error}</span>

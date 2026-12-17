@@ -32,6 +32,9 @@ vi.mock('@xterm/xterm', () => ({
 }))
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }))
 
+const api = vi.hoisted(() => ({ uploadTerminalFile: vi.fn() }))
+vi.mock('$lib/api', async (importOriginal) => ({ ...(await importOriginal<object>()), uploadTerminalFile: api.uploadTerminalFile }))
+
 import Terminal from './Terminal.svelte'
 
 class FakeWebSocket {
@@ -63,6 +66,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  api.uploadTerminalFile.mockReset()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -158,6 +162,103 @@ it('should say whether sendKeys sent the data', async () => {
     ws.readyState = 3
     expect(app.sendKeys('\x1b[Z')).toBe(false)
     expect(ws.sentOfType('input')).toHaveLength(1)
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+// jsdom has no DragEvent or DataTransfer.
+function dropFiles(target: HTMLElement, files: File[]) {
+  const e = new Event('drop', { bubbles: true, cancelable: true })
+  Object.defineProperty(e, 'dataTransfer', { value: { types: ['Files'], files } })
+  target.querySelector('.terminal-container')!.dispatchEvent(e)
+  return e
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 0))
+
+it('should upload dropped files and type their quoted paths', async () => {
+  const { target, app, ws } = setup()
+  try {
+    api.uploadTerminalFile
+      .mockResolvedValueOnce({ path: '/u/a/b.png', filename: 'b.png' })
+      .mockResolvedValueOnce({ path: '/u/c/d e.pdf', filename: 'd e.pdf' })
+    const a = new File(['a'], 'b.png', { type: 'image/png' })
+    const b = new File(['b'], 'd e.pdf', { type: 'application/pdf' })
+    const e = dropFiles(target, [a, b])
+    expect(e.defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(ws.sentOfType('input')).toHaveLength(1))
+    expect(api.uploadTerminalFile.mock.calls.map((c) => c[1])).toEqual(['b.png', 'd e.pdf'])
+    expect(ws.sentOfType('input')).toEqual([{ type: 'input', data: { id: 't1', data: "/u/a/b.png '/u/c/d e.pdf' " } }])
+    flushSync()
+    expect(target.textContent).toContain('Súbory: 2')
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should type nothing when an upload fails', async () => {
+  const { target, app, ws } = setup()
+  try {
+    api.uploadTerminalFile
+      .mockResolvedValueOnce({ path: '/u/a/b.png', filename: 'b.png' })
+      .mockRejectedValueOnce(new Error('Upload error: 413'))
+    dropFiles(target, [new File(['a'], 'b.png'), new File(['b'], 'big.bin')])
+    await vi.waitFor(() => expect(api.uploadTerminalFile).toHaveBeenCalledTimes(2))
+    await settle()
+    flushSync()
+    expect(target.textContent).toContain('Nahranie zlyhalo: Upload error: 413')
+    expect(ws.sentOfType('input')).toEqual([])
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should accept a dropped PDF', async () => {
+  const { target, app, ws } = setup()
+  try {
+    api.uploadTerminalFile.mockResolvedValueOnce({ path: '/u/x/spec.pdf', filename: 'spec.pdf' })
+    dropFiles(target, [new File(['%PDF'], 'spec.pdf', { type: 'application/pdf' })])
+    await vi.waitFor(() => expect(ws.sentOfType('input')).toHaveLength(1))
+    flushSync()
+    expect(target.textContent).toContain('Súbor: spec.pdf')
+    expect(target.textContent).not.toContain('Only image files')
+    expect(ws.sentOfType('input')[0].data.data).toBe('/u/x/spec.pdf ')
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should show Nahrávam… and ignore a second drop while an upload runs', async () => {
+  const { target, app, ws } = setup()
+  try {
+    let finish!: (v: { path: string; filename: string }) => void
+    api.uploadTerminalFile.mockReturnValueOnce(new Promise((r) => { finish = r }))
+    dropFiles(target, [new File(['a'], 'a.txt')])
+    flushSync()
+    expect(target.textContent).toContain('Nahrávam…')
+    dropFiles(target, [new File(['b'], 'b.txt')])
+    expect(api.uploadTerminalFile).toHaveBeenCalledTimes(1)
+    finish({ path: '/u/a/a.txt', filename: 'a.txt' })
+    await vi.waitFor(() => expect(ws.sentOfType('input')).toHaveLength(1))
+    flushSync()
+    expect(target.textContent).not.toContain('Nahrávam…')
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should upload a pasted image as paste.<subtype> and type its path', async () => {
+  const { target, app, ws } = setup()
+  try {
+    api.uploadTerminalFile.mockResolvedValueOnce({ path: '/u/p/paste.png', filename: 'paste.png' })
+    const blob = new File(['img'], 'image.png', { type: 'image/png' })
+    const e = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(e, 'clipboardData', { value: { items: [{ type: 'image/png', getAsFile: () => blob }] } })
+    target.querySelector('.terminal-container')!.dispatchEvent(e)
+    await vi.waitFor(() => expect(ws.sentOfType('input')).toHaveLength(1))
+    expect(api.uploadTerminalFile.mock.calls[0][1]).toBe('paste.png')
+    expect(ws.sentOfType('input')[0].data.data).toBe('/u/p/paste.png ')
   } finally {
     await unmount(app as never)
   }
