@@ -97,10 +97,11 @@ func TestStoreAwait_TimeoutSaysTimedOut(t *testing.T) {
 
 func TestStoreAnnotateRelease_SetsKind(t *testing.T) {
 	s := newStore()
-	p := s.OpenPermission("s1", "", "t1", "Bash", "git push")
-	s.AnnotateRelease(p.ID, release.Push)
-	s.AnnotateRelease("nope", release.Push) // must not panic
-	if got := s.List()[0].ReleaseKind; got != "push" {
-		t.Errorf("release kind = %q, want push", got)
+	p := s.OpenPermission("s1", "", "t1", "Bash", "git merge x && git push")
+	s.AnnotateRelease(p.ID, release.Push, []release.Kind{release.MergeMain, release.Push})
+	s.AnnotateRelease("nope", release.Push, nil) // must not panic
+	got := s.List()[0]
+	if got.ReleaseKind != "push" || len(got.ReleaseKinds) != 2 || got.ReleaseKinds[0] != "merge-main" || got.ReleaseKinds[1] != "push" {
+		t.Errorf("release kind = %q, kinds %v; want push of [merge-main push]", got.ReleaseKind, got.ReleaseKinds)
 	}
 }

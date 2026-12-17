@@ -74,12 +74,7 @@ func (s *Server) handleReleaseCheck(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var pending []release.Kind
-	for _, k := range kinds {
-		if f == nil || !hasGrant(f, k) {
-			pending = append(pending, k)
-		}
-	}
+	pending := pendingKinds(f, kinds)
 	verdict := map[string]string{"decision": "ask", "reason": "", "wait_id": ""}
 	switch {
 	case len(pending) == 0:
@@ -143,6 +138,17 @@ func (s *Server) handleReleaseRecord(w http.ResponseWriter, r *http.Request) {
 func hasGrant(f *flow.Flow, kind release.Kind) bool {
 	_, ok := f.ReleaseGrants[kind]
 	return ok
+}
+
+// pendingKinds returns the kinds the flow has not granted, in order; all of them without a flow.
+func pendingKinds(f *flow.Flow, kinds []release.Kind) []release.Kind {
+	var pending []release.Kind
+	for _, k := range kinds {
+		if f == nil || !hasGrant(f, k) {
+			pending = append(pending, k)
+		}
+	}
+	return pending
 }
 
 // POST /api/flows/{id}/release-grant lets the flow's release commands of one kind through

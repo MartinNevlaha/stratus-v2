@@ -77,7 +77,14 @@
 
   const release = () => run(() => releaseWait(wait.id))
 
-  const ONCE_ONLY = 'Povolené raz; povolenie do konca flow sa neuložilo, flow už skončil.'
+  const ONCE_FLOW_ENDED = 'Povolené raz; povolenie do konca flow sa neuložilo, flow už skončil.'
+  const ONCE_NOT_SAVED = 'Povolené raz; povolenie do konca flow sa nepodarilo uložiť.'
+
+  // The status of a failed request ("<status> <body>"); 0 when it did not reach the server.
+  function statusOf(e: unknown): number {
+    const m = (e instanceof Error ? e.message : String(e)).match(/^(\d{3}) /)
+    return m ? Number(m[1]) : 0
+  }
 
   async function decide(decision: 'once' | 'flow' | 'deny') {
     busy = true
@@ -87,16 +94,18 @@
       // Stay busy, like run: the card goes away with the next refresh.
     } catch (e) {
       const msg = messageOf(e)
-      if (msg.startsWith('wait is not held')) {
+      const status = statusOf(e)
+      if (status === 404 || msg.startsWith('wait is not held')) {
         decideEnded = true
         refreshDashboard()
-      } else if (msg.startsWith('the command is allowed once; the flow grant was not saved')) {
+      } else if (msg.startsWith('the command is allowed once')) {
         // The command went through once, so the card stays busy; the toast outlives the card.
-        error = ONCE_ONLY
-        pushToast('warn', ONCE_ONLY)
+        error = msg.startsWith('the command is allowed once; the flow grant was not saved') ? ONCE_FLOW_ENDED : ONCE_NOT_SAVED
+        pushToast('warn', error)
       } else {
         error = msg
-        busy = false
+        // Only a server failure or a lost connection may go better on a retry.
+        busy = status !== 0 && status < 500
       }
     }
   }
@@ -123,6 +132,9 @@
         <div class="actions">
           <button class="send" disabled={busy} onclick={grant}>Povoliť do konca flow</button>
         </div>
+        {#if (wait.release_kinds?.length ?? 0) > 1}
+          <div class="hint">Do konca flow sa povolí: {releaseLabel(wait.release_kind ?? '')}</div>
+        {/if}
       {/if}
       <div class="note">Túto žiadosť povoľ v termináli; ďalšie pôjdu bez pýtania.</div>
     {:else}

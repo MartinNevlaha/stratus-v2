@@ -26,9 +26,11 @@ func AgentActivity(event HookEvent) Decision {
 	}
 	// AskUserQuestion is asked through its own wait (PreToolUse); a permission card would duplicate it.
 	if event.HookEventName == "PermissionRequest" && event.SessionID != "" && event.ToolName != "AskUserQuestion" {
+		// detail is cut for the card; the server finds release commands in the full command.
+		command, _ := event.ToolInput["command"].(string)
 		postJSON(client, "/api/waits/permissions", map[string]any{
 			"session_id": event.SessionID, "agent_id": event.AgentID, "terminal_id": os.Getenv("STRATUS_TERMINAL_ID"),
-			"tool_name": event.ToolName, "detail": toolSummary(event),
+			"tool_name": event.ToolName, "detail": toolSummary(event), "command": command,
 		})
 	}
 	if payload, ok := flowObservation(event); ok {

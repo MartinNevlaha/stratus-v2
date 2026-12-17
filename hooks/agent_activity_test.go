@@ -425,8 +425,35 @@ func TestAgentActivity_PermissionRequestOpensWait(t *testing.T) {
 	}
 	b := got[0].body
 	if b["session_id"] != "s1" || b["agent_id"] != "a1" || b["terminal_id"] != "lead-1" ||
-		b["tool_name"] != "Bash" || b["detail"] != "rm -rf build" {
+		b["tool_name"] != "Bash" || b["detail"] != "rm -rf build" || b["command"] != "rm -rf build" {
 		t.Errorf("body = %v", b)
+	}
+}
+
+func TestAgentActivity_PermissionRequestSendsTheFullCommand(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/waits/permissions" {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+
+	command := strings.Repeat("echo krok; ", 26) + "git push origin feature"
+	AgentActivity(HookEvent{HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "Bash",
+		ToolInput: map[string]any{"command": command}})
+
+	if body["command"] != command {
+		t.Errorf("command = %v, want the full command", body["command"])
+	}
+	if d, _ := body["detail"].(string); len(d) != maxToolSummary {
+		t.Errorf("detail has %d characters, want the %d-character summary", len(d), maxToolSummary)
 	}
 }
 

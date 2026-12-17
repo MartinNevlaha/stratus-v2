@@ -333,22 +333,58 @@ it('should say the command is allowed once when the flow grant was not saved', a
   } finally { await cleanup() }
 })
 
-it('should show other decide errors and enable the buttons again', async () => {
-  decideWait.mockRejectedValue(new Error('409 {"error":"the wait belongs to no flow; decide once or deny"}'))
+it('should show the request as ended and refresh when the wait is gone', async () => {
+  decideWait.mockRejectedValue(new Error('404 {"error":"wait not found"}'))
+  const { target, cleanup } = render(releaseWaitOf())
+  try {
+    byText<HTMLButtonElement>(target, 'button', 'Povoliť raz').click()
+    await settle()
+    expect(target.textContent).toContain('Žiadosť už skončila.')
+    expect([...target.querySelectorAll<HTMLButtonElement>('button')].filter(b => !b.disabled && b.textContent !== 'Otvoriť terminál')).toEqual([])
+    expect(target.querySelector('[role=alert]')).toBeNull()
+    expect(refreshDashboard).toHaveBeenCalled()
+  } finally { await cleanup() }
+})
+
+it('should say the command is allowed once and keep the buttons disabled when saving the flow grant failed', async () => {
+  decideWait.mockRejectedValue(new Error('500 {"error":"the command is allowed once; saving the flow grant failed"}'))
   const { target, cleanup } = render(releaseWaitOf())
   try {
     byText<HTMLButtonElement>(target, 'button', 'Povoliť do konca flow').click()
     await settle()
-    expect(target.querySelector('[role=alert]')?.textContent).toBe('the wait belongs to no flow; decide once or deny')
-    expect(byText<HTMLButtonElement>(target, 'button', 'Povoliť raz').disabled).toBe(false)
-    expect(refreshDashboard).not.toHaveBeenCalled()
+    const text = 'Povolené raz; povolenie do konca flow sa nepodarilo uložiť.'
+    expect(target.querySelector('[role=alert]')?.textContent).toBe(text)
+    expect(pushToast).toHaveBeenCalledWith('warn', text)
+    expect(byText<HTMLButtonElement>(target, 'button', 'Povoliť raz').disabled).toBe(true)
   } finally { await cleanup() }
+})
+
+it('should show other decide errors and enable the buttons again only when a retry can help', async () => {
+  const cases: [Error, string, boolean][] = [
+    [new Error('500 {"error":"decide failed"}'), 'decide failed', true],
+    [new TypeError('Failed to fetch'), 'Failed to fetch', true],
+    [new Error('409 {"error":"the wait belongs to no flow; decide once or deny"}'), 'the wait belongs to no flow; decide once or deny', false],
+    [new Error('400 {"error":"invalid body: unexpected EOF"}'), 'invalid body: unexpected EOF', false],
+  ]
+  for (const [err, message, enabled] of cases) {
+    decideWait.mockRejectedValueOnce(err)
+    const { target, cleanup } = render(releaseWaitOf())
+    try {
+      byText<HTMLButtonElement>(target, 'button', 'Povoliť do konca flow').click()
+      await settle()
+      expect(target.querySelector('[role=alert]')?.textContent).toBe(message)
+      for (const label of ['Povoliť raz', 'Povoliť do konca flow', 'Zamietnuť']) {
+        expect(byText<HTMLButtonElement>(target, 'button', label).disabled, `${message}: ${label}`).toBe(!enabled)
+      }
+    } finally { await cleanup() }
+  }
+  expect(refreshDashboard).not.toHaveBeenCalled()
 })
 
 function releasePermission(over: Partial<Wait> = {}): Wait {
   return makeWait({
     kind: 'permission', tool_name: 'Bash', detail: 'git push', questions: undefined, state: 'terminal',
-    flow_id: 'f1', flow_title: 'Môj flow', release_kind: 'push', ...over,
+    flow_id: 'f1', flow_title: 'Môj flow', release_kind: 'push', release_kinds: ['push'], ...over,
   })
 }
 
@@ -364,6 +400,15 @@ it('should grant the release kind of a permission request until the flow ends', 
     expect(target.textContent).not.toContain('Povoliť do konca flow')
     expect(target.textContent).toContain('Túto žiadosť povoľ v termináli; ďalšie pôjdu bez pýtania.')
   } finally { await cleanup() }
+})
+
+it('should name the kind a grant covers when the command has several kinds', async () => {
+  const several = render(releasePermission({ release_kinds: ['merge-main', 'push'] }))
+  const one = render(releasePermission({ release_kinds: ['push'] }))
+  try {
+    expect(several.target.textContent).toContain('Do konca flow sa povolí: push')
+    expect(one.target.textContent).not.toContain('Do konca flow sa povolí')
+  } finally { await several.cleanup(); await one.cleanup() }
 })
 
 it('should show the server message when the grant fails', async () => {

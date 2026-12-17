@@ -81,20 +81,21 @@ func (s *Server) closeWaitsForEvent(event, sessionID, agentID, toolName string) 
 	}
 }
 
-// annotateWithFlow records the session's running flow (id and title) on a wait. Best effort:
-// a failed lookup only leaves the wait without a flow.
-func (s *Server) annotateWithFlow(waitID, sessionID string) {
+// annotateWithFlow records the session's running flow (id and title) on a wait and returns
+// it. Best effort: a failed lookup only leaves the wait without a flow.
+func (s *Server) annotateWithFlow(waitID, sessionID string) *flow.Flow {
 	if s.flows == nil {
-		return
+		return nil
 	}
 	f, err := s.flows.RunningForSession(sessionID)
 	if err != nil {
 		log.Printf("waits: flow of session %s: %v", sessionID, err)
-		return
+		return nil
 	}
 	if f != nil {
 		s.waits.Annotate(waitID, f.ID, f.Title)
 	}
+	return f
 }
 
 // GET /api/waits
@@ -145,7 +146,8 @@ func (s *Server) handleOpenPermission(w http.ResponseWriter, r *http.Request) {
 		AgentID    string `json:"agent_id"`
 		TerminalID string `json:"terminal_id"`
 		ToolName   string `json:"tool_name"`
-		Detail     string `json:"detail"`
+		Detail     string `json:"detail"`  // the start of the command, shown on the card
+		Command    string `json:"command"` // the full Bash command
 	}
 	if err := decodeBody(r, &in); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
@@ -160,10 +162,14 @@ func (s *Server) handleOpenPermission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wait := s.waits.OpenPermission(in.SessionID, in.AgentID, in.TerminalID, in.ToolName, in.Detail)
-	s.annotateWithFlow(wait.ID, in.SessionID)
+	f := s.annotateWithFlow(wait.ID, in.SessionID)
 	if in.ToolName == "Bash" {
-		if kind, _ := release.Detect(in.Detail, flow.GitBranch(s.projectRoot), s.deployCommands()); kind != "" {
-			s.waits.AnnotateRelease(wait.ID, kind)
+		if kinds := release.DetectAll(in.Command, flow.GitBranch(s.projectRoot), s.deployCommands()); len(kinds) > 0 {
+			var kind release.Kind
+			if pending := pendingKinds(f, kinds); len(pending) > 0 {
+				kind = pending[0]
+			}
+			s.waits.AnnotateRelease(wait.ID, kind, kinds)
 		}
 	}
 	w.WriteHeader(http.StatusCreated)

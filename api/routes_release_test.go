@@ -374,32 +374,81 @@ func TestReleaseRecord_WritesHistory(t *testing.T) {
 	}
 }
 
-func TestPermissionWait_GetsReleaseKind(t *testing.T) {
-	s, h := releaseTestServer(t)
-	s.cfg.Release.DeployCommands = []string{"make release"}
+// onMain makes the server's project a checkout of main.
+func onMain(t *testing.T, s *Server) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Join(s.projectRoot, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(s.projectRoot, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ tool, detail, want string }{
+}
+
+// openPermission posts a permission request of session s1 and returns its wait.
+func openPermission(t *testing.T, s *Server, h http.Handler, tool, detail, command string) waits.Wait {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"session_id": "s1", "tool_name": tool, "detail": detail, "command": command})
+	w := doWait(h, "POST", "/api/waits/permissions", string(body))
+	var out struct{ ID string }
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusCreated {
+		t.Fatalf("open permission = %d %s", w.Code, w.Body.String())
+	}
+	got, ok := s.waits.Get(out.ID)
+	if !ok {
+		t.Fatalf("permission wait %s is not open", out.ID)
+	}
+	return got
+}
+
+func TestPermissionWait_GetsReleaseKind(t *testing.T) {
+	s, h := releaseTestServer(t)
+	s.cfg.Release.DeployCommands = []string{"make release"}
+	onMain(t, s)
+	for _, c := range []struct{ tool, command, want string }{
 		{"Bash", "git push origin feature", "push"},
 		{"Bash", "git merge feature", "merge-main"},
 		{"Bash", "make release VERSION=1", "deploy"},
 		{"Bash", "ls -la", ""},
 		{"Write", "git push", ""},
 	} {
-		body := `{"session_id":"s1","tool_name":"` + c.tool + `","detail":"` + c.detail + `"}`
-		w := doWait(h, "POST", "/api/waits/permissions", body)
-		var out struct{ ID string }
-		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusCreated {
-			t.Fatalf("open permission = %d %s", w.Code, w.Body.String())
+		got := openPermission(t, s, h, c.tool, c.command, c.command)
+		if got.ReleaseKind != c.want {
+			t.Errorf("%s %q: release kind = %q, want %q", c.tool, c.command, got.ReleaseKind, c.want)
 		}
-		got, ok := s.waits.Get(out.ID)
-		if !ok || got.ReleaseKind != c.want {
-			t.Errorf("%s %q: release kind = %q, want %q", c.tool, c.detail, got.ReleaseKind, c.want)
-		}
+	}
+}
+
+func TestPermissionWait_DetectsKindPastTheSummaryCut(t *testing.T) {
+	s, h := releaseTestServer(t)
+	command := strings.Repeat("echo krok; ", 26) + "git push origin feature"
+	if len(command) < 300 {
+		t.Fatalf("command has %d characters, want at least 300", len(command))
+	}
+	got := openPermission(t, s, h, "Bash", command[:160], command)
+	if got.ReleaseKind != "push" || strings.Join(got.ReleaseKinds, ",") != "push" {
+		t.Errorf("release kind = %q, kinds %v; want push from the full command", got.ReleaseKind, got.ReleaseKinds)
+	}
+}
+
+func TestPermissionWait_ReleaseKindIsFirstNotGranted(t *testing.T) {
+	s, h := releaseTestServer(t)
+	onMain(t, s)
+	f := startFlow(t, s, "Vydanie", "s1")
+	if _, err := s.flows.GrantRelease(f.ID, release.MergeMain); err != nil {
+		t.Fatal(err)
+	}
+	const command = "git merge feature && git push origin main"
+	got := openPermission(t, s, h, "Bash", command, command)
+	if got.ReleaseKind != "push" || strings.Join(got.ReleaseKinds, ",") != "merge-main,push" {
+		t.Errorf("merge granted: release kind = %q, kinds %v; want push of merge-main,push", got.ReleaseKind, got.ReleaseKinds)
+	}
+	if _, err := s.flows.GrantRelease(f.ID, release.Push); err != nil {
+		t.Fatal(err)
+	}
+	got = openPermission(t, s, h, "Bash", command, command)
+	if got.ReleaseKind != "" || strings.Join(got.ReleaseKinds, ",") != "merge-main,push" {
+		t.Errorf("all granted: release kind = %q, kinds %v; want no kind to grant", got.ReleaseKind, got.ReleaseKinds)
 	}
 }
 

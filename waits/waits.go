@@ -187,17 +187,13 @@ func (s *Store) OpenPermission(sessionID, agentID, terminalID, toolName, detail 
 // window: once, flow (until the flow ends) or deny. kinds are the release kinds of
 // the command; kind is the one a "flow" decision grants.
 func (s *Store) OpenRelease(sessionID, agentID, terminalID string, kind release.Kind, kinds []release.Kind, command string) Wait {
-	names := make([]string, len(kinds))
-	for i, k := range kinds {
-		names[i] = string(k)
-	}
 	return s.add(Wait{
 		Kind:         KindRelease,
 		SessionID:    sessionID,
 		AgentID:      agentID,
 		TerminalID:   terminalID,
 		ReleaseKind:  string(kind),
-		ReleaseKinds: names,
+		ReleaseKinds: kindNames(kinds),
 		Command:      truncateRunes(command, maxDetailRunes),
 		State:        StateHeld,
 	})
@@ -248,12 +244,24 @@ func (s *Store) Annotate(id, flowID, flowTitle string) {
 	}
 }
 
-// AnnotateRelease records that a wait (a permission request) is about a release command.
-func (s *Store) AnnotateRelease(id string, kind release.Kind) {
+// kindNames turns release kinds into the strings a Wait carries.
+func kindNames(kinds []release.Kind) []string {
+	names := make([]string, len(kinds))
+	for i, k := range kinds {
+		names[i] = string(k)
+	}
+	return names
+}
+
+// AnnotateRelease records that a wait (a permission request) is about a release command
+// of the given kinds; kind is the one a flow grant from the wait would cover, empty when
+// the flow has granted them all.
+func (s *Store) AnnotateRelease(id string, kind release.Kind, kinds []release.Kind) {
 	s.mu.Lock()
 	e, ok := s.entries[id]
 	if ok {
 		e.wait.ReleaseKind = string(kind)
+		e.wait.ReleaseKinds = kindNames(kinds)
 	}
 	fn := s.onChange
 	visible := ok && !e.answered
