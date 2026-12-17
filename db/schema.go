@@ -378,4 +378,24 @@ CREATE TABLE IF NOT EXISTS claude_sessions (
     updated_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_claude_sessions_terminal ON claude_sessions(terminal_id);
+
+CREATE TABLE IF NOT EXISTS flows (
+    id           TEXT PRIMARY KEY,
+    status       TEXT NOT NULL DEFAULT 'running',
+    lead_session TEXT NOT NULL DEFAULT '',
+    plan_rel     TEXT NOT NULL DEFAULT '',
+    design_rel   TEXT NOT NULL DEFAULT '',
+    state_json   TEXT NOT NULL DEFAULT '{}',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_flows_status ON flows(status);
+
+CREATE TABLE IF NOT EXISTS flow_sessions (
+    flow_id     TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    attached_at TEXT NOT NULL,
+    PRIMARY KEY (flow_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_flow_sessions_session ON flow_sessions(session_id);
 `
