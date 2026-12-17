@@ -16,6 +16,7 @@ type HookEvent struct {
 	SessionID     string         `json:"session_id"`
 	Cwd           string         `json:"cwd,omitempty"`
 	ToolName      string         `json:"tool_name,omitempty"`
+	ToolUseID     string         `json:"tool_use_id,omitempty"`
 	ToolInput     map[string]any `json:"tool_input,omitempty"`
 	AgentID       string         `json:"agent_id,omitempty"`
 	AgentType     string         `json:"agent_type,omitempty"`

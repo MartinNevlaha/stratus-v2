@@ -6,11 +6,11 @@ import (
 	"strings"
 )
 
-// gitBranch returns the branch checked out in root, or "" when HEAD is
+// GitBranch returns the branch checked out in root, or "" when HEAD is
 // detached or cannot be read. It only reads files. root/.git is a directory,
 // or a file "gitdir: <dir>" (a linked worktree) whose relative dir is taken
 // from root; HEAD of that git dir holds "ref: refs/heads/<name>".
-func gitBranch(root string) string {
+func GitBranch(root string) string {
 	gitDir := filepath.Join(root, ".git")
 	fi, err := os.Stat(gitDir)
 	if err != nil {

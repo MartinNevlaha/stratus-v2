@@ -687,7 +687,7 @@ func setWorktree(f *Flow, path, rel string) {
 	if root == "" {
 		return
 	}
-	f.Worktree, f.Branch = filepath.FromSlash(root), gitBranch(filepath.FromSlash(root))
+	f.Worktree, f.Branch = filepath.FromSlash(root), GitBranch(filepath.FromSlash(root))
 }
 
 // followLedger catches ledger changes between the ledger's own events: a

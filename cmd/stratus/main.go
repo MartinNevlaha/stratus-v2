@@ -567,6 +567,7 @@ func cmdHook() {
 // registers each of them with Claude Code.
 var hookHandlers = map[string]hooks.Handler{
 	"phase_guard":    hooks.PhaseGuard,
+	"agent_guard":    hooks.AgentGuard,
 	"watcher":        hooks.Watcher,
 	"session_start":  hooks.SessionStart,
 	"agent_activity": hooks.AgentActivity,
@@ -724,6 +725,7 @@ Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`
 
 	const ccHooks = `Hooks registered by the stratus plugin (.claude/skills/stratus/hooks/hooks.json):
   PreToolUse  phase_guard     — holds the role agents to rule 2 (plan: docs, review: nothing, diagnose: own worktree)
+  PreToolUse  agent_guard     — checks every role agent launch (difficulty, model, effort, plan) against the Stratus roles table
   PostToolUse watcher         — queues modified files for vexor reindexing
   SessionStart session_start  — registers the session and tells it how Stratus flows work
   UserPromptSubmit, PostToolUse inbox — delivers messages from other agent sessions

@@ -1,0 +1,129 @@
+package hooks
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+)
+
+func agentEvent(tool, subagent string) HookEvent {
+	return HookEvent{
+		HookEventName: "PreToolUse", SessionID: "s1", ToolUseID: "tu1", ToolName: tool,
+		ToolInput: map[string]any{"subagent_type": subagent, "prompt": "Úloha 2", "model": "sonnet", "effort": "high"},
+	}
+}
+
+// checkServer fakes POST /api/roles/check with the given status and body.
+func checkServer(t *testing.T, status int, body string, posted *map[string]any, calls *int32) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls != nil {
+			atomic.AddInt32(calls, 1)
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/api/roles/check" {
+			http.NotFound(w, r)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if posted != nil {
+			_ = json.Unmarshal(raw, posted)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestAgentGuard_AllowPassesThrough(t *testing.T) {
+	var posted map[string]any
+	srv := checkServer(t, 200, `{"allow":true,"reason":""}`, &posted, nil)
+
+	got := agentGuard(agentEvent("Agent", "implementacia"), srv.URL, &http.Client{})
+
+	if !got.Continue {
+		t.Fatalf("decision = %+v, want allow", got)
+	}
+	want := map[string]any{"session_id": "s1", "tool_use_id": "tu1", "subagent_type": "implementacia",
+		"model": "sonnet", "effort": "high", "prompt": "Úloha 2"}
+	for k, v := range want {
+		if posted[k] != v {
+			t.Errorf("posted[%q] = %v, want %v", k, posted[k], v)
+		}
+	}
+}
+
+func TestAgentGuard_LegacyTaskToolIsChecked(t *testing.T) {
+	t.Setenv("STRATUS_PORT", "1") // the denial audit must not reach a real server
+	var calls int32
+	srv := checkServer(t, 200, `{"allow":false,"reason":"nie"}`, nil, &calls)
+
+	got := agentGuard(agentEvent("Task", "kontrola"), srv.URL, &http.Client{})
+
+	if got.Continue || calls != 1 {
+		t.Fatalf("decision = %+v after %d calls, want a block after one", got, calls)
+	}
+}
+
+func TestAgentGuard_DenyBlocksWithServerReason(t *testing.T) {
+	t.Setenv("STRATUS_PORT", "1") // the denial audit must not reach a real server
+	srv := checkServer(t, 200, `{"allow":false,"reason":"Model musí byť opus."}`, nil, nil)
+
+	got := agentGuard(agentEvent("Agent", "implementacia"), srv.URL, &http.Client{})
+
+	if got.Continue || got.Reason != "Model musí byť opus." {
+		t.Fatalf("decision = %+v, want a block with the server's reason", got)
+	}
+	recs := readDenialLog(t, stratusDataDir())
+	if last := recs[len(recs)-1]; last["hook"] != "agent_guard" || last["reason"] != "Model musí byť opus." {
+		t.Fatalf("denial record = %v, want agent_guard with the reason", last)
+	}
+}
+
+func TestAgentGuard_ServerDownBlocks(t *testing.T) {
+	t.Setenv("STRATUS_PORT", "1") // the denial audit must not reach a real server
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+
+	got := agentGuard(agentEvent("Agent", "implementacia"), url, &http.Client{})
+
+	if got.Continue || got.Reason != agentGuardDownText {
+		t.Fatalf("decision = %+v, want a block with the server-down text", got)
+	}
+}
+
+func TestAgentGuard_ErrorStatusBlocks(t *testing.T) {
+	t.Setenv("STRATUS_PORT", "1") // the denial audit must not reach a real server
+	for _, status := range []int{400, 500} {
+		srv := checkServer(t, status, `{"error":"x"}`, nil, nil)
+
+		got := agentGuard(agentEvent("Agent", "implementacia"), srv.URL, &http.Client{})
+
+		if got.Continue || got.Reason != agentGuardDownText {
+			t.Errorf("status %d: decision = %+v, want a block with the server-down text", status, got)
+		}
+	}
+}
+
+func TestAgentGuard_NonRoleAgentMakesNoRequest(t *testing.T) {
+	var calls int32
+	srv := checkServer(t, 200, `{"allow":false,"reason":"x"}`, nil, &calls)
+
+	for _, ev := range []HookEvent{
+		agentEvent("Agent", "general-purpose"),
+		agentEvent("Agent", ""),
+		agentEvent("Bash", "implementacia"),
+		{ToolName: "Agent"},
+	} {
+		if got := agentGuard(ev, srv.URL, &http.Client{}); !got.Continue {
+			t.Errorf("event %+v: decision = %+v, want allow", ev, got)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("%d requests, want none", calls)
+	}
+}
