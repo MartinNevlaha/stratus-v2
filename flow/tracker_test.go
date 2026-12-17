@@ -413,9 +413,9 @@ func TestTrackerObserve_SkillStartsStep(t *testing.T) {
 	}
 }
 
-func TestTrackerObserve_SkillWithoutFlowCreatesOne(t *testing.T) {
+func TestTrackerObserve_WritingPlansWithoutFlowCreatesFlow(t *testing.T) {
 	tr, s, _, _ := newTestTracker(t)
-	f := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:brainstorming",
+	f := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:writing-plans",
 		Args: "Oprava písma v termináli\nviac podrobností"})
 	if f == nil {
 		t.Fatal("no flow created")
@@ -423,10 +423,10 @@ func TestTrackerObserve_SkillWithoutFlowCreatesOne(t *testing.T) {
 	if f.ID != "flow-oprava-pisma-v-terminali" || f.Title != "Oprava písma v termináli" || f.LeadSession != "s1" {
 		t.Fatalf("flow = %+v", f)
 	}
-	if f.Reason != "Stratus založil flow, lebo sa spustil skill superpowers:brainstorming." {
+	if f.Reason != "Stratus založil flow, lebo sa spustil skill superpowers:writing-plans." {
 		t.Fatalf("reason = %q", f.Reason)
 	}
-	if len(f.Steps) != 1 || f.Steps[0].Key != Clarify || f.Steps[0].Status != "running" {
+	if len(f.Steps) != 1 || f.Steps[0].Key != Plan || f.Steps[0].Status != "running" {
 		t.Fatalf("steps = %+v", f.Steps)
 	}
 	if f.History[0].By != "stratus" || len(f.Sessions) != 1 || !s.attached(f.ID, "s1") {
@@ -434,17 +434,50 @@ func TestTrackerObserve_SkillWithoutFlowCreatesOne(t *testing.T) {
 	}
 	storedFlow(t, s, f.ID)
 
-	g := mustObserve(t, tr, Observation{SessionID: "s2", Kind: "skill", Skill: "systematic-debugging"})
-	if g == nil || g.Title != "Flow Príčina" || g.ID != "flow-flow-pricina" {
-		t.Fatalf("flow without args = %+v", g)
-	}
-	if g.Reason != "Stratus založil flow, lebo sa spustil skill superpowers:systematic-debugging." {
-		t.Fatalf("reason = %q", g.Reason)
+	for _, skill := range []string{"subagent-driven-development", "superpowers:executing-plans"} {
+		session := "s-" + skill
+		g := mustObserve(t, tr, Observation{SessionID: session, Kind: "skill", Skill: skill})
+		if g == nil || g.Title != "Flow Realizácia" || stepOf(g, Implement).Status != "running" {
+			t.Fatalf("%s without args = %+v", skill, g)
+		}
+		name := strings.TrimPrefix(skill, "superpowers:")
+		if g.Reason != "Stratus založil flow, lebo sa spustil skill superpowers:"+name+"." {
+			t.Fatalf("reason = %q", g.Reason)
+		}
 	}
 
 	if h := mustObserve(t, tr, Observation{SessionID: "s3", Kind: "skill", Skill: "superpowers:test-driven-development"}); h != nil {
 		t.Fatalf("skill without a step created %+v", h)
 	}
+}
+
+// assertNoFlowFrom checks that a step skill run in a session without a flow
+// creates none and stores nothing.
+func assertNoFlowFrom(t *testing.T, skill string) {
+	t.Helper()
+	tr, s, _, notified := newTestTracker(t)
+	f, err := tr.Observe(Observation{SessionID: "s1", Kind: "skill", Skill: skill, Args: "Oprava písma"})
+	if f != nil || err != nil {
+		t.Fatalf("Observe(%s) = %+v, %v; want no flow", skill, f, err)
+	}
+	if all, err := tr.List("all", 0); err != nil || len(all) != 0 {
+		t.Fatalf("List = %d flows, %v; want none", len(all), err)
+	}
+	if s.saveCount() != 0 || notified.Load() != 0 {
+		t.Fatalf("%s saved %d times, notified %d times", skill, s.saveCount(), notified.Load())
+	}
+}
+
+func TestTrackerObserve_BrainstormingWithoutFlowCreatesNone(t *testing.T) {
+	assertNoFlowFrom(t, "superpowers:brainstorming")
+}
+
+func TestTrackerObserve_DebuggingWithoutFlowCreatesNone(t *testing.T) {
+	assertNoFlowFrom(t, "superpowers:systematic-debugging")
+}
+
+func TestTrackerObserve_FinishingWithoutFlowCreatesNone(t *testing.T) {
+	assertNoFlowFrom(t, "superpowers:finishing-a-development-branch")
 }
 
 func TestTrackerObserve_DesignPlanLedgerLifecycle(t *testing.T) {

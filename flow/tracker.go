@@ -306,7 +306,10 @@ func (t *Tracker) RunningForSession(sessionID string) (*Flow, error) {
 
 // resolve finds the running flow an observation concerns: the session's;
 // else one whose spec or plan the event names, which the session joins; else
-// a new flow for a step skill. stored is the flow's saved JSON, "" when new.
+// a new flow for a Plan or Implement step skill (writing-plans,
+// subagent-driven-development, executing-plans). Clarifying, debugging and
+// finishing a branch need no flow of their own. stored is the flow's saved
+// JSON, "" when new.
 func (t *Tracker) resolve(o Observation, paths []string, at string) (*Flow, string, error) {
 	if o.SessionID != "" {
 		row, ok, err := t.store.RunningFlowForSession(o.SessionID)
@@ -341,7 +344,7 @@ func (t *Tracker) resolve(o Observation, paths []string, at string) (*Flow, stri
 	}
 
 	step, ok := StepForSkill(o.Skill)
-	if o.Kind != "skill" || !ok {
+	if o.Kind != "skill" || !ok || (step != Plan && step != Implement) {
 		return nil, "", nil
 	}
 	name := strings.TrimPrefix(o.Skill, "superpowers:")
