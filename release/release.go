@@ -7,7 +7,11 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"time"
 )
+
+// HoldTimeout is how long a release command waits for the user's decision in the window.
+const HoldTimeout = 10 * time.Minute
 
 // Kind is what a release command does.
 type Kind string

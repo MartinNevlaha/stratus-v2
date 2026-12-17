@@ -80,3 +80,45 @@ func (s *Server) handlePutQuestionsConfig(w http.ResponseWriter, r *http.Request
 
 	json200(w, body)
 }
+
+// GET /api/config/release — returns the project's deploy commands (rule 3).
+func (s *Server) handleGetReleaseConfig(w http.ResponseWriter, r *http.Request) {
+	json200(w, config.ReleaseConfig{DeployCommands: s.deployCommands()})
+}
+
+// PUT /api/config/release — replaces the project's deploy commands (rule 3).
+// Body: {"deploy_commands":["make release"]} — at most 20, each 1-200 characters, one line.
+func (s *Server) handlePutReleaseConfig(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		DeployCommands *[]string `json:"deploy_commands"` // a pointer tells a missing or null value from []
+	}
+	if err := decodeBody(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	if in.DeployCommands == nil {
+		jsonErr(w, http.StatusBadRequest, "deploy_commands is required")
+		return
+	}
+	body := config.ReleaseConfig{DeployCommands: *in.DeployCommands}
+	if err := config.ValidateReleaseConfig(body); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	err := config.WithWriteLock(func() error {
+		prev := s.cfg.Release
+		s.cfg.Release = body
+		if err := s.cfg.SaveLocked(filepath.Join(s.projectRoot, ".stratus.json")); err != nil {
+			s.cfg.Release = prev
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "save config: "+err.Error())
+		return
+	}
+
+	json200(w, body)
+}

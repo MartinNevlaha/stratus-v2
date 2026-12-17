@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/MartinNevlaha/stratus-v2/release"
 )
 
 // Step is one step of a flow. Status is pending, running, done or skipped.
@@ -50,6 +52,12 @@ type Approval struct {
 	Stale   bool   `json:"stale,omitempty"`
 }
 
+// Grant records a permission the user gave until the flow ends.
+type Grant struct {
+	At string `json:"at"`
+	By string `json:"by"`
+}
+
 // Flow is the state of one followed flow. Status is running, done or
 // abandoned; Outcome is merged, pr, discarded, implemented, replaced, closed
 // or empty. Times are RFC3339 strings supplied by the caller.
@@ -80,6 +88,8 @@ type Flow struct {
 	DifficultyOverrides map[int]Difficulty `json:"difficulty_overrides,omitempty"`
 
 	Approval *Approval `json:"approval,omitempty"`
+	// ReleaseGrant lets push, merge and deploy commands through without asking (rule 3).
+	ReleaseGrant *Grant `json:"release_grant,omitempty"`
 
 	// Worktree is the root of the checkout the flow works in and Branch its
 	// git branch; both are empty until a ledger or plan names the checkout.
@@ -403,6 +413,33 @@ func (f *Flow) SetDifficulty(index int, d Difficulty, at string) error {
 // change says what was raised and reason why.
 func (f *Flow) RecordRaise(change, reason, at string) {
 	f.History = append(f.History, HistoryEntry{At: at, By: "vedenie", Change: change, Reason: reason})
+	f.UpdatedAt = at
+}
+
+// GrantRelease records the user's permission for push, merge and deploy until the flow
+// ends. An ended flow conflicts (ErrConflict); granting again changes nothing.
+func (f *Flow) GrantRelease(at string) error {
+	if f.Status != "running" {
+		return fmt.Errorf("%w: grant release: flow %s has already ended", ErrConflict, f.ID)
+	}
+	if f.ReleaseGrant != nil {
+		return nil
+	}
+	f.ReleaseGrant = &Grant{At: at, By: "používateľ"}
+	f.History = append(f.History, HistoryEntry{At: at, By: "používateľ",
+		Change: "Pravidlo 3: push, zlúčenie a nasadenie povolené do konca flow"})
+	f.UpdatedAt = at
+	return nil
+}
+
+// RecordRelease notes in the history that a release command ran; reason holds the first
+// 200 runes of the command.
+func (f *Flow) RecordRelease(kind release.Kind, command, at string) {
+	if r := []rune(command); len(r) > 200 {
+		command = string(r[:200])
+	}
+	f.History = append(f.History, HistoryEntry{At: at, By: "stratus",
+		Change: "Pravidlo 3: " + kind.Label() + " prebehol", Reason: command})
 	f.UpdatedAt = at
 }
 

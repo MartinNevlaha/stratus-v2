@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
+	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/release"
 	"github.com/MartinNevlaha/stratus-v2/waits"
 )
 
@@ -33,6 +35,7 @@ func (s *Server) registerWaitsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/waits/{id}/await", s.handleAwaitWait)
 	mux.HandleFunc("POST /api/waits/{id}/answer", s.handleAnswerWait)
 	mux.HandleFunc("POST /api/waits/{id}/release", s.handleReleaseWait)
+	mux.HandleFunc("POST /api/waits/{id}/decide", s.handleDecideWait)
 }
 
 // clients returns the number of connected dashboards; tests replace it.
@@ -158,15 +161,24 @@ func (s *Server) handleOpenPermission(w http.ResponseWriter, r *http.Request) {
 	}
 	wait := s.waits.OpenPermission(in.SessionID, in.AgentID, in.TerminalID, in.ToolName, in.Detail)
 	s.annotateWithFlow(wait.ID, in.SessionID)
+	if in.ToolName == "Bash" {
+		if kind, _ := release.Detect(in.Detail, flow.GitBranch(s.projectRoot), s.deployCommands()); kind != "" {
+			s.waits.AnnotateRelease(wait.ID, kind)
+		}
+	}
 	w.WriteHeader(http.StatusCreated)
 	json200(w, map[string]any{"id": wait.ID})
 }
 
 // GET /api/waits/{id}/await blocks while the dashboard may answer: up to
-// questions.wait_seconds, and no longer than a dashboard is connected.
+// questions.wait_seconds (a release command: release.HoldTimeout), and no longer
+// than a dashboard is connected.
 func (s *Server) handleAwaitWait(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	timeout := time.Duration(s.questionsWaitSeconds()) * time.Second
+	if wait, ok := s.waits.Get(id); ok && wait.Kind == waits.KindRelease {
+		timeout = release.HoldTimeout
+	}
 
 	stop := make(chan struct{})
 	defer close(stop)
@@ -238,5 +250,55 @@ func (s *Server) handleReleaseWait(w http.ResponseWriter, r *http.Request) {
 	default:
 		log.Printf("waits: release %s: %v", r.PathValue("id"), err)
 		jsonErr(w, http.StatusInternalServerError, "release failed")
+	}
+}
+
+// POST /api/waits/{id}/decide answers a held release command: once, flow (also lets the
+// flow's release commands through until it ends) or deny.
+func (s *Server) handleDecideWait(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, waitsBodyLimit)
+	var in struct {
+		Decision string `json:"decision"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	if in.Decision == "flow" {
+		// Checked before the grant, so a refused decision grants nothing.
+		wait, ok := s.waits.Get(id)
+		switch {
+		case !ok:
+			jsonErr(w, http.StatusNotFound, "wait not found")
+			return
+		case wait.Kind != waits.KindRelease:
+			jsonErr(w, http.StatusBadRequest, "only a release wait takes a decision")
+			return
+		case wait.State != waits.StateHeld:
+			jsonErr(w, http.StatusConflict, "wait is not held")
+			return
+		case wait.FlowID == "":
+			jsonErr(w, http.StatusConflict, "the wait belongs to no flow; decide once or deny")
+			return
+		}
+		if _, err := s.flows.GrantRelease(wait.FlowID); err != nil {
+			flowError(w, "grant release", err)
+			return
+		}
+	}
+	err := s.waits.Decide(id, in.Decision)
+	switch {
+	case err == nil:
+		json200(w, map[string]bool{"ok": true})
+	case errors.Is(err, waits.ErrNotFound):
+		jsonErr(w, http.StatusNotFound, "wait not found")
+	case errors.Is(err, waits.ErrNotHeld):
+		jsonErr(w, http.StatusConflict, "wait is not held")
+	case errors.Is(err, waits.ErrInvalid):
+		jsonErr(w, http.StatusBadRequest, err.Error())
+	default:
+		log.Printf("waits: decide %s: %v", id, err)
+		jsonErr(w, http.StatusInternalServerError, "decide failed")
 	}
 }

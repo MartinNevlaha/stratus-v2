@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Sentinel errors for config validation.
@@ -168,6 +169,38 @@ type Config struct {
 	Learn            LearnConfig `json:"learn"`
 	// Questions configures how Claude's questions to the user are held for the dashboard.
 	Questions QuestionsConfig `json:"questions"`
+	// Release configures rule 3: which commands deploy the project.
+	Release ReleaseConfig `json:"release"`
+}
+
+// Bounds of ReleaseConfig.DeployCommands.
+const (
+	MaxDeployCommands     = 20
+	MaxDeployCommandRunes = 200
+)
+
+// ReleaseConfig configures the commands rule 3 holds for the user's permission besides
+// push and merge.
+type ReleaseConfig struct {
+	// DeployCommands are command prefixes (for example "make release") that deploy. Default none.
+	DeployCommands []string `json:"deploy_commands"`
+}
+
+// ValidateReleaseConfig rejects more than 20 deploy commands, an entry with a line break, and
+// an entry that is empty or longer than 200 characters after trimming.
+func ValidateReleaseConfig(r ReleaseConfig) error {
+	if len(r.DeployCommands) > MaxDeployCommands {
+		return fmt.Errorf("deploy_commands may list at most %d commands, got %d", MaxDeployCommands, len(r.DeployCommands))
+	}
+	for i, c := range r.DeployCommands {
+		if strings.ContainsAny(c, "\r\n") {
+			return fmt.Errorf("deploy_commands[%d] must be a single line", i)
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(c)); n < 1 || n > MaxDeployCommandRunes {
+			return fmt.Errorf("deploy_commands[%d] must be 1 to %d characters, got %d", i, MaxDeployCommandRunes, n)
+		}
+	}
+	return nil
 }
 
 // Bounds of QuestionsConfig.WaitSeconds.

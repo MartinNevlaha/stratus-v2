@@ -1,0 +1,153 @@
+package hooks
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/release"
+)
+
+const (
+	releaseCheckTimeout  = 5 * time.Second
+	releaseRecordTimeout = 2 * time.Second
+
+	releaseGrantedText = "Stratus: povolené do konca flow."
+	releaseTimeoutText = "Na povolenie v okne sa čakalo 10 minút. Opýtaj sa používateľa a príkaz zopakuj, keď súhlasí."
+)
+
+// ReleaseGuard holds rule 3: a push, a merge into the main branch, a pull request merge or a
+// deploy command runs only with the user's permission. Before the command (PreToolUse) it
+// asks the Stratus API: a flow the user granted lets it through, bypass mode holds it for
+// the window, and otherwise Claude Code asks in the terminal. It fails closed: an
+// unanswered check blocks the command. After the command (PostToolUse) it records it in
+// the flow; that fails open. Any other command is allowed without a request.
+func ReleaseGuard(event HookEvent) Decision {
+	return releaseGuard(event, "http://localhost:"+getPort(), os.Getenv("STRATUS_TERMINAL_ID"), &http.Client{})
+}
+
+// releaseGuard talks to the API at base. client must have no Timeout: each request gets
+// its own context, as the hold outlasts any fixed client timeout.
+func releaseGuard(event HookEvent, base, terminalID string, client *http.Client) Decision {
+	allow := Decision{Continue: true}
+	if event.ToolName != "Bash" || (event.HookEventName != "PreToolUse" && event.HookEventName != "PostToolUse") {
+		return allow
+	}
+	command, _ := event.ToolInput["command"].(string)
+	cwd := event.Cwd
+	if cwd == "" {
+		cwd = mustGetwd()
+	}
+	kind, _ := release.Detect(command, gitBranchAt(cwd), deployCommands(event))
+	if kind == "" {
+		return allow
+	}
+	if event.HookEventName == "PostToolUse" {
+		recordRelease(event, base, client, kind, command)
+		return allow
+	}
+
+	down := fmt.Sprintf("Stratus server neodpovedá, preto %s čaká. Spusti server (stratus serve) a príkaz zopakuj.", kind.Label())
+	body, err := json.Marshal(map[string]any{
+		"session_id": event.SessionID, "agent_id": event.AgentID, "terminal_id": terminalID,
+		"command": command, "kind": string(kind), "permission_mode": event.PermissionMode,
+	})
+	if err != nil {
+		return blockAudited(event, "release_guard", down, nil)
+	}
+	var verdict struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+		WaitID   string `json:"wait_id"`
+	}
+	if err := askDo(client, releaseCheckTimeout, http.MethodPost, base+"/api/release/check", body, &verdict); err != nil {
+		fmt.Fprintf(os.Stderr, "release_guard: check: %v\n", err)
+		return blockAudited(event, "release_guard", down, nil)
+	}
+	switch {
+	case verdict.Decision == "allow":
+		return Decision{Continue: true, PreToolUse: &PreToolUseOutput{PermissionDecision: "allow", PermissionDecisionReason: releaseGrantedText}}
+	case verdict.Decision == "ask" && verdict.Reason != "":
+		return Decision{Continue: true, PreToolUse: &PreToolUseOutput{PermissionDecision: "ask", PermissionDecisionReason: verdict.Reason}}
+	case verdict.Decision != "hold" || verdict.WaitID == "":
+		return blockAudited(event, "release_guard", down, nil)
+	}
+
+	// The hold: the same await route and per-request deadline as ask_question.
+	var res struct {
+		Decision string `json:"decision"`
+		Released bool   `json:"released"`
+		TimedOut bool   `json:"timed_out"`
+	}
+	if err := askDo(client, release.HoldTimeout+askAwaitSlack, http.MethodGet, base+"/api/waits/"+verdict.WaitID+"/await", nil, &res); err != nil {
+		fmt.Fprintf(os.Stderr, "release_guard: await: %v\n", err)
+		return blockAudited(event, "release_guard", down, nil)
+	}
+	switch {
+	case res.Decision == "once":
+		return Decision{Continue: true, PreToolUse: &PreToolUseOutput{PermissionDecision: "allow"}}
+	case res.Decision == "flow":
+		return Decision{Continue: true, PreToolUse: &PreToolUseOutput{PermissionDecision: "allow", PermissionDecisionReason: releaseGrantedText}}
+	case res.Decision == "deny":
+		return blockAudited(event, "release_guard", fmt.Sprintf("Používateľ %s v okne Stratusu nepovolil.", kind.Label()), nil)
+	case res.TimedOut:
+		return blockAudited(event, "release_guard", releaseTimeoutText, nil)
+	case res.Released:
+		return blockAudited(event, "release_guard", fmt.Sprintf("Relácia beží v režime bez povolení a okno Stratusu nie je otvorené, "+
+			"preto %s čaká na povolenie v okne. Otvor okno a príkaz zopakuj.", kind.Label()), nil)
+	}
+	return blockAudited(event, "release_guard", down, nil)
+}
+
+// recordRelease notes a release command that ran in the session's flow. Best effort.
+func recordRelease(event HookEvent, base string, client *http.Client, kind release.Kind, command string) {
+	body, err := json.Marshal(map[string]any{"session_id": event.SessionID, "command": command, "kind": string(kind)})
+	if err != nil {
+		return
+	}
+	var out struct{}
+	if err := askDo(client, releaseRecordTimeout, http.MethodPost, base+"/api/release/record", body, &out); err != nil {
+		fmt.Fprintf(os.Stderr, "release_guard: record: %v\n", err)
+	}
+}
+
+// deployCommands reads release.deploy_commands from .stratus.json in the project root
+// (CLAUDE_PROJECT_DIR, else the event's cwd); none when the file cannot be read.
+func deployCommands(event HookEvent) []string {
+	root := os.Getenv("CLAUDE_PROJECT_DIR")
+	if root == "" {
+		root = event.Cwd
+	}
+	data, err := os.ReadFile(filepath.Join(root, ".stratus.json"))
+	if err != nil {
+		return nil
+	}
+	var cfg struct {
+		Release struct {
+			DeployCommands []string `json:"deploy_commands"`
+		} `json:"release"`
+	}
+	if json.Unmarshal(data, &cfg) != nil {
+		return nil
+	}
+	return cfg.Release.DeployCommands
+}
+
+// gitBranchAt returns the branch checked out in the repository that holds dir (dir or the
+// nearest parent with a .git), or "" when there is none.
+func gitBranchAt(dir string) string {
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return flow.GitBranch(dir)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}

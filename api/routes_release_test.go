@@ -1,0 +1,381 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/config"
+	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/waits"
+)
+
+// releaseTestServer is waitsTestServer with the release routes on the mux as well.
+func releaseTestServer(t *testing.T) (*Server, http.Handler) {
+	t.Helper()
+	s, _ := waitsTestServer(t)
+	mux := http.NewServeMux()
+	s.registerWaitsRoutes(mux)
+	s.registerReleaseRoutes(mux)
+	return s, mux
+}
+
+type releaseVerdict struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
+	WaitID   string `json:"wait_id"`
+}
+
+func releaseCheckBody(session, kind, mode string) string {
+	return `{"session_id":"` + session + `","agent_id":"a1","terminal_id":"t1","command":"git push origin main","kind":"` +
+		kind + `","permission_mode":"` + mode + `"}`
+}
+
+func checkRelease(t *testing.T, h http.Handler, body string) releaseVerdict {
+	t.Helper()
+	w := doWait(h, "POST", "/api/release/check", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("check = %d %s", w.Code, w.Body.String())
+	}
+	var v releaseVerdict
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatalf("decode: %v (%s)", err, w.Body.String())
+	}
+	return v
+}
+
+func startFlow(t *testing.T, s *Server, title, session string) *flow.Flow {
+	t.Helper()
+	f, err := s.flows.Start(flow.StartInput{Title: title, Reason: "r", SessionID: session, Steps: []string{"plan"}})
+	if err != nil {
+		t.Fatalf("start flow: %v", err)
+	}
+	return f
+}
+
+// awaitWait starts GET /api/waits/{id}/await and returns its result channel.
+func awaitWait(h http.Handler, id string) <-chan waits.Result {
+	ch := make(chan waits.Result, 1)
+	go func() {
+		w := doWait(h, "GET", "/api/waits/"+id+"/await", "")
+		var res waits.Result
+		_ = json.Unmarshal(w.Body.Bytes(), &res)
+		ch <- res
+	}()
+	return ch
+}
+
+func recvResult(t *testing.T, ch <-chan waits.Result) waits.Result {
+	t.Helper()
+	select {
+	case res := <-ch:
+		return res
+	case <-time.After(3 * time.Second):
+		t.Fatal("await did not return")
+		return waits.Result{}
+	}
+}
+
+func TestReleaseCheck_AskByDefault(t *testing.T) {
+	s, h := releaseTestServer(t)
+	for _, mode := range []string{"default", "acceptEdits", "auto", "plan", ""} {
+		v := checkRelease(t, h, releaseCheckBody("s1", "push", mode))
+		want := "Stratus, pravidlo 3: push potrebuje tvoj súhlas. Povoľ to tu v termináli alebo cez Remote Control."
+		if v.Decision != "ask" || v.Reason != want || v.WaitID != "" {
+			t.Errorf("mode %q: verdict = %+v, want ask with the rule 3 text", mode, v)
+		}
+	}
+	v := checkRelease(t, h, releaseCheckBody("s1", "merge-main", "default"))
+	if v.Reason != "Stratus, pravidlo 3: zlúčenie do hlavnej vetvy potrebuje tvoj súhlas. Povoľ to tu v termináli alebo cez Remote Control." {
+		t.Errorf("merge-main reason = %q", v.Reason)
+	}
+	if n := len(s.waits.List()); n != 0 {
+		t.Errorf("asking opened %d waits, want none", n)
+	}
+}
+
+func TestReleaseCheck_InvalidInput400(t *testing.T) {
+	_, h := releaseTestServer(t)
+	for name, body := range map[string]string{
+		"unknown kind": releaseCheckBody("s1", "rebase", "default"),
+		"no session":   releaseCheckBody("", "push", "default"),
+		"no command":   `{"session_id":"s1","command":"  ","kind":"push"}`,
+		"bad json":     `{`,
+	} {
+		if w := doWait(h, "POST", "/api/release/check", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d %s, want 400", name, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestReleaseCheck_AllowWithFlowGrant(t *testing.T) {
+	s, h := releaseTestServer(t)
+	f := startFlow(t, s, "Vydanie", "s1")
+	if v := checkRelease(t, h, releaseCheckBody("s1", "push", "default")); v.Decision != "ask" {
+		t.Fatalf("before the grant: %+v, want ask", v)
+	}
+	if _, err := s.flows.GrantRelease(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"default", "bypassPermissions"} {
+		if v := checkRelease(t, h, releaseCheckBody("s1", "deploy", mode)); v.Decision != "allow" || v.WaitID != "" {
+			t.Errorf("mode %q with a grant: %+v, want allow", mode, v)
+		}
+	}
+	if v := checkRelease(t, h, releaseCheckBody("other", "push", "default")); v.Decision != "ask" {
+		t.Errorf("another session: %+v, want ask", v)
+	}
+	if n := len(s.waits.List()); n != 0 {
+		t.Errorf("allowing opened %d waits, want none", n)
+	}
+}
+
+func TestReleaseCheck_HoldInBypassMode(t *testing.T) {
+	s, h := releaseTestServer(t)
+	startFlow(t, s, "Vydanie verzie", "s1")
+
+	v := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions"))
+	if v.Decision != "hold" || v.WaitID == "" {
+		t.Fatalf("verdict = %+v, want hold with a wait id", v)
+	}
+	var out struct {
+		Waits []waits.Wait `json:"waits"`
+	}
+	if err := json.Unmarshal(doWait(h, "GET", "/api/waits", "").Body.Bytes(), &out); err != nil || len(out.Waits) != 1 {
+		t.Fatalf("waits = %+v, %v", out, err)
+	}
+	w := out.Waits[0]
+	if w.ID != v.WaitID || w.Kind != waits.KindRelease || w.State != waits.StateHeld || w.ReleaseKind != "push" ||
+		w.Command != "git push origin main" || w.FlowTitle != "Vydanie verzie" || w.TerminalID != "t1" || w.AgentID != "a1" {
+		t.Errorf("wait = %+v", w)
+	}
+}
+
+func TestReleaseCheck_HoldWithoutWindowReleasesWithinASecond(t *testing.T) {
+	s, h := releaseTestServer(t)
+	s.clientCount = func() int { return 0 }
+	v := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions"))
+
+	start := time.Now()
+	res := recvResult(t, awaitWait(h, v.WaitID))
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("await took %v, want under 3s", elapsed)
+	}
+	if !res.Released || res.TimedOut || res.Decision != "" {
+		t.Fatalf("result = %+v, want released for want of a window", res)
+	}
+}
+
+func TestHandleAwaitWait_ReleaseHoldIgnoresQuestionWait(t *testing.T) {
+	s, h := releaseTestServer(t)
+	s.cfg.Questions.WaitSeconds = 0 // questions are never held; release commands still are
+	s.clientCount = func() int { return 1 }
+	v := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions"))
+
+	ch := awaitWait(h, v.WaitID)
+	time.Sleep(100 * time.Millisecond)
+	if w := doWait(h, "POST", "/api/waits/"+v.WaitID+"/decide", `{"decision":"once"}`); w.Code != http.StatusOK {
+		t.Fatalf("decide = %d %s", w.Code, w.Body.String())
+	}
+	if res := recvResult(t, ch); res.Decision != "once" || res.Released {
+		t.Fatalf("result = %+v, want decision once", res)
+	}
+}
+
+func TestWaitsDecide_FlowGrantsTheFlow(t *testing.T) {
+	s, h := releaseTestServer(t)
+	s.clientCount = func() int { return 1 }
+	f := startFlow(t, s, "Vydanie", "s1")
+	v := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions"))
+
+	ch := awaitWait(h, v.WaitID)
+	w := doWait(h, "POST", "/api/waits/"+v.WaitID+"/decide", `{"decision":"flow"}`)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"ok":true}` {
+		t.Fatalf("decide = %d %s", w.Code, w.Body.String())
+	}
+	if res := recvResult(t, ch); res.Decision != "flow" {
+		t.Fatalf("result = %+v, want decision flow", res)
+	}
+	got, err := s.flows.Get(f.ID)
+	if err != nil || got.ReleaseGrant == nil {
+		t.Fatalf("flow grant = %+v, %v", got, err)
+	}
+	if v := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions")); v.Decision != "allow" {
+		t.Errorf("after the grant: %+v, want allow", v)
+	}
+}
+
+func TestWaitsDecide_InvalidDecision400(t *testing.T) {
+	s, h := releaseTestServer(t)
+	v := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions")) // no flow
+	q := openQuestion(t, h, oneQuestion)
+	listenHub(s.hub)
+	held := openQuestion(t, h, oneQuestion)
+
+	for name, c := range map[string]struct {
+		id, body string
+		code     int
+	}{
+		"unknown decision":    {v.WaitID, `{"decision":"maybe"}`, http.StatusBadRequest},
+		"bad json":            {v.WaitID, `{`, http.StatusBadRequest},
+		"unknown wait":        {"nope", `{"decision":"once"}`, http.StatusNotFound},
+		"flow without a flow": {v.WaitID, `{"decision":"flow"}`, http.StatusConflict},
+		"question wait":       {held.ID, `{"decision":"once"}`, http.StatusBadRequest},
+		"question flow":       {held.ID, `{"decision":"flow"}`, http.StatusBadRequest},
+		"terminal question":   {q.ID, `{"decision":"once"}`, http.StatusBadRequest},
+	} {
+		if w := doWait(h, "POST", "/api/waits/"+c.id+"/decide", c.body); w.Code != c.code {
+			t.Errorf("%s = %d %s, want %d", name, w.Code, w.Body.String(), c.code)
+		}
+	}
+	if w, ok := s.waits.Get(v.WaitID); !ok || w.State != waits.StateHeld {
+		t.Fatalf("after the rejected decisions the wait is %+v (%v), want still held", w, ok)
+	}
+	if w := doWait(h, "POST", "/api/waits/"+v.WaitID+"/decide", `{"decision":"deny"}`); w.Code != http.StatusOK {
+		t.Fatalf("deny = %d %s", w.Code, w.Body.String())
+	}
+	if w := doWait(h, "POST", "/api/waits/"+v.WaitID+"/decide", `{"decision":"once"}`); w.Code != http.StatusConflict {
+		t.Errorf("second decision = %d %s, want 409", w.Code, w.Body.String())
+	}
+}
+
+func TestReleaseGrant_EndedFlow409(t *testing.T) {
+	s, h := releaseTestServer(t)
+	f := startFlow(t, s, "Vydanie", "s1")
+
+	w := doWait(h, "POST", "/api/flows/"+f.ID+"/release-grant", "")
+	var got flow.Flow
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.ReleaseGrant == nil {
+		t.Fatalf("grant = %d %s", w.Code, w.Body.String())
+	}
+	if _, err := s.flows.Close(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if w := doWait(h, "POST", "/api/flows/"+f.ID+"/release-grant", ""); w.Code != http.StatusConflict {
+		t.Errorf("ended flow = %d %s, want 409", w.Code, w.Body.String())
+	}
+	if w := doWait(h, "POST", "/api/flows/nope/release-grant", ""); w.Code != http.StatusNotFound {
+		t.Errorf("unknown flow = %d, want 404", w.Code)
+	}
+}
+
+func TestReleaseRecord_WritesHistory(t *testing.T) {
+	s, h := releaseTestServer(t)
+	f := startFlow(t, s, "Vydanie", "s1")
+
+	w := doWait(h, "POST", "/api/release/record", `{"session_id":"s1","command":"git push origin main","kind":"push"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("record = %d %s", w.Code, w.Body.String())
+	}
+	got, err := s.flows.Get(f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := got.History[len(got.History)-1]
+	if last.Change != "Pravidlo 3: push prebehol" || last.Reason != "git push origin main" {
+		t.Errorf("history = %+v", last)
+	}
+	if w := doWait(h, "POST", "/api/release/record", `{"session_id":"other","command":"git push","kind":"push"}`); w.Code != http.StatusOK {
+		t.Errorf("session without a flow = %d %s, want 200", w.Code, w.Body.String())
+	}
+	for name, body := range map[string]string{
+		"unknown kind": `{"session_id":"s1","command":"git push","kind":"x"}`,
+		"no session":   `{"command":"git push","kind":"push"}`,
+		"bad json":     `{`,
+	} {
+		if w := doWait(h, "POST", "/api/release/record", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400", name, w.Code)
+		}
+	}
+}
+
+func TestPermissionWait_GetsReleaseKind(t *testing.T) {
+	s, h := releaseTestServer(t)
+	s.cfg.Release.DeployCommands = []string{"make release"}
+	if err := os.MkdirAll(filepath.Join(s.projectRoot, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.projectRoot, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ tool, detail, want string }{
+		{"Bash", "git push origin feature", "push"},
+		{"Bash", "git merge feature", "merge-main"},
+		{"Bash", "make release VERSION=1", "deploy"},
+		{"Bash", "ls -la", ""},
+		{"Write", "git push", ""},
+	} {
+		body := `{"session_id":"s1","tool_name":"` + c.tool + `","detail":"` + c.detail + `"}`
+		w := doWait(h, "POST", "/api/waits/permissions", body)
+		var out struct{ ID string }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusCreated {
+			t.Fatalf("open permission = %d %s", w.Code, w.Body.String())
+		}
+		got, ok := s.waits.Get(out.ID)
+		if !ok || got.ReleaseKind != c.want {
+			t.Errorf("%s %q: release kind = %q, want %q", c.tool, c.detail, got.ReleaseKind, c.want)
+		}
+	}
+}
+
+func putRelease(s *Server, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.handlePutReleaseConfig(w, httptest.NewRequest(http.MethodPut, "/api/config/release", strings.NewReader(body)))
+	return w
+}
+
+func TestConfigRelease_Validation(t *testing.T) {
+	s := newConfigTestServer(t)
+	w := httptest.NewRecorder()
+	s.handleGetReleaseConfig(w, httptest.NewRequest(http.MethodGet, "/api/config/release", nil))
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"deploy_commands":[]}` {
+		t.Fatalf("get default = %d %s", w.Code, w.Body.String())
+	}
+
+	entries := make([]string, 21)
+	for i := range entries {
+		entries[i] = `"make release"`
+	}
+	for name, body := range map[string]string{
+		"21 entries":   `{"deploy_commands":[` + strings.Join(entries, ",") + `]}`,
+		"201 chars":    `{"deploy_commands":["` + strings.Repeat("a", 201) + `"]}`,
+		"newline":      `{"deploy_commands":["make\nrelease"]}`,
+		"blank":        `{"deploy_commands":["  "]}`,
+		"missing":      `{}`,
+		"null":         `{"deploy_commands":null}`,
+		"not a list":   `{"deploy_commands":"make release"}`,
+		"invalid json": `{`,
+	} {
+		w := putRelease(s, body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "error") {
+			t.Errorf("%s = %d %s, want 400 with a message", name, w.Code, w.Body.String())
+		}
+		if len(s.cfg.Release.DeployCommands) != 0 {
+			t.Fatalf("%s changed deploy_commands to %v", name, s.cfg.Release.DeployCommands)
+		}
+	}
+	if w := putRelease(s, `{}`); !strings.Contains(w.Body.String(), "deploy_commands is required") {
+		t.Errorf("missing field message = %s", w.Body.String())
+	}
+
+	w = putRelease(s, `{"deploy_commands":["make release","kubectl apply -f deploy/"]}`)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"deploy_commands":["make release","kubectl apply -f deploy/"]}` {
+		t.Fatalf("put = %d %s", w.Code, w.Body.String())
+	}
+	saved, err := os.ReadFile(filepath.Join(s.projectRoot, ".stratus.json"))
+	if err != nil {
+		t.Fatalf("read saved config: %v", err)
+	}
+	var onDisk config.Config
+	if err := json.Unmarshal(saved, &onDisk); err != nil || len(onDisk.Release.DeployCommands) != 2 {
+		t.Errorf("saved deploy_commands = %v (%v), want 2", onDisk.Release.DeployCommands, err)
+	}
+	if w := putRelease(s, `{"deploy_commands":[]}`); w.Code != http.StatusOK || len(s.cfg.Release.DeployCommands) != 0 {
+		t.Errorf("clear = %d %s, in memory %v", w.Code, w.Body.String(), s.cfg.Release.DeployCommands)
+	}
+}

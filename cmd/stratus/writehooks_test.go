@@ -332,6 +332,48 @@ func TestHooksJSON_AskQuestionTimeout(t *testing.T) {
 	}
 }
 
+// release_guard holds a release command for up to 600 s, so its PreToolUse entry needs a longer
+// timeout and blocks when the hook fails; its PostToolUse entry records the commands that ran.
+func TestHooksJSON_ReleaseGuard(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Command   string `json:"command"`
+				Timeout   int    `json:"timeout"`
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	for _, event := range []string{"PreToolUse", "PostToolUse"} {
+		found := false
+		for _, g := range file.Hooks[event] {
+			for _, h := range g.Hooks {
+				if h.Command != "stratus hook release_guard" {
+					continue
+				}
+				found = true
+				if g.Matcher != "Bash" {
+					t.Errorf("%s release_guard matcher = %q, want Bash", event, g.Matcher)
+				}
+				if event == "PreToolUse" && (h.Timeout != 660 || h.OnFailure != "block") {
+					t.Errorf("PreToolUse release_guard timeout %d onFailure %q, want 660 and block", h.Timeout, h.OnFailure)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s has no entry running stratus hook release_guard", event)
+		}
+	}
+}
+
 // phase_guard enforces rule 2; if the hook itself fails to run, the call must not go through.
 func TestHooksJSON_StrictEntriesBlockOnFailure(t *testing.T) {
 	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")

@@ -1,0 +1,278 @@
+package hooks
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+// releaseCalls records what the fake Stratus API received.
+type releaseCalls struct {
+	mu       sync.Mutex
+	n        int32
+	checked  map[string]any
+	recorded map[string]any
+	awaited  string
+}
+
+// releaseServer fakes POST /api/release/check (answering check), GET /api/waits/w1/await
+// (answering await) and POST /api/release/record.
+func releaseServer(t *testing.T, check, await string) (*httptest.Server, *releaseCalls) {
+	t.Helper()
+	calls := &releaseCalls{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls.n, 1)
+		raw, _ := io.ReadAll(r.Body)
+		calls.mu.Lock()
+		defer calls.mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/release/check":
+			_ = json.Unmarshal(raw, &calls.checked)
+			_, _ = w.Write([]byte(check))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/waits/w1/await":
+			calls.awaited = r.URL.String()
+			_, _ = w.Write([]byte(await))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/release/record":
+			_ = json.Unmarshal(raw, &calls.recorded)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, calls
+}
+
+// releaseEnv keeps the guard away from the developer's project and real server: no
+// deploy commands, no git branch, denial audits to a closed port.
+func releaseEnv(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", dir)
+	t.Setenv("STRATUS_PORT", "1")
+	return dir
+}
+
+func bashEvent(eventName, command, cwd string) HookEvent {
+	return HookEvent{
+		HookEventName: eventName, SessionID: "s1", AgentID: "a1", ToolName: "Bash", Cwd: cwd,
+		PermissionMode: "bypassPermissions", ToolInput: map[string]any{"command": command},
+	}
+}
+
+const holdW1 = `{"decision":"hold","reason":"","wait_id":"w1"}`
+
+func TestReleaseGuard_AllowWithGrant(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, _ := releaseServer(t, `{"decision":"allow","reason":"","wait_id":""}`, "")
+
+	got := releaseGuard(bashEvent("PreToolUse", "git push origin main", dir), srv.URL, "t1", &http.Client{})
+
+	if got.PreToolUse == nil || got.PreToolUse.PermissionDecision != "allow" ||
+		got.PreToolUse.PermissionDecisionReason != "Stratus: povolené do konca flow." {
+		t.Fatalf("decision = %+v (%+v), want allow until the end of the flow", got, got.PreToolUse)
+	}
+}
+
+func TestReleaseGuard_AskPassesServerReason(t *testing.T) {
+	dir := releaseEnv(t)
+	reason := "Stratus, pravidlo 3: push potrebuje tvoj súhlas. Povoľ to tu v termináli alebo cez Remote Control."
+	srv, calls := releaseServer(t, `{"decision":"ask","reason":"`+reason+`","wait_id":""}`, "")
+	ev := bashEvent("PreToolUse", "git push origin main", dir)
+	ev.PermissionMode = "default"
+
+	got := releaseGuard(ev, srv.URL, "t1", &http.Client{})
+
+	if got.PreToolUse == nil || got.PreToolUse.PermissionDecision != "ask" || got.PreToolUse.PermissionDecisionReason != reason {
+		t.Fatalf("decision = %+v (%+v), want ask with the server's reason", got, got.PreToolUse)
+	}
+	want := map[string]any{"session_id": "s1", "agent_id": "a1", "terminal_id": "t1",
+		"command": "git push origin main", "kind": "push", "permission_mode": "default"}
+	for k, v := range want {
+		if calls.checked[k] != v {
+			t.Errorf("checked[%q] = %v, want %v", k, calls.checked[k], v)
+		}
+	}
+}
+
+func TestReleaseGuard_HoldOnceAllows(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, calls := releaseServer(t, holdW1, `{"decision":"once","released":false}`)
+
+	got := releaseGuard(bashEvent("PreToolUse", "gh pr merge 12", dir), srv.URL, "t1", &http.Client{})
+
+	if got.PreToolUse == nil || got.PreToolUse.PermissionDecision != "allow" {
+		t.Fatalf("decision = %+v (%+v), want allow", got, got.PreToolUse)
+	}
+	if calls.awaited != "/api/waits/w1/await" {
+		t.Errorf("await URL = %q, want the 3b route without parameters", calls.awaited)
+	}
+}
+
+func TestReleaseGuard_HoldFlowAllows(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, _ := releaseServer(t, holdW1, `{"decision":"flow","released":false}`)
+
+	got := releaseGuard(bashEvent("PreToolUse", "git push", dir), srv.URL, "t1", &http.Client{})
+
+	if got.PreToolUse == nil || got.PreToolUse.PermissionDecision != "allow" ||
+		got.PreToolUse.PermissionDecisionReason != "Stratus: povolené do konca flow." {
+		t.Fatalf("decision = %+v (%+v), want allow until the end of the flow", got, got.PreToolUse)
+	}
+}
+
+func TestReleaseGuard_HoldDenyBlocks(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, _ := releaseServer(t, holdW1, `{"decision":"deny","released":false}`)
+
+	got := releaseGuard(bashEvent("PreToolUse", "git push", dir), srv.URL, "t1", &http.Client{})
+
+	if got.Continue || got.PreToolUse != nil || got.Reason != "Používateľ push v okne Stratusu nepovolil." {
+		t.Fatalf("decision = %+v, want a block with the deny text", got)
+	}
+	recs := readDenialLog(t, stratusDataDir())
+	if last := recs[len(recs)-1]; last["hook"] != "release_guard" || last["reason"] != got.Reason {
+		t.Errorf("denial record = %v, want release_guard with the reason", last)
+	}
+}
+
+func TestReleaseGuard_HoldTimeoutBlocks(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, _ := releaseServer(t, holdW1, `{"released":true,"timed_out":true}`)
+
+	got := releaseGuard(bashEvent("PreToolUse", "git push", dir), srv.URL, "t1", &http.Client{})
+
+	want := "Na povolenie v okne sa čakalo 10 minút. Opýtaj sa používateľa a príkaz zopakuj, keď súhlasí."
+	if got.Continue || got.Reason != want {
+		t.Fatalf("decision = %+v, want a block with the timeout text", got)
+	}
+}
+
+func TestReleaseGuard_NoWindowBlocks(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, _ := releaseServer(t, holdW1, `{"released":true}`)
+
+	got := releaseGuard(bashEvent("PreToolUse", "gh pr merge 12", dir), srv.URL, "t1", &http.Client{})
+
+	want := "Relácia beží v režime bez povolení a okno Stratusu nie je otvorené, preto zlúčenie PR čaká na povolenie v okne. Otvor okno a príkaz zopakuj."
+	if got.Continue || got.Reason != want {
+		t.Fatalf("decision = %+v, want a block with the no-window text", got)
+	}
+}
+
+func TestReleaseGuard_ServerDownBlocks(t *testing.T) {
+	dir := releaseEnv(t)
+	want := "Stratus server neodpovedá, preto push čaká. Spusti server (stratus serve) a príkaz zopakuj."
+	down := httptest.NewServer(http.NotFoundHandler())
+	downURL := down.URL
+	down.Close()
+
+	cases := map[string]string{"server down": downURL}
+	for name, answers := range map[string][2]string{
+		"check not JSON":     {`{"error":"x"`, ""},
+		"unknown decision":   {`{"decision":"maybe"}`, ""},
+		"ask without reason": {`{"decision":"ask","reason":""}`, ""},
+		"hold without id":    {`{"decision":"hold","wait_id":""}`, ""},
+		"await not found":    {`{"decision":"hold","wait_id":"other"}`, ""},
+		"await says nothing": {holdW1, `{}`},
+	} {
+		srv, _ := releaseServer(t, answers[0], answers[1])
+		cases[name] = srv.URL
+	}
+	for name, url := range cases {
+		got := releaseGuard(bashEvent("PreToolUse", "git push", dir), url, "t1", &http.Client{})
+		if got.Continue || got.PreToolUse != nil || got.Reason != want {
+			t.Errorf("%s: decision = %+v, want a block with the server-down text", name, got)
+		}
+	}
+}
+
+func TestReleaseGuard_NonReleaseMakesNoRequest(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, calls := releaseServer(t, `{"decision":"ask","reason":"x"}`, "")
+
+	write := bashEvent("PreToolUse", "git push", dir)
+	write.ToolName = "Write"
+	for _, ev := range []HookEvent{
+		bashEvent("PreToolUse", "ls -la", dir),
+		bashEvent("PreToolUse", "git status && git log", dir),
+		bashEvent("PreToolUse", "git merge feature", dir), // not on main
+		bashEvent("PostToolUse", "git commit -m x", dir),
+		bashEvent("PreToolUse", "", dir),
+		write,
+	} {
+		got := releaseGuard(ev, srv.URL, "t1", &http.Client{})
+		if !got.Continue || got.PreToolUse != nil {
+			t.Errorf("%s %q: decision = %+v, want a plain allow", ev.HookEventName, ev.ToolInput["command"], got)
+		}
+	}
+	if calls.n != 0 {
+		t.Fatalf("%d requests, want none", calls.n)
+	}
+}
+
+func TestReleaseGuard_PostToolUseRecords(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, calls := releaseServer(t, "", "")
+
+	got := releaseGuard(bashEvent("PostToolUse", "git push origin main", dir), srv.URL, "t1", &http.Client{})
+
+	if !got.Continue || got.PreToolUse != nil {
+		t.Fatalf("decision = %+v, want a plain allow", got)
+	}
+	want := map[string]any{"session_id": "s1", "command": "git push origin main", "kind": "push"}
+	for k, v := range want {
+		if calls.recorded[k] != v {
+			t.Errorf("recorded[%q] = %v, want %v", k, calls.recorded[k], v)
+		}
+	}
+
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	if got := releaseGuard(bashEvent("PostToolUse", "git push", dir), down.URL, "t1", &http.Client{}); !got.Continue {
+		t.Errorf("server down: decision = %+v, want allow (recording fails open)", got)
+	}
+}
+
+func TestReleaseGuard_DeployCommandsFromStratusJSON(t *testing.T) {
+	dir := releaseEnv(t)
+	cfg := `{"release":{"deploy_commands":["make release"]}}`
+	if err := os.WriteFile(filepath.Join(dir, ".stratus.json"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv, calls := releaseServer(t, `{"decision":"ask","reason":"r"}`, "")
+
+	releaseGuard(bashEvent("PreToolUse", "make release VERSION=1.2.3", t.TempDir()), srv.URL, "t1", &http.Client{})
+
+	if calls.checked["kind"] != "deploy" {
+		t.Fatalf("checked = %v, want kind deploy", calls.checked)
+	}
+}
+
+func TestReleaseGuard_MergeOnMainFromSubdirectory(t *testing.T) {
+	releaseEnv(t)
+	repo := t.TempDir()
+	sub := filepath.Join(repo, "web", "src")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv, calls := releaseServer(t, `{"decision":"ask","reason":"r"}`, "")
+
+	releaseGuard(bashEvent("PreToolUse", "git merge feature", sub), srv.URL, "t1", &http.Client{})
+
+	if calls.checked["kind"] != "merge-main" {
+		t.Fatalf("checked = %v, want kind merge-main", calls.checked)
+	}
+}

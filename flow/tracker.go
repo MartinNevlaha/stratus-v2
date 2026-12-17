@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/release"
 )
 
 // maxFileBytes caps how much of a spec, plan or ledger the tracker reads.
@@ -292,6 +293,47 @@ func (t *Tracker) RecordRaise(sessionID string, change, reason string) error {
 	f.RecordRaise(change, reason, at)
 	if err := t.save(f, at); err != nil {
 		return fmt.Errorf("record raise: %w", err)
+	}
+	t.publish(f, false)
+	return nil
+}
+
+// GrantRelease lets push, merge and deploy commands of the flow through without asking
+// until it ends. A flow that has ended conflicts (ErrConflict).
+func (t *Tracker) GrantRelease(id string) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("grant release: %w", err)
+	}
+	at := t.stamp()
+	if err := f.GrantRelease(at); err != nil {
+		return nil, fmt.Errorf("grant release: %w", err)
+	}
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("grant release: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// RecordRelease notes in the history of the session's running flow that a release command
+// ran. A session without a running flow has nothing to note, and that is not an error.
+func (t *Tracker) RecordRelease(sessionID string, kind release.Kind, command string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.RunningForSession(sessionID)
+	if err != nil {
+		return fmt.Errorf("record release: %w", err)
+	}
+	if f == nil {
+		return nil
+	}
+	at := t.stamp()
+	f.RecordRelease(kind, command, at)
+	if err := t.save(f, at); err != nil {
+		return fmt.Errorf("record release: %w", err)
 	}
 	t.publish(f, false)
 	return nil
