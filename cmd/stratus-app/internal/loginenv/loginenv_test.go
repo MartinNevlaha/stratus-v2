@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -96,5 +99,37 @@ func TestResolve_SucceedsWhenRcLeavesJobHoldingStdout(t *testing.T) {
 	}
 	if want := []string{"PATH=/x"}; !slices.Equal(got, want) {
 		t.Errorf("Resolve = %q, want %q", got, want)
+	}
+}
+
+func TestResolve_TimeoutKillsShellChildren(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	sh := fakeShell(t, `sleep 30 &
+echo $! > "$STRATUS_PID_FILE"
+wait`)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	if _, err := Resolve(ctx, sh, []string{"PATH=/usr/bin:/bin", "STRATUS_PID_FILE=" + pidFile}); err == nil {
+		t.Fatal("Resolve returned no error for a shell that outlives the context")
+	}
+
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read pid file: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatalf("parse pid %q: %v", raw, err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+	// A killed orphan stays a zombie until it is reaped, so poll.
+	deadline := time.Now().Add(3 * time.Second)
+	for syscall.Kill(pid, 0) != syscall.ESRCH {
+		if time.Now().After(deadline) {
+			t.Fatalf("child %d of the shell is still alive after Resolve timed out", pid)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

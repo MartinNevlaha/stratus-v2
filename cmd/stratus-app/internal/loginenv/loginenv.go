@@ -32,6 +32,9 @@ func Resolve(ctx context.Context, shell string, env []string) ([]string, error) 
 	cmd.Stderr = nil
 	// An interactive shell must not take over the terminal the app may run in.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// On timeout kill the whole process group, not only the shell: the rc files'
+	// children (an ssh-add askpass dialog, say) would otherwise survive.
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	// A child of an rc file can hold stdout open after the shell is killed.
 	cmd.WaitDelay = time.Second
 
