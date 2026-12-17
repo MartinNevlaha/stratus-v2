@@ -361,7 +361,7 @@ func (t *Tracker) resolve(o Observation, paths []string, at string) (*Flow, stri
 		return nil, "", nil
 	}
 	name := strings.TrimPrefix(o.Skill, "superpowers:")
-	title := firstLine(o.Args, 80)
+	title := t.autoTitle(o.Args, o.Cwd)
 	if title == "" {
 		title = "Flow " + step.Label()
 	}
@@ -375,6 +375,31 @@ func (t *Tracker) resolve(o Observation, paths []string, at string) (*Flow, stri
 		return nil, "", err
 	}
 	return f, "", nil
+}
+
+// autoTitle names a flow Stratus creates from a skill's arguments: their first
+// line, cut to 80 runes. When the arguments are one Markdown file that can be
+// read (relative to cwd), the title is its first "# " heading, else its base
+// name without .md.
+func (t *Tracker) autoTitle(args, cwd string) string {
+	title := firstLine(args, 80)
+	p := strings.TrimSpace(args)
+	if !strings.HasSuffix(p, ".md") || strings.ContainsAny(p, " \t\r\n") {
+		return title
+	}
+	if !filepath.IsAbs(p) && cwd != "" {
+		p = filepath.Join(cwd, p)
+	}
+	b, err := t.readFile(p)
+	if err != nil {
+		return title // not a file this server can read: keep the arguments
+	}
+	for _, line := range strings.Split(normalizeNewlines(string(b)), "\n") {
+		if h, ok := strings.CutPrefix(line, "# "); ok && strings.TrimSpace(h) != "" {
+			return firstLine(h, 80)
+		}
+	}
+	return firstLine(strings.TrimSuffix(filepath.Base(p), ".md"), 80)
 }
 
 // relsOf lists the repo-relative spec and plan paths an event names: written

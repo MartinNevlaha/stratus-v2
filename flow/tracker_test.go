@@ -500,6 +500,31 @@ func TestTrackerObserve_WritingPlansWithoutFlowCreatesFlow(t *testing.T) {
 	}
 }
 
+func TestTrackerObserve_AutoTitleFromSpecHeading(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "docs/superpowers/specs/2026-12-17-dark-design.md"),
+		"Úvod\n\n## Kontext\n\n# Tmavý režim\n\n# Druhý nadpis\n")
+	f := mustObserve(t, tr, Observation{SessionID: "s1", Cwd: root, Kind: "skill", Skill: "superpowers:writing-plans",
+		Args: " docs/superpowers/specs/2026-12-17-dark-design.md\n"})
+	if f == nil || f.Title != "Tmavý režim" || f.ID != "flow-tmavy-rezim" {
+		t.Fatalf("flow from a spec with a heading = %+v", f)
+	}
+
+	plain := filepath.Join(root, "docs/superpowers/specs/2026-12-17-plain-design.md")
+	writeFile(t, plain, "no heading here\n## Only a subheading\n")
+	g := mustObserve(t, tr, Observation{SessionID: "s2", Kind: "skill", Skill: "superpowers:writing-plans", Args: plain})
+	if g == nil || g.Title != "2026-12-17-plain-design" {
+		t.Fatalf("flow from a spec without a heading = %+v", g)
+	}
+
+	missing := "docs/superpowers/specs/missing.md"
+	h := mustObserve(t, tr, Observation{SessionID: "s3", Cwd: root, Kind: "skill", Skill: "superpowers:writing-plans", Args: missing})
+	if h == nil || h.Title != missing {
+		t.Fatalf("flow from a missing file = %+v", h)
+	}
+}
+
 // assertNoFlowFrom checks that a step skill run in a session without a flow
 // creates none and stores nothing.
 func assertNoFlowFrom(t *testing.T, skill string) {
