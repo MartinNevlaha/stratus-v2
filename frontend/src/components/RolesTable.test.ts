@@ -1,0 +1,170 @@
+// @vitest-environment jsdom
+import { it, expect, vi, afterEach } from 'vitest'
+import { mount, unmount, flushSync } from 'svelte'
+import RolesTable from './RolesTable.svelte'
+import type { RolesResponse, RoleSetting } from '$lib/types'
+
+const cell = (model: string, effort: string): RoleSetting => ({ model, effort })
+const row = (model: string) => ({ simple: cell(model, 'low'), normal: cell(model, 'medium'), hard: cell(model, 'high') })
+
+function response(over: Partial<RolesResponse> = {}): RolesResponse {
+  const agents = { plan: row('opus'), diagnose: row('opus'), implement: row('sonnet'), review: row('opus') }
+  return {
+    table: { agents, lead: cell('opus', 'high'), coordinator: cell('opus', 'medium') },
+    global: {},
+    project: {},
+    sources: { 'implement.hard': 'default' },
+    catalog: [
+      { model: 'opus', efforts: ['low', 'medium', 'high'] },
+      { model: 'sonnet', efforts: ['low', 'medium', 'high'] },
+      { model: 'haiku', efforts: [] },
+    ],
+    catalog_error: '',
+    labels: { plan: 'Návrh a plán', diagnose: 'Diagnostika', implement: 'Implementácia', review: 'Kontrola' },
+    ...over,
+  }
+}
+
+interface Call { method: string; url: string; body: unknown }
+
+function stubFetch(roles: RolesResponse, opts: { putStatus?: number; putBody?: unknown } = {}) {
+  const calls: Call[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    const method = init?.method ?? 'GET'
+    calls.push({ method, url: url.pathname + url.search, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    if (url.pathname === '/api/roles/blocks') {
+      return new Response(JSON.stringify({ days: 30, counts: { phase_guard: 3, agent_guard: 1, release_guard: 0 } }))
+    }
+    if (method === 'PUT') {
+      return new Response(JSON.stringify(opts.putBody ?? roles), { status: opts.putStatus ?? 200 })
+    }
+    return new Response(JSON.stringify(roles))
+  }))
+  return calls
+}
+
+async function settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); flushSync() }
+
+async function render() {
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const app = mount(RolesTable, { target })
+  await settle()
+  return { target, cleanup: async () => { await unmount(app); target.remove() } }
+}
+
+function choose(select: HTMLSelectElement, value: string) {
+  select.value = value
+  select.dispatchEvent(new Event('change', { bubbles: true }))
+  flushSync()
+}
+
+const cellEl = (target: Element, key: string) => target.querySelector<HTMLElement>(`[data-cell="${key}"]`)!
+const button = (target: Element, text: string) =>
+  [...target.querySelectorAll('button')].find(b => b.textContent?.trim() === text)
+
+afterEach(() => { vi.unstubAllGlobals() })
+
+it('should render 4 roles by 3 difficulties plus the lead and the coordinator', async () => {
+  stubFetch(response())
+  const { target, cleanup } = await render()
+  try {
+    expect(target.textContent).toContain('Roly a náročnosť')
+    for (const label of ['Návrh a plán', 'Diagnostika', 'Implementácia', 'Kontrola', 'Vedenie', 'Koordinátor']) {
+      expect(target.textContent).toContain(label)
+    }
+    for (const head of ['jednoduchá', 'bežná', 'náročná']) expect(target.textContent).toContain(head)
+    for (const role of ['plan', 'diagnose', 'implement', 'review']) {
+      for (const d of ['simple', 'normal', 'hard']) expect(cellEl(target, `${role}.${d}`)).toBeTruthy()
+    }
+    expect(cellEl(target, 'lead')).toBeTruthy()
+    expect(cellEl(target, 'coordinator')).toBeTruthy()
+    expect(target.textContent).toContain('(jedno nastavenie; v relácii ho zmeníš cez /model a /effort)')
+    expect(cellEl(target, 'implement.hard').querySelector<HTMLSelectElement>('.model')!.value).toBe('sonnet')
+    expect(cellEl(target, 'implement.hard').querySelector<HTMLSelectElement>('.effort')!.value).toBe('high')
+  } finally { await cleanup() }
+})
+
+it('should send the changed cell with PUT scope=global when Uložiť is clicked', async () => {
+  const calls = stubFetch(response())
+  const { target, cleanup } = await render()
+  try {
+    choose(cellEl(target, 'implement.hard').querySelector<HTMLSelectElement>('.effort')!, 'low')
+    button(target, 'Uložiť')!.click()
+    await settle()
+    const put = calls.find(c => c.method === 'PUT')!
+    expect(put.url).toBe('/api/roles?scope=global')
+    expect(put.body).toEqual({ agents: { implement: { hard: { model: 'sonnet', effort: 'low' } } } })
+  } finally { await cleanup() }
+})
+
+it('should send scope=project in project scope and offer to clear the project layer', async () => {
+  const calls = stubFetch(response({ project: { agents: { review: { simple: cell('opus', 'low') } } } }))
+  const { target, cleanup } = await render()
+  try {
+    expect(button(target, 'Zrušiť nastavenie projektu')).toBeUndefined()
+    button(target, 'Len tento projekt')!.click()
+    flushSync()
+    choose(cellEl(target, 'lead').querySelector<HTMLSelectElement>('.effort')!, 'low')
+    button(target, 'Uložiť')!.click()
+    await settle()
+    const put = calls.find(c => c.method === 'PUT')!
+    expect(put.url).toBe('/api/roles?scope=project')
+    expect(put.body).toEqual({
+      agents: { review: { simple: { model: 'opus', effort: 'low' } } },
+      lead: { model: 'opus', effort: 'low' },
+    })
+    button(target, 'Zrušiť nastavenie projektu')!.click()
+    await settle()
+    const puts = calls.filter(c => c.method === 'PUT')
+    expect(puts[1].url).toBe('/api/roles?scope=project')
+    expect(puts[1].body).toEqual({})
+  } finally { await cleanup() }
+})
+
+it('should mark cells that come from the project', async () => {
+  stubFetch(response({ sources: { 'implement.hard': 'project', 'plan.simple': 'global' } }))
+  const { target, cleanup } = await render()
+  try {
+    expect(cellEl(target, 'implement.hard').textContent).toContain('projekt')
+    expect(cellEl(target, 'plan.simple').textContent).not.toContain('projekt')
+  } finally { await cleanup() }
+})
+
+it('should show the server message when saving fails with 400', async () => {
+  stubFetch(response(), { putStatus: 400, putBody: { error: 'implement.hard: model sonnet has no effort "max"' } })
+  const { target, cleanup } = await render()
+  try {
+    button(target, 'Uložiť')!.click()
+    await settle()
+    expect(target.querySelector('.err-msg')?.textContent).toBe('implement.hard: model sonnet has no effort "max"')
+  } finally { await cleanup() }
+})
+
+it('should show no effort select for a model that lists no efforts', async () => {
+  stubFetch(response())
+  const { target, cleanup } = await render()
+  try {
+    const implement = cellEl(target, 'implement.hard')
+    choose(implement.querySelector<HTMLSelectElement>('.model')!, 'haiku')
+    expect(implement.querySelector('.effort')).toBeNull()
+  } finally { await cleanup() }
+})
+
+it('should show the catalog error line when the catalog could not be read', async () => {
+  stubFetch(response({ catalog_error: 'find claude: not found' }))
+  const { target, cleanup } = await render()
+  try {
+    expect(target.textContent).toContain('Katalóg modelov sa nepodarilo načítať, ponuka je predvolená: find claude: not found')
+  } finally { await cleanup() }
+})
+
+it('should render the block counts of the last 30 days', async () => {
+  stubFetch(response())
+  const { target, cleanup } = await render()
+  try {
+    expect(target.textContent).toContain('Blokovania za 30 dní')
+    expect(target.textContent).toContain('Pravidlo 2 (zápisy rolí): 3 · Model a stupeň agenta: 1 · Pravidlo 3 (push a nasadenie): 0')
+  } finally { await cleanup() }
+})

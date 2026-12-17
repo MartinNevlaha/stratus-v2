@@ -87,7 +87,7 @@ Each launch of a role agent states a difficulty, and the roles table turns role 
 | Implementácia | sonnet/low | sonnet/medium | sonnet/high |
 | Kontrola | opus/low | opus/medium | opus/high |
 
-The table is layered cell by cell and changed with `PUT /api/roles` or by editing the files: built-in defaults, then the global file `$XDG_CONFIG_HOME/stratus/roles.json` (`~/.config/stratus/roles.json` when `XDG_CONFIG_HOME` is not set), then the `roles` key of the project's `.stratus.json`. The lead (Vedenie) and the coordinator have a cell each.
+The table is layered cell by cell and changed in the Tím table of the window, with `PUT /api/roles`, or by editing the files: built-in defaults, then the global file `$XDG_CONFIG_HOME/stratus/roles.json` (`~/.config/stratus/roles.json` when `XDG_CONFIG_HOME` is not set), then the `roles` key of the project's `.stratus.json`. The lead (Vedenie) and the coordinator have a cell each.
 
 ### Rules of the roles
 - **Rule 1 — a plan first.** `implementacia` runs only in a flow with an approved plan; `agent_guard` checks that at launch.

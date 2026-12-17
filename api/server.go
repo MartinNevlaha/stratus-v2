@@ -313,6 +313,7 @@ func (s *Server) Handler() http.Handler {
 	// Flows
 	s.registerFlowRoutes(mux)
 	s.registerRolesRoutes(mux)
+	s.registerRoleBlocksRoutes(mux)
 	s.registerRolesCheckRoutes(mux)
 
 	// Waits: open questions and permission requests

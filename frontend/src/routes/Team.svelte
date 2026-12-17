@@ -5,6 +5,7 @@
   import { debounce } from '$lib/comms'
   import CommsPeers from '../components/CommsPeers.svelte'
   import CommsFeed from '../components/CommsFeed.svelte'
+  import RolesTable from '../components/RolesTable.svelte'
   import type { Peer, CommsMessage } from '$lib/types'
 
   let peers = $state<Peer[]>([])
@@ -48,6 +49,7 @@
 </script>
 
 <div class="comms">
+  <RolesTable />
   {#if error}<div class="error-banner" role="alert">{error}</div>{/if}
   {#if loading}
     <div class="loading">Loading…</div>
@@ -60,8 +62,8 @@
 </div>
 
 <style>
-  .comms { height: 100%; display: flex; flex-direction: column; }
-  .grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 1fr) minmax(320px, 2fr); gap: 14px; }
+  .comms { height: 100%; display: flex; flex-direction: column; overflow-y: auto; }
+  .grid { flex: 1; min-height: 360px; display: grid; grid-template-columns: minmax(220px, 1fr) minmax(320px, 2fr); gap: 14px; }
   .loading { text-align: center; padding: 48px; color: #8b949e; }
   .error-banner { padding: 8px 14px; margin-bottom: 12px; background: rgba(248,81,73,0.1); border: 1px solid #f85149; border-radius: 6px; color: #f85149; font-size: 13px; }
   @media (max-width: 900px) {

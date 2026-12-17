@@ -493,3 +493,32 @@ export interface SuperpowersUpdateEvent {
   done?: boolean
   error?: string
 }
+
+// GET/PUT /api/roles: the model and effort each role runs with
+export interface RoleSetting {
+  model: string
+  effort: string
+}
+
+// One layer of the table (global, project) or the effective table; a layer may fill only some cells.
+export interface RolesTable {
+  agents?: Record<string, Partial<Record<Difficulty, RoleSetting>>>
+  lead?: RoleSetting
+  coordinator?: RoleSetting
+}
+
+export interface RolesResponse {
+  table: RolesTable // the effective table
+  global: RolesTable
+  project: RolesTable
+  sources: Record<string, 'default' | 'global' | 'project'> // keyed "implement.hard", "lead", "coordinator"
+  catalog: { model: string; efforts: string[] }[]
+  catalog_error: string
+  labels: Record<string, string>
+}
+
+// GET /api/roles/blocks: denials of the last `days` days per hook name
+export interface RoleBlocks {
+  days: number
+  counts: Record<string, number>
+}

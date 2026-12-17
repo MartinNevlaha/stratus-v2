@@ -10,7 +10,7 @@ import (
 
 func readDenialLog(t *testing.T, dir string) []map[string]any {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(dir, denialLogName))
+	data, err := os.ReadFile(filepath.Join(dir, DenialLogName))
 	if err != nil {
 		t.Fatalf("read denial log: %v", err)
 	}
@@ -54,6 +54,7 @@ func TestAuditDenialWritesJSONL(t *testing.T) {
 		"session_id": "session-a",
 		"agent_type": "navrh-a-plan",
 		"command":    "rm -rf build",
+		"cwd":        root,
 	} {
 		if got, _ := rec[key].(string); got != want {
 			t.Errorf("denial record %s = %q, want %q", key, got, want)

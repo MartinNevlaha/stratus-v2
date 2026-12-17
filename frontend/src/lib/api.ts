@@ -34,6 +34,9 @@ import type {
   CommsMessage,
   VexorIndexStatus,
   SendMessageResult,
+  RolesResponse,
+  RolesTable,
+  RoleBlocks,
 } from './types'
 
 const BASE = '/api'
@@ -127,6 +130,10 @@ export const releaseWait = (id: string) => post<unknown>(`/waits/${encodeURIComp
 export const getQuestionsConfig = () => get<{ wait_seconds: number }>('/config/questions')
 export const updateQuestionsConfig = (c: { wait_seconds: number }) =>
   put<{ wait_seconds: number }>('/config/questions', c)
+export const getRoles = () => get<RolesResponse>('/roles')
+export const saveRoles = (scope: 'global' | 'project', table: RolesTable) =>
+  put<RolesResponse>(`/roles?scope=${scope}`, table)
+export const getRoleBlocks = () => get<RoleBlocks>('/roles/blocks')
 export const setTaskDifficulty = (flowId: string, index: number, difficulty: Difficulty) =>
   put<Flow>(`/flows/${encodeURIComponent(flowId)}/tasks/${index}/difficulty`, { difficulty })
 export const listWorkflows = () => get<WorkflowState[]>('/workflows')
