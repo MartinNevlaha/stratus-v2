@@ -328,6 +328,103 @@ func (c *Config) SaveLocked(path string) error {
 	return WriteFileAtomic(path, data)
 }
 
+// SaveSection rewrites one top-level key of the JSON object at path and keeps
+// every other key, in its order. It takes the write lock. A nil or empty value
+// removes the key; removing a key of a missing file creates nothing. A file
+// that is not a JSON object is an error and stays untouched. Use it for a
+// section Config does not own, such as "roles"; SaveLocked keeps those.
+func SaveSection(path, key string, value json.RawMessage) error {
+	value = bytes.TrimSpace(value)
+	if len(value) > 0 && !json.Valid(value) {
+		return fmt.Errorf("save section %q of %s: value is not valid JSON", key, path)
+	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+
+	names, sections, err := readSections(path)
+	if err != nil {
+		return fmt.Errorf("save section %q: %w", key, err)
+	}
+	_, present := sections[key]
+	switch {
+	case len(value) == 0 && !present:
+		return nil
+	case len(value) == 0:
+		delete(sections, key)
+		for i, name := range names {
+			if name == key {
+				names = append(names[:i], names[i+1:]...)
+				break
+			}
+		}
+	case !present:
+		names = append(names, key)
+		sections[key] = value
+	default:
+		sections[key] = value
+	}
+
+	var out bytes.Buffer
+	out.WriteString("{")
+	for i, name := range names {
+		encoded, err := json.Marshal(name)
+		if err != nil {
+			return fmt.Errorf("save section %q: encode key %q: %w", key, name, err)
+		}
+		if i > 0 {
+			out.WriteString(",")
+		}
+		out.WriteString("\n  ")
+		out.Write(encoded)
+		out.WriteString(": ")
+		if err := json.Indent(&out, sections[name], "  ", "  "); err != nil {
+			return fmt.Errorf("save section %q: indent %q: %w", key, name, err)
+		}
+	}
+	if len(names) > 0 {
+		out.WriteString("\n")
+	}
+	out.WriteString("}")
+	return WriteFileAtomic(path, out.Bytes())
+}
+
+// readSections reads the top-level keys of the JSON object at path, in file
+// order, with their raw values. A missing or empty file has none.
+func readSections(path string) ([]string, map[string]json.RawMessage, error) {
+	sections := map[string]json.RawMessage{}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && len(bytes.TrimSpace(raw)) == 0) {
+		return nil, sections, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, nil, fmt.Errorf("%s is not a JSON object", path)
+	}
+	var names []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		name, _ := tok.(string)
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		if _, dup := sections[name]; !dup {
+			names = append(names, name)
+		}
+		sections[name] = value
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return names, sections, nil
+}
+
 // ownedKeys returns the lower-cased json names of Config's top-level fields.
 func ownedKeys() map[string]bool {
 	t := reflect.TypeOf(Config{})
