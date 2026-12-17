@@ -183,6 +183,7 @@ export async function uploadTerminalFile(file: Blob, filename: string): Promise<
   const form = new FormData()
   form.append('file', file, filename)
   const res = await fetch(BASE + '/terminal/upload', { method: 'POST', body: form })
+  if (res.status === 413) throw new Error('súbor je väčší ako 100 MB')
   if (!res.ok) throw new Error(`Upload error: ${res.status}`)
   return res.json()
 }

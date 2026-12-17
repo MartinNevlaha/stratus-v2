@@ -214,6 +214,22 @@ it('should type nothing when an upload fails', async () => {
   }
 })
 
+it('should say the file is too large when the server answers 413', async () => {
+  const { target, app, ws } = setup()
+  try {
+    // uploadTerminalFile is mocked here; it rejects with the message the real one uses for 413.
+    api.uploadTerminalFile.mockRejectedValueOnce(new Error('súbor je väčší ako 100 MB'))
+    dropFiles(target, [new File(['x'], 'big.bin')])
+    await vi.waitFor(() => expect(api.uploadTerminalFile).toHaveBeenCalledTimes(1))
+    await settle()
+    flushSync()
+    expect(target.textContent).toContain('Nahranie zlyhalo: súbor je väčší ako 100 MB')
+    expect(ws.sentOfType('input')).toEqual([])
+  } finally {
+    await unmount(app as never)
+  }
+})
+
 it('should accept a dropped PDF', async () => {
   const { target, app, ws } = setup()
   try {
