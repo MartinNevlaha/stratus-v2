@@ -4,6 +4,7 @@
 package release
 
 import (
+	"path"
 	"regexp"
 	"strings"
 )
@@ -44,7 +45,7 @@ func Detect(command, branch string, deploy []string) (Kind, string) {
 		if len(words) == 0 {
 			continue
 		}
-		switch words[0] {
+		switch path.Base(words[0]) {
 		case "git":
 			sub, args := gitSubcommand(words[1:])
 			switch sub {
@@ -77,12 +78,42 @@ func Detect(command, branch string, deploy []string) (Kind, string) {
 var assignRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // keywords start a command without being it (`if x; then git push`, `{ git push; }`).
-var keywords = map[string]bool{"then": true, "do": true, "else": true, "{": true, "!": true, "time": true, "exec": true}
+var keywords = map[string]bool{
+	"then": true, "do": true, "else": true, "{": true, "!": true, "time": true, "exec": true,
+	"if": true, "elif": true, "while": true, "until": true,
+}
 
-// skipLeading drops VAR=value assignments and shell keywords before the command.
+// wrappers run the rest of their line as a command. The value is the short options that
+// take a separate argument (`sudo -u me`, `env -u VAR`, `timeout -s KILL`).
+var wrappers = map[string]string{"sudo": "ugChprtUT", "env": "uCS", "timeout": "ks", "nohup": "", "command": ""}
+
+// skipLeading drops what comes before the command: VAR=value assignments, shell keywords
+// and wrappers with their options (and timeout's duration).
 func skipLeading(words []string) []string {
-	for len(words) > 0 && (assignRe.MatchString(words[0]) || keywords[words[0]]) {
-		words = words[1:]
+	for len(words) > 0 {
+		w := words[0]
+		if valued, ok := wrappers[w]; ok {
+			words = skipOptions(words[1:], valued)
+			if w == "timeout" && len(words) > 0 {
+				words = words[1:]
+			}
+		} else if assignRe.MatchString(w) || keywords[w] {
+			words = words[1:]
+		} else {
+			break
+		}
+	}
+	return words
+}
+
+// skipOptions drops leading options; valued lists the short ones that take an argument.
+func skipOptions(words []string, valued string) []string {
+	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
+		n := 1
+		if len(words[0]) == 2 && strings.ContainsRune(valued, rune(words[0][1])) {
+			n = 2
+		}
+		words = words[min(n, len(words)):]
 	}
 	return words
 }
@@ -177,9 +208,10 @@ func splitSegments(cmd string) []string {
 			for i+1 < len(rs) && rs[i+1] != '\n' {
 				i++
 			}
-		case c == '<' && i+1 < len(rs) && rs[i+1] == '<' && (i+2 >= len(rs) || rs[i+2] != '<'):
+		case c == '<' && i+1 < len(rs) && rs[i+1] == '<' && (i == 0 || rs[i-1] != '<') && (i+2 >= len(rs) || rs[i+2] != '<'):
 			delim, next := heredocDelimiter(rs, i+2)
-			if delim != "" {
+			// A numeric word is a shift (`$((1<<3))`), not a delimiter; `<<<` is a here-string.
+			if delim != "" && strings.Trim(delim, "0123456789") != "" {
 				heredocs = append(heredocs, delim)
 			}
 			cur.WriteString("<<")

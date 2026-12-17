@@ -127,3 +127,14 @@ func TestAgentGuard_NonRoleAgentMakesNoRequest(t *testing.T) {
 		t.Fatalf("%d requests, want none", calls)
 	}
 }
+
+func TestAgentGuard_DenyWithEmptyReasonBlocksWithText(t *testing.T) {
+	t.Setenv("STRATUS_PORT", "1") // the denial audit must not reach a real server
+	srv := checkServer(t, 200, `{"allow":false,"reason":""}`, nil, nil)
+
+	got := agentGuard(agentEvent("Agent", "implementacia"), srv.URL, &http.Client{})
+
+	if got.Continue || got.Reason != agentGuardDownText {
+		t.Fatalf("decision = %+v, want a block with the fallback text", got)
+	}
+}

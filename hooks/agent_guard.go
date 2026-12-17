@@ -49,6 +49,9 @@ func agentGuard(event HookEvent, base string, client *http.Client) Decision {
 		return blockAudited(event, "agent_guard", agentGuardDownText, nil)
 	}
 	if !verdict.Allow {
+		if verdict.Reason == "" {
+			return blockAudited(event, "agent_guard", agentGuardDownText, nil)
+		}
 		return blockAudited(event, "agent_guard", verdict.Reason, nil)
 	}
 	return Decision{Continue: true}

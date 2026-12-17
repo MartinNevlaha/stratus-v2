@@ -118,3 +118,39 @@ func TestKind_Label(t *testing.T) {
 		}
 	}
 }
+
+func TestDetect_HereStringAndShiftAreNotHeredocs(t *testing.T) {
+	for _, cmd := range []string{"cat <<< \"hi\"\ngit push", "x=$((1<<3))\ngit push", "echo $(( 1 << 3 ))\ngit push"} {
+		if kind, _ := Detect(cmd, "feature", nil); kind != Push {
+			t.Errorf("Detect(%q) = %q, want push", cmd, kind)
+		}
+	}
+	if kind, seg := Detect("cat <<EOF\ngit push\nEOF", "feature", nil); kind != "" {
+		t.Errorf("real heredoc body: %q, %q; want none", kind, seg)
+	}
+}
+
+func TestDetect_KeywordsAndWrappers(t *testing.T) {
+	for _, cmd := range []string{
+		"if git push; then echo ok; fi", "while ! git push; do sleep 1; done", "until git push; do :; done",
+		"if x; then :; elif git push; then :; fi",
+		"timeout 60 git push", "timeout -s KILL 60 git push", "sudo -u me git push", "sudo git push",
+		"env GIT_SSH_COMMAND=x git push", "env -u FOO BAR=1 git push", "command git push", "nohup git push",
+		"time git push", "/usr/bin/git push", "sudo /usr/bin/git -C x push",
+	} {
+		if kind, _ := Detect(cmd, "feature", nil); kind != Push {
+			t.Errorf("Detect(%q) = %q, want push", cmd, kind)
+		}
+	}
+	if kind, _ := Detect("sudo -u me gh pr merge 3", "feature", nil); kind != PRMerge {
+		t.Errorf("sudo gh pr merge: kind = %q, want pr-merge", kind)
+	}
+	if kind, _ := Detect("timeout 60 make release", "feature", []string{"make release"}); kind != Deploy {
+		t.Errorf("timeout make release: kind = %q, want deploy", kind)
+	}
+	for _, cmd := range []string{"timeout 60 git status", "sudo echo git push", "env FOO=1 make test"} {
+		if kind, _ := Detect(cmd, "feature", nil); kind != "" {
+			t.Errorf("Detect(%q) = %q, want none", cmd, kind)
+		}
+	}
+}
