@@ -89,13 +89,7 @@ func diagnostikaMayWrite(event HookEvent) bool {
 func stripTempDirWrites(command, root string) string {
 	tmp := filepath.Clean(os.TempDir())
 	quoted := regexp.QuoteMeta(tmp)
-	inProject := func(path string) bool {
-		if root == "" {
-			return false
-		}
-		rel, err := filepath.Rel(root, filepath.Clean(path))
-		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-	}
+	inProject := func(path string) bool { return underRoot(path, root) }
 	keep := func(path string) bool { return strings.Contains(path, "..") || inProject(path) }
 
 	redirect := regexp.MustCompile(`\d?&?>>?\s*(` + quoted + `/[^\s"';|&()<>]+)`)
@@ -251,7 +245,7 @@ func confinedWrites(command, cwd string, fileOK, dirOK func(path string) bool, s
 // and allowed for diagnostika only from its worktree, with no git path option pointing out of it.
 func roleBashAllowed(event HookEvent, inside func(path string) bool) bool {
 	root := architectProjectRoot(event)
-	command := stripTempDirWrites(bashCommand(event), root)
+	command := teeNullRe.ReplaceAllString(stripTempDirWrites(bashCommand(event), root), "$1")
 	none := func(string) bool { return false }
 	fileOK, dirOK := none, none
 	if inside != nil {
@@ -265,6 +259,11 @@ func roleBashAllowed(event HookEvent, inside func(path string) bool) bool {
 	if hasWriteVerb(strings.ToLower(view)) {
 		return false
 	}
+	for _, re := range roleHardVerbRes {
+		if re.MatchString(view) {
+			return false
+		}
+	}
 	soft := hasSoftWriteVerb(view)
 	if !wrote && !soft {
 		return true
@@ -272,19 +271,100 @@ func roleBashAllowed(event HookEvent, inside func(path string) bool) bool {
 	if inside == nil || event.Cwd == "" || !inside(filepath.Join(event.Cwd, "x")) {
 		return false
 	}
-	return !soft || gitPathsInside(rest, event.Cwd, inside)
+	if soft && !(gitPathsInside(rest, event.Cwd, inside) && writeArgsInside(rest, event.Cwd, root, inside)) {
+		return false
+	}
+	return cdInside(rest, event.Cwd, inside)
+}
+
+// outsideOK reports whether a path outside the worktree is one a write command may name: the
+// system temp directory (the project itself excluded, as it may live under it, and the
+// scratchpad is inside it) and /dev.
+func outsideOK(path, root string) bool {
+	if underRoot(path, root) {
+		return false
+	}
+	tmp := filepath.Clean(os.TempDir())
+	return path == tmp || strings.HasPrefix(path, tmp+string(filepath.Separator)) ||
+		path == "/dev" || strings.HasPrefix(path, "/dev/")
+}
+
+// writeArgsInside reports whether, in every segment of the command that holds a write verb,
+// each argument that is an absolute path or climbs with `..` resolves inside the worktree (or
+// to a place outsideOK allows), and no argument is one the shell expands.
+func writeArgsInside(command, cwd, root string, inside func(path string) bool) bool {
+	for _, seg := range commandSplit.Split(command, -1) {
+		if !hasSoftWriteVerb(stripQuotedStrings(seg)) {
+			continue
+		}
+		for _, tok := range strings.Fields(seg) {
+			tok = strings.Trim(tok, `"'`)
+			if strings.Contains(tok, "://") {
+				continue
+			}
+			if i := strings.Index(tok, "="); i >= 0 {
+				tok = strings.Trim(tok[i+1:], `"'`)
+			}
+			if unresolvable(tok) {
+				return false
+			}
+			if !filepath.IsAbs(tok) && !strings.Contains(tok, "..") {
+				continue
+			}
+			if !filepath.IsAbs(tok) {
+				tok = filepath.Join(cwd, tok)
+			}
+			tok = filepath.Clean(tok)
+			if !inside(filepath.Join(tok, "x")) && !outsideOK(tok, root) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// cdRe finds a cd or pushd and its target (empty when it has none: it goes home).
+var cdRe = regexp.MustCompile(`(?:^|[\s;&|(])(?:cd|pushd)(?:\s+("[^"]*"|'[^']*'|[^\s;&|)]+))?`)
+
+// cdInside reports whether every cd or pushd in a command that writes stays in the worktree: a
+// later relative write would otherwise land wherever it went.
+func cdInside(command, cwd string, inside func(path string) bool) bool {
+	for _, m := range cdRe.FindAllStringSubmatch(command, -1) {
+		target := strings.Trim(m[1], `"'`)
+		if target == "" || target == "-" || unresolvable(target) {
+			return false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(cwd, target)
+		}
+		if !inside(filepath.Join(filepath.Clean(target), "x")) {
+			return false
+		}
+	}
+	return true
+}
+
+// underRoot reports whether path lies in the project root.
+func underRoot(path, root string) bool {
+	if root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, filepath.Clean(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // softWriteVerbRes match commands that rewrite files only when run for that: git verbs that
 // change the working tree, formatters in write mode, installers and downloads. They are matched
 // on the original case, since flags like -O and -o differ.
 var softWriteVerbRes = []*regexp.Regexp{
-	regexp.MustCompile(`\bgit\s+(?:-\S+\s+(?:\S+\s+)?)*(?:checkout|restore|stash|clean|apply|am|revert|switch|pull)\b`),
+	regexp.MustCompile(gitPrefix + `(?:(?:checkout|restore|clean|apply|am|revert|switch|pull)(?:\s|$)` +
+		// `git stash list` and `git stash show` only read
+		`|stash(?:\s+(?:push|pop|apply|drop|clear|save|branch|create|store)\b|\s+-\S+|\s*(?:$|[;&|)])))`),
 	regexp.MustCompile(`\b(?:gofmt|goimports)\b[^;&|]*\s-w\b`),
 	regexp.MustCompile(`\bgo\s+(?:fmt|generate|get)\b`),
 	regexp.MustCompile(`\bgo\s+mod\s+(?:tidy|vendor)\b`),
 	regexp.MustCompile(`\bgo\s+(?:build|test)\b[^;&|]*\s-o\b`),
-	regexp.MustCompile(`(?:^|[\s;&|(])(?:patch|ln|rsync|unzip|wget)(?:\s|$)`),
+	regexp.MustCompile(`(?:^|[\s;&|(])(?:patch|ln|rsync|wget)(?:\s|$)`),
 	regexp.MustCompile(`\bsort\b[^;&|]*\s(?:-o|--output)\b`),
 	regexp.MustCompile(`\bcurl\b[^;&|]*\s(?:-[a-zA-Z]*[oO]|--output|--remote-name\S*)(?:\s|=|$)`),
 	regexp.MustCompile(`\btar\b[^;&|]*\s(?:-[a-zA-Z]*[xcru][a-zA-Z]*|--extract|--create|--append|--update)(?:\s|$)`),
@@ -296,16 +376,30 @@ var softWriteVerbRes = []*regexp.Regexp{
 	regexp.MustCompile(`\bsed\b[^;&|]*\s(?:-[a-zA-Z]*i\S*|--in-place\S*)(?:\s|$)`),
 }
 
+// roleHardVerbRes match commands that delete files or change the repository's refs and index.
+// Both roles are refused them everywhere: refs are shared with the project's checkout.
+var roleHardVerbRes = []*regexp.Regexp{
+	regexp.MustCompile(`\bfind\b[^;&|]*\s-(?:delete|fprint\w*|fls)\b`),
+	regexp.MustCompile(`(?:^|[\s;&|(])(?:unlink|shred)(?:\s|$)`),
+	regexp.MustCompile(gitPrefix + `branch\b[^;&|]*\s(?:-[a-zA-Z]*[fdDmMcC][a-zA-Z]*|--(?:force|delete|move|copy))(?:\s|=|$)`),
+	regexp.MustCompile(gitPrefix + `tag\b[^;&|]*\s(?:-[a-zA-Z]*[dfasmu][a-zA-Z]*|--(?:delete|force|annotate|sign|message))(?:\s|=|$)`),
+	regexp.MustCompile(gitPrefix + `worktree\s+(?:remove|prune|move|lock|unlock|repair)(?:\s|$)`),
+	regexp.MustCompile(gitPrefix + `(?:update-ref|update-index|read-tree|symbolic-ref)(?:\s|$)`),
+}
+
 // toNullRe is a download or output flag that goes to /dev/null: nothing is written.
 var toNullRe = regexp.MustCompile(`(?:-[a-zA-Z]*[oO]|--output)\s+/dev/null\b`)
 
 var (
 	blackRe      = regexp.MustCompile(`(?:^|[\s;&|(])black(?:\s|$)`)
+	unzipRe      = regexp.MustCompile(`(?:^|[\s;&|(])unzip(?:\s|$)`)
+	unzipReadRe  = regexp.MustCompile(`\s-[a-zA-Z]*[ltvZp][a-zA-Z]*(?:\s|$)`)
+	teeNullRe    = regexp.MustCompile(`\btee(?:\s+-\S+)*\s+/dev/null(\s*(?:$|[;&|)]))`)
 	commandSplit = regexp.MustCompile(`[;&|\n]+`)
 )
 
 // hasSoftWriteVerb reports whether the command contains one of softWriteVerbRes. black counts
-// unless the same command says --check or --diff.
+// unless the same command says --check or --diff, unzip unless it only lists, tests or prints.
 func hasSoftWriteVerb(view string) bool {
 	view = toNullRe.ReplaceAllString(view, " ")
 	for _, re := range softWriteVerbRes {
@@ -315,6 +409,9 @@ func hasSoftWriteVerb(view string) bool {
 	}
 	for _, seg := range commandSplit.Split(view, -1) {
 		if blackRe.MatchString(seg) && !strings.Contains(seg, "--check") && !strings.Contains(seg, "--diff") {
+			return true
+		}
+		if unzipRe.MatchString(seg) && !unzipReadRe.MatchString(seg) {
 			return true
 		}
 	}
@@ -460,6 +557,11 @@ var redirectWritePatterns = []string{
 	"sed -i", "awk -i",
 }
 
+// gitPrefix matches `git` and its global options, so that what follows is the subcommand and
+// not a later word (`git --no-pager log --grep restore` has no `restore` subcommand). The
+// options that take a value are named; any other `-x` is a flag on its own.
+const gitPrefix = `\bgit\s+(?:(?:-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)\s+\S+\s+|-\S+\s+)*`
+
 // writeCommandRe matches file-modifying commands on word boundaries. The git alternative
 // skips leading global flags and their values, so it matches `git -C /repo commit` but not
 // `git worktree add` -- a scratch tree is not a repository write, and a reviewer needs one
@@ -468,7 +570,7 @@ var writeCommandRe = regexp.MustCompile(
 	`\b(?:tee|install|rmdir|rm|mkdir|mv|cp|touch|chmod|chown|truncate)\b` +
 		// dd only writes with if=/of=; bare `dd` is also a date-format token (`MM-DD`).
 		`|\bdd\s+(?:if|of|bs|count|conv|seek|skip)=` +
-		`|\bgit\s+(?:-\S+\s+(?:\S+\s+)?)*(?:(?:add|commit|push|rebase|cherry-pick|reset)\b|merge(?:\s|$))`)
+		`|` + gitPrefix + `(?:(?:add|commit|push|rebase|cherry-pick|reset)\b|merge(?:\s|$))`)
 
 // heredocStartRe matches a heredoc opener (`<<EOF`, `<<-'EOF'`, `<<"EOF"`) and captures its delimiter.
 var heredocStartRe = regexp.MustCompile(`<<-?\s*['"]?(\w+)['"]?`)

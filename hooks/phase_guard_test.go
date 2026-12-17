@@ -542,6 +542,11 @@ func TestPhaseGuard_KontrolaBashWriteProbes(t *testing.T) {
 		"unzip a.zip", "npm install", "pnpm add x", "yarn add x", "npm ci",
 		"prettier --write .", "eslint --fix .", "ruff check --fix .", "black .", "go build -o bin/x ./cmd/x",
 		"sed -i s/a/b/ x.go", "sed -ni s/a/b/p x.go",
+		// deletes and ref or index changes
+		"find . -name x -delete", "unlink f", "shred f", "git branch -f x", "git branch -D x",
+		"git branch -d x", "git branch --delete x", "git update-ref refs/heads/x HEAD", "git tag -d v1",
+		"git worktree remove x", "git update-index --assume-unchanged f", "git read-tree HEAD",
+		"git --no-pager stash", "git stash -u", "unzip a.zip", "unzip -d out a.zip",
 	}
 	for _, cmd := range denied {
 		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "kontrola", Cwd: root, ToolInput: map[string]any{"command": cmd}})
@@ -559,6 +564,11 @@ func TestPhaseGuard_KontrolaBashWriteProbes(t *testing.T) {
 		"black --check .", "curl -s http://x/api -o /dev/null", "tar tf a.tar", "git log --patch -1",
 		"grep -rn \"a>b\" .", "jq '.a > 3' f.json", "go test ./... 2>/dev/null",
 		"go build ./...", "ls -ln", "git merge-base HEAD main",
+		// a git verb that is only a later word, or a read of a verb that also writes
+		"git stash list", "git stash show -p", "git --no-pager log --grep restore", "git checkout-index --help",
+		"git --no-pager log --grep add", "git log --grep=checkout", "go test ./... | tee /dev/null", "unzip -l a.zip",
+		"git branch", "git branch -a", "git branch --list 'v*'", "git tag -l", "git worktree list",
+		"find . -name '*.go' -print",
 	}
 	for _, cmd := range allowed {
 		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "kontrola", Cwd: root, ToolInput: map[string]any{"command": cmd}})
@@ -611,6 +621,41 @@ func TestPhaseGuard_DiagnostikaBashWriteProbes(t *testing.T) {
 		{"git checkout -- a.go", root, false},
 		{"gofmt -w a.go", root, false},
 		{"git checkout -- a.go; echo x > " + worktree + "/a", root, false},
+		// a write verb may not name a path outside the worktree
+		{"gofmt -w " + root + "/a.go", worktree, false},
+		{"sed -ni s/a/b/p " + root + "/a.go", worktree, false},
+		{"sed -n -i s/a/b/ " + root + "/a.go", worktree, false},
+		{"curl -o " + root + "/a.go http://x", worktree, false},
+		{"patch " + root + "/a.go < x.diff", worktree, false},
+		{"sort -o " + root + "/a.go " + root + "/a.go", worktree, false},
+		{"go fmt " + root + "/...", worktree, false},
+		{"git checkout HEAD -- " + root + "/a.go", worktree, false},
+		{"gofmt -w ../project/a.go", worktree, false},
+		{"gofmt -w " + worktree + "/../project/a.go", worktree, false},
+		{"gofmt -w a.go " + root + "/b.go", worktree, false},
+		{"gofmt -w $F", worktree, false},
+		{"git checkout -- a.go && gofmt -w " + root + "/b.go", worktree, false},
+		{"gofmt -w " + worktree + "/a.go", worktree, true},
+		{"gofmt -w ./...", worktree, true},
+		{"go fmt ./...", worktree, true},
+		{"git checkout --detach abc123", worktree, true},
+		{"curl -o dbg.json http://x/../y", worktree, true},
+		{"curl -o /tmp/o.json http://x", worktree, true},
+		{"echo x > /tmp/o", worktree, true},
+		{"gofmt -w a.go 2>/dev/null", worktree, true},
+		// a cd out of the worktree in a command that writes
+		{"cd " + root + " && git checkout -- f", worktree, false},
+		{"cd .. && git checkout .", worktree, false},
+		{"cd " + root + " && echo x > f", worktree, false},
+		{"cd && git checkout .", worktree, false},
+		{"pushd " + root + "; gofmt -w a.go", worktree, false},
+		{"cd sub && git checkout -- f", worktree, true},
+		{"cd " + worktree + " && gofmt -w a.go", root, false},
+		{"cd " + root + " && git log --oneline", worktree, true},
+		// branch and ref changes are never the worktree's own
+		{"git branch -D x", worktree, false},
+		{"git update-ref refs/heads/x HEAD", worktree, false},
+		{"git branch -a", worktree, true},
 		// reads stay allowed
 		{"git -C " + root + " log --oneline -3", worktree, true},
 		{"git diff", root, true},
