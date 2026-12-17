@@ -203,7 +203,7 @@ Start it from "Stratus" in the app menu, or run `stratus-app`.
 - **Adding projects:** pick a known project from `~/.stratus/data`, or a folder that contains `.stratus.json` (run `stratus init` there first).
 - **Servers:** opening a project starts its server if it is not running; server logs are in `~/.stratus/app/logs/`.
 - **Closing and quitting:** closing the window hides it to the tray. Quitting from the tray leaves servers, terminals and Claude sessions running.
-- **Updating:** run `stratus update`, or `git pull && make install && make install-app`, then choose "Reštartovať servery" in the window. Terminals and sessions survive the restart.
+- **Updating:** `stratus update` updates only the `stratus` binary; `git pull && make install && make install-app` updates both it and the window. Then choose "Reštartovať servery" in the window (terminals and sessions survive the restart); a new window build runs after you quit the window from the tray and start it again.
 - **Uninstall:** `make uninstall-app` removes the binary, the menu entry and autostart. Servers keep running.
 
 **Troubleshooting:**
