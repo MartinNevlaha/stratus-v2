@@ -158,7 +158,7 @@ func TestStartStep_AppendsUnknownStepWithStratusHistory(t *testing.T) {
 	}
 }
 
-const planMD = "# Plan\n\n### Task 1: One\n\nx\n\n### Task 2: Two\n\ny\n"
+const planMD = "# Plan\n\n### Task 1: One\n\n**Náročnosť:** bežná\n\nx\n\n### Task 2: Two\n\n**Náročnosť:** bežná\n\ny\n"
 
 func TestFlowApplyPlan_KeepsDoneTasks(t *testing.T) {
 	f := newFlow()
@@ -239,7 +239,8 @@ func TestFlowApplyLedger_MarksTasksAndRulings(t *testing.T) {
 	if f.LedgerPath != "/r/.superpowers/sdd/x/progress.md" || f.LedgerMTime != 42 || f.LedgerContent == "" {
 		t.Errorf("ledger fields = %q %d", f.LedgerPath, f.LedgerMTime)
 	}
-	if len(f.Warnings) != 0 {
+	// The 7.1.0 plan fixture states no difficulty levels; nothing else is wrong.
+	if !reflect.DeepEqual(f.Warnings, []string{warnNoDifficulty}) {
 		t.Errorf("warnings = %q", f.Warnings)
 	}
 }
@@ -352,4 +353,67 @@ func TestFlowApplyPlan_KeepsLedgerOnlyDoneTasks(t *testing.T) {
 	if len(f.Tasks) != 3 || f.Tasks[2].Title != "Five" || f.Tasks[2].Status != "done" {
 		t.Errorf("tasks = %+v", f.Tasks)
 	}
+}
+
+func TestFlowApplyPlan_DefaultDifficultyWarns(t *testing.T) {
+	f := newFlow()
+	f.ApplyPlan("p", "r", readFixture(t, "plan-difficulty.md"))
+	want := []struct {
+		d  Difficulty
+		by string
+	}{{Simple, "plan"}, {Hard, "plan"}, {Normal, "default"}}
+	if len(f.Tasks) != len(want) {
+		t.Fatalf("tasks = %+v", f.Tasks)
+	}
+	for i, w := range want {
+		if f.Tasks[i].Difficulty != w.d || f.Tasks[i].DifficultyBy != w.by {
+			t.Errorf("task %d = %q by %q; want %q by %q", i+1, f.Tasks[i].Difficulty, f.Tasks[i].DifficultyBy, w.d, w.by)
+		}
+	}
+	if f.Tasks[1].DifficultyReason != "migrácia dát" {
+		t.Errorf("reason = %q", f.Tasks[1].DifficultyReason)
+	}
+	if !hasWarning(f, warnNoDifficulty) {
+		t.Errorf("warnings = %v; want %q", f.Warnings, warnNoDifficulty)
+	}
+
+	full := strings.Replace(readFixture(t, "plan-difficulty.md"),
+		"### Task 3: Update the docs\n", "### Task 3: Update the docs\n\n**Náročnosť:** bežná — text only\n", 1)
+	f.ApplyPlan("p", "r", full)
+	if hasWarning(f, warnNoDifficulty) {
+		t.Errorf("warnings = %v; want %q cleared", f.Warnings, warnNoDifficulty)
+	}
+	if f.Tasks[2].Difficulty != Normal || f.Tasks[2].DifficultyBy != "plan" {
+		t.Errorf("task 3 = %+v", f.Tasks[2])
+	}
+}
+
+func TestFlowApplyPlan_OverrideWins(t *testing.T) {
+	f := newFlow()
+	f.DifficultyOverrides = map[int]Difficulty{3: Hard}
+	plan := readFixture(t, "plan-difficulty.md")
+	for range 2 {
+		f.ApplyPlan("p", "r", plan)
+		if got := f.Tasks[2]; got.Difficulty != Hard || got.DifficultyBy != "používateľ" {
+			t.Errorf("task 3 = %+v; want hard by používateľ", got)
+		}
+		if got := f.Tasks[0]; got.Difficulty != Simple || got.DifficultyBy != "plan" {
+			t.Errorf("task 1 = %+v; want simple by plan", got)
+		}
+	}
+	if hasWarning(f, warnNoDifficulty) {
+		t.Errorf("warnings = %v; an overridden task is no longer missing a level", f.Warnings)
+	}
+	if f.DifficultyOverrides[3] != Hard {
+		t.Errorf("overrides = %v", f.DifficultyOverrides)
+	}
+}
+
+func hasWarning(f *Flow, w string) bool {
+	for _, x := range f.Warnings {
+		if x == w {
+			return true
+		}
+	}
+	return false
 }

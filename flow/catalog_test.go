@@ -55,3 +55,33 @@ func TestStepGenitives_CoverEveryStep(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDifficulty_Synonyms(t *testing.T) {
+	cases := map[Difficulty][]string{
+		Simple: {"jednoduchá", "jednoducha", "simple", "easy", "Jednoduchá", "EASY"},
+		Normal: {"bežná", "bezna", "normal", "standard", "medium", "BEŽNÁ", "Medium"},
+		Hard:   {"náročná", "narocna", "hard", "complex", "difficult", "NÁROČNÁ", "Complex"},
+	}
+	for want, words := range cases {
+		for _, w := range words {
+			got, ok := ParseDifficulty(w)
+			if !ok || got != want {
+				t.Errorf("ParseDifficulty(%q) = %q, %v; want %q, true", w, got, ok, want)
+			}
+		}
+	}
+	for _, w := range []string{"x", "", "jednoduchá úloha"} {
+		if got, ok := ParseDifficulty(w); ok {
+			t.Errorf("ParseDifficulty(%q) = %q, true; want false", w, got)
+		}
+	}
+}
+
+func TestDifficultyLabel_Slovak(t *testing.T) {
+	cases := map[Difficulty]string{Simple: "jednoduchá", Normal: "bežná", Hard: "náročná"}
+	for d, want := range cases {
+		if got := d.Label(); got != want {
+			t.Errorf("%q.Label() = %q; want %q", d, got, want)
+		}
+	}
+}

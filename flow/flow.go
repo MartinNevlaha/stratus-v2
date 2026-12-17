@@ -29,6 +29,11 @@ type Task struct {
 	Title   string `json:"title"`
 	Status  string `json:"status"`
 	Commits string `json:"commits,omitempty"`
+	// Difficulty is the effective level. DifficultyBy says where it comes
+	// from: "plan", "default" (the plan states none, so normal) or "používateľ".
+	Difficulty       Difficulty `json:"difficulty"`
+	DifficultyReason string     `json:"difficulty_reason,omitempty"`
+	DifficultyBy     string     `json:"difficulty_by"`
 }
 
 // Flow is the state of one followed flow. Status is running, done or
@@ -55,7 +60,11 @@ type Flow struct {
 	LedgerContent string `json:"ledger_content,omitempty"`
 	LedgerMTime   int64  `json:"ledger_mtime"`
 
-	Tasks    []Task   `json:"tasks"`
+	Tasks []Task `json:"tasks"`
+	// DifficultyOverrides holds the levels the user chose, by plan task number.
+	// They are kept on the flow, so re-reading the plan does not lose them.
+	DifficultyOverrides map[int]Difficulty `json:"difficulty_overrides,omitempty"`
+
 	Rulings  []string `json:"rulings"`
 	Warnings []string `json:"warnings"`
 
@@ -68,6 +77,8 @@ const (
 	warnNoTasks     = "Plán nemá úlohy v tvare „### Task N: …“."
 	warnForeignHead = "Záznam SDD nemá prvý riadok „# SDD ledger — plan: …“."
 	warnDupTasks    = "Plán má viac úloh s rovnakým číslom „### Task N“; platí prvá z nich."
+
+	warnNoDifficulty = "Niektoré úlohy nemajú stupeň náročnosti, berú sa ako bežné."
 )
 
 // New starts a running flow with the given steps, all pending.
@@ -209,7 +220,8 @@ func (f *Flow) ApplyDesign(path, rel, content string) {
 
 // ApplyPlan records the plan file and rebuilds the task list from its
 // headings, keeping the status and commits of tasks with the same index. A
-// task number the plan repeats shows a warning.
+// task number the plan repeats shows a warning, and so does a task without a
+// difficulty level that the user has not set either.
 func (f *Flow) ApplyPlan(path, rel, content string) {
 	f.PlanPath, f.PlanRel, f.PlanContent = path, rel, content
 	old := map[int]Task{}
@@ -223,7 +235,23 @@ func (f *Flow) ApplyPlan(path, rel, content string) {
 		if o, ok := old[pt.Index]; ok && o.Status == "done" {
 			t.Status, t.Commits = o.Status, o.Commits
 		}
+		switch override, ok := f.DifficultyOverrides[pt.Index]; {
+		case ok:
+			t.Difficulty, t.DifficultyBy = override, "používateľ"
+		case pt.Difficulty != "":
+			t.Difficulty, t.DifficultyBy = pt.Difficulty, "plan"
+		default:
+			t.Difficulty, t.DifficultyBy = Normal, "default"
+		}
+		if pt.Difficulty != "" {
+			t.DifficultyReason = pt.DifficultyReason
+		}
 		f.Tasks = append(f.Tasks, t)
+	}
+	if f.hasDefaultDifficulty() {
+		f.warn(warnNoDifficulty)
+	} else {
+		f.unwarn(warnNoDifficulty)
 	}
 	if len(f.Tasks) == 0 {
 		f.warn(warnNoTasks)
@@ -287,6 +315,16 @@ func (f *Flow) ApplyLedger(path, content string, mtime int64) {
 	if f.Rulings == nil {
 		f.Rulings = []string{}
 	}
+}
+
+// hasDefaultDifficulty reports whether a task fell back to the default level.
+func (f *Flow) hasDefaultDifficulty() bool {
+	for _, t := range f.Tasks {
+		if t.DifficultyBy == "default" {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *Flow) taskIndexOf(n int) int {

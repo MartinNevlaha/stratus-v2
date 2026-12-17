@@ -64,3 +64,44 @@ func ParseStep(s string) (StepKey, bool) {
 func (k StepKey) Label() string {
 	return stepLabels[k]
 }
+
+// Difficulty is how demanding a plan task is. It picks the model for the task.
+type Difficulty string
+
+const (
+	Simple Difficulty = "simple"
+	Normal Difficulty = "normal"
+	Hard   Difficulty = "hard"
+)
+
+var difficultyLabels = map[Difficulty]string{
+	Simple: "jednoduchá",
+	Normal: "bežná",
+	Hard:   "náročná",
+}
+
+// difficultyWords maps the words a plan may use, lower case and without
+// diacritics, to the level.
+var difficultyWords = map[string]Difficulty{
+	"jednoducha": Simple, "simple": Simple, "easy": Simple,
+	"bezna": Normal, "normal": Normal, "standard": Normal, "medium": Normal,
+	"narocna": Hard, "hard": Hard, "complex": Hard, "difficult": Hard,
+}
+
+// diacriticFolder drops the diacritics of the Slovak (and Czech) letters.
+var diacriticFolder = strings.NewReplacer(
+	"á", "a", "ä", "a", "č", "c", "ď", "d", "é", "e", "ě", "e", "í", "i",
+	"ĺ", "l", "ľ", "l", "ň", "n", "ó", "o", "ô", "o", "ŕ", "r", "ř", "r",
+	"š", "s", "ť", "t", "ú", "u", "ů", "u", "ý", "y", "ž", "z",
+)
+
+// ParseDifficulty reads a level word of a plan, ignoring case and diacritics.
+func ParseDifficulty(word string) (Difficulty, bool) {
+	d, ok := difficultyWords[diacriticFolder.Replace(strings.ToLower(strings.TrimSpace(word)))]
+	return d, ok
+}
+
+// Label is the Slovak name of the level shown in the UI.
+func (d Difficulty) Label() string {
+	return difficultyLabels[d]
+}

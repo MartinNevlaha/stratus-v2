@@ -44,9 +44,9 @@ func TestClassifyPath_KindsAndRelative(t *testing.T) {
 func TestParsePlanTasks_Fixture710(t *testing.T) {
 	got, dups := ParsePlanTasks(readFixture(t, "plan-7.1.0.md"))
 	want := []PlanTask{
-		{1, "Add the parser"},
-		{2, "Wire the parser into the server"},
-		{3, "Document the feature"},
+		{Index: 1, Title: "Add the parser"},
+		{Index: 2, Title: "Wire the parser into the server"},
+		{Index: 3, Title: "Document the feature"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ParsePlanTasks = %+v; want %+v", got, want)
@@ -66,7 +66,7 @@ func TestParsePlanTasks_NoHeadings(t *testing.T) {
 func TestParsePlanTasks_DuplicateIndices(t *testing.T) {
 	md := "### Task 1: One\n\n### Task 2: Two\n\n### Task 2: Two again\n\n### Task 3: Three\n\n### Task 1: One again\n"
 	got, dups := ParsePlanTasks(md)
-	want := []PlanTask{{1, "One"}, {2, "Two"}, {3, "Three"}}
+	want := []PlanTask{{Index: 1, Title: "One"}, {Index: 2, Title: "Two"}, {Index: 3, Title: "Three"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ParsePlanTasks = %+v; want %+v", got, want)
 	}
@@ -83,7 +83,7 @@ func TestParsePlanTasks_SkipsFencedCode(t *testing.T) {
 		"  ```\n### Task 5: In an indented fence\n  ```\n\n" +
 		"### Task 2: Also real\n"
 	got, dups := ParsePlanTasks(md)
-	want := []PlanTask{{1, "Real"}, {2, "Also real"}}
+	want := []PlanTask{{Index: 1, Title: "Real"}, {Index: 2, Title: "Also real"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ParsePlanTasks = %+v; want %+v", got, want)
 	}
@@ -176,5 +176,40 @@ func TestFinishOutcome_Commands(t *testing.T) {
 func TestVerifiedSuperpowers_ExactVersions(t *testing.T) {
 	if !reflect.DeepEqual(VerifiedSuperpowers, []string{"7.0.2", "7.1.0"}) {
 		t.Errorf("VerifiedSuperpowers = %v", VerifiedSuperpowers)
+	}
+}
+
+func TestParsePlanTasks_Difficulty(t *testing.T) {
+	got, dups := ParsePlanTasks(readFixture(t, "plan-difficulty.md"))
+	want := []PlanTask{
+		{Index: 1, Title: "Rename the helper", Difficulty: Simple, DifficultyReason: "jeden súbor"},
+		{Index: 2, Title: "Migrate the data", Difficulty: Hard, DifficultyReason: "migrácia dát"},
+		{Index: 3, Title: "Update the docs"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ParsePlanTasks = %+v; want %+v", got, want)
+	}
+	if len(dups) != 0 {
+		t.Errorf("duplicates = %v; want none", dups)
+	}
+}
+
+func TestParsePlanTasks_DifficultyScope(t *testing.T) {
+	md := "**Náročnosť:** náročná — before any task\n\n" +
+		"### Task 1: In a fence only\n\n" +
+		"```markdown\n**Náročnosť:** náročná — inside a fence\n```\n\n" +
+		"### Task 2: Unknown word\n\n**Difficulty:** huge — no such level\n\n" +
+		"### Task 3: English\n\n**Difficulty:** Easy\n\n" +
+		"### Task 3: Duplicate heading\n\n**Náročnosť:** náročná — belongs to the duplicate\n\n" +
+		"### Task 4: Next task\n"
+	got, _ := ParsePlanTasks(md)
+	want := []PlanTask{
+		{Index: 1, Title: "In a fence only"},
+		{Index: 2, Title: "Unknown word"},
+		{Index: 3, Title: "English", Difficulty: Simple},
+		{Index: 4, Title: "Next task"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ParsePlanTasks = %+v; want %+v", got, want)
 	}
 }

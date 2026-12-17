@@ -27,6 +27,11 @@ var (
 	ledgerHeadRe  = regexp.MustCompile(`^# SDD ledger\s+[—-]\s+plan:\s*(.+?)\s*$`)
 	completeRe    = regexp.MustCompile(`(?m)^Task\s+(\d+):\s*complete\b(?:\s*\(commits\s+([0-9a-f]{4,40}\.\.[0-9a-f]{4,40}))?`)
 	refRe         = regexp.MustCompile(`docs/superpowers/(?:specs|plans)/[^/\s"'` + "`" + `()<>]+\.md`)
+
+	// difficultyLineRe matches `**Náročnosť:** <level> — <reason>`, with the
+	// colon inside or outside the bold and an optional list marker. Group 1 is
+	// the level word, group 2 the reason.
+	difficultyLineRe = regexp.MustCompile(`(?i)^\s*(?:[-*]\s+)?\*\*(?:Náročnosť|Narocnost|Difficulty)(?::\*\*|\*\*:)\s*(\p{L}+)\s*(?:[—–-]\s*(.*?))?\s*$`)
 )
 
 var pathMarkers = []string{"docs/superpowers/", ".superpowers/sdd/"}
@@ -66,14 +71,21 @@ func ClassifyPath(p string) (PathKind, string) {
 type PlanTask struct {
 	Index int
 	Title string
+	// Difficulty is the level the plan states for the task, "" when it states
+	// none (or one that is not a known word).
+	Difficulty       Difficulty
+	DifficultyReason string
 }
 
 // ParsePlanTasks lists the task headings of a plan in document order, leaving
 // out headings inside fenced code blocks. When a task number repeats, the
-// first heading wins and dups lists the number once.
+// first heading wins and dups lists the number once. A task's difficulty is
+// the first level line between its heading and the next task heading, outside
+// code blocks.
 func ParsePlanTasks(md string) (tasks []PlanTask, dups []int) {
 	tasks = []PlanTask{}
 	seen := map[int]bool{}
+	cur := -1   // index in tasks of the task whose heading was read last, -1 for none
 	fence := "" // the fence of the open code block, "" outside one
 	for _, line := range strings.Split(normalizeNewlines(md), "\n") {
 		if f := fenceRe.FindStringSubmatch(line); f != nil {
@@ -90,8 +102,14 @@ func ParsePlanTasks(md string) (tasks []PlanTask, dups []int) {
 		}
 		m := taskHeadingRe.FindStringSubmatch(line)
 		if m == nil {
+			if d := difficultyLineRe.FindStringSubmatch(line); d != nil && cur >= 0 && tasks[cur].Difficulty == "" {
+				if level, ok := ParseDifficulty(d[1]); ok {
+					tasks[cur].Difficulty, tasks[cur].DifficultyReason = level, d[2]
+				}
+			}
 			continue
 		}
+		cur = -1
 		n, err := strconv.Atoi(m[1])
 		if err != nil {
 			continue
@@ -104,6 +122,7 @@ func ParsePlanTasks(md string) (tasks []PlanTask, dups []int) {
 		}
 		seen[n] = true
 		tasks = append(tasks, PlanTask{Index: n, Title: m[2]})
+		cur = len(tasks) - 1
 	}
 	return tasks, dups
 }
