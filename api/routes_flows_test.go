@@ -184,20 +184,29 @@ func TestFlowRoutes_ObserveRejectsOversizedBody(t *testing.T) {
 	}
 }
 
-func TestFlowRoutes_ListBlanksFileContents(t *testing.T) {
-	s, h := flowTestServer(t)
-	w := doFlow(h, "POST", "/api/flows", `{"title":"A","reason":"r","session_id":"s1","steps":["plan"]}`)
-	f := decodeFlow(t, w)
-	stored, _ := s.flows.Get(f.ID)
+// seedFlowContents stores spec, plan and ledger texts on the flow.
+func seedFlowContents(t *testing.T, s *Server, id string) {
+	t.Helper()
+	stored, err := s.flows.Get(id)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
 	stored.ApplyDesign("/x/spec.md", "docs/superpowers/specs/spec.md", "DESIGN BODY")
 	stored.ApplyPlan("/x/plan.md", "docs/superpowers/plans/plan.md", "PLAN BODY")
 	stored.ApplyLedger("/x/progress.md", "LEDGER BODY", 1)
-	row, _ := s.db.GetFlow(f.ID)
+	row, _ := s.db.GetFlow(id)
 	b, _ := json.Marshal(stored)
 	row.StateJSON = string(b)
 	if err := s.db.SaveFlow(row); err != nil {
 		t.Fatalf("save: %v", err)
 	}
+}
+
+func TestFlowRoutes_ListBlanksFileContents(t *testing.T) {
+	s, h := flowTestServer(t)
+	w := doFlow(h, "POST", "/api/flows", `{"title":"A","reason":"r","session_id":"s1","steps":["plan"]}`)
+	f := decodeFlow(t, w)
+	seedFlowContents(t, s, f.ID)
 
 	list := doFlow(h, "GET", "/api/flows", "")
 	for _, body := range []string{"DESIGN BODY", "PLAN BODY", "LEDGER BODY"} {
@@ -244,20 +253,41 @@ func TestDashboardState_IncludesRunningFlows(t *testing.T) {
 
 func TestFlowRoutes_NotifyBroadcastsBlankedCopy(t *testing.T) {
 	s, h := flowTestServer(t)
+	w := doFlow(h, "POST", "/api/flows", `{"title":"A","reason":"r","session_id":"s1","steps":["plan"]}`)
+	f := decodeFlow(t, w)
+	seedFlowContents(t, s, f.ID)
+
 	ch := make(chan Message, 8)
 	s.hub.mu.Lock()
 	s.hub.clients[&wsClient{send: ch}] = struct{}{}
 	s.hub.mu.Unlock()
-	doFlow(h, "POST", "/api/flows", `{"title":"A","reason":"r","session_id":"s1","steps":["plan"]}`)
+	// A change of the stored flow, which now holds the three texts, fires the notify.
+	if w := doFlow(h, "PUT", "/api/flows/"+f.ID+"/steps", `{"steps":["plan","implement"],"reason":"bigger"}`); w.Code != http.StatusOK {
+		t.Fatalf("steps = %d %s", w.Code, w.Body.String())
+	}
+	var m Message
 	select {
-	case m := <-ch:
-		if m.Type != "flow_updated" {
-			t.Errorf("type = %s", m.Type)
-		}
-		if f, ok := m.Payload.(*flow.Flow); !ok || f.PlanContent != "" {
-			t.Errorf("payload = %#v", m.Payload)
-		}
+	case m = <-ch:
 	default:
-		t.Error("no flow_updated broadcast")
+		t.Fatal("no flow_updated broadcast")
+	}
+	if m.Type != "flow_updated" {
+		t.Fatalf("type = %s", m.Type)
+	}
+	b, err := json.Marshal(m.Payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	for _, body := range []string{"DESIGN BODY", "PLAN BODY", "LEDGER BODY"} {
+		if strings.Contains(string(b), body) {
+			t.Errorf("broadcast leaks %q", body)
+		}
+	}
+	if !strings.Contains(string(b), "docs/superpowers/plans/plan.md") {
+		t.Errorf("broadcast lost plan_rel: %s", b)
+	}
+	// The stored flow keeps the texts for the Wiki page.
+	if got, _ := s.flows.Get(f.ID); got.PlanContent != "PLAN BODY" {
+		t.Errorf("stored plan content = %q", got.PlanContent)
 	}
 }
