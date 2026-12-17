@@ -126,11 +126,18 @@ func TestFlowObservation_BashLedgerAndFinish(t *testing.T) {
 		t.Errorf("redirect into a plan: got %v ok=%v", got, ok)
 	}
 
-	long := "gh pr create --body \"" + strings.Repeat("ž", 400) + "\""
+	// A finish after a long commit message must reach the server whole, or it misses the finish.
+	finish := "git commit -m \"" + strings.Repeat("x", 2048) + "\" && gh pr create --fill"
+	got, ok = bash(finish)
+	if !ok || got["kind"] != "bash" || got["command"] != finish {
+		t.Errorf("finish after a 2 KiB prefix: ok=%v kind=%v, command posted whole=%v", ok, got["kind"], got["command"] == finish)
+	}
+
+	long := "gh pr create --body \"" + strings.Repeat("ž", 9000) + "\""
 	got, ok = bash(long)
 	command, _ := got["command"].(string)
-	if !ok || len(command) > 500 || len(command) < 490 || !strings.HasPrefix(long, command) {
-		t.Fatalf("long command: ok=%v, len=%d, want a prefix of at most 500 bytes", ok, len(command))
+	if !ok || len(command) > 16384 || len(command) < 16380 || !strings.HasPrefix(long, command) {
+		t.Fatalf("long command: ok=%v, len=%d, want a prefix of at most 16384 bytes", ok, len(command))
 	}
 	if !strings.HasPrefix(command, "gh pr create") || strings.ToValidUTF8(command, "?") != command {
 		t.Errorf("long command was not cut on a character boundary: %q", command[len(command)-4:])

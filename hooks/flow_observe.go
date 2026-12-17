@@ -8,8 +8,10 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/flow"
 )
 
-// maxObservedCommand bounds the Bash command sent with a flow observation.
-const maxObservedCommand = 500
+// maxObservedCommand bounds the Bash command sent with a flow observation. It is large
+// enough that a finish (gh pr create, git merge) after a long commit message or heredoc
+// still reaches the server, which reads the outcome from the command it receives.
+const maxObservedCommand = 16 << 10
 
 // superpowersPrefix marks the Superpowers skills a flow follows.
 const superpowersPrefix = "superpowers:"
