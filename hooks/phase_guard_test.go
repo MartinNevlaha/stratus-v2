@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -310,5 +313,174 @@ func TestIsWriteBashCommandQuotedAndOperatorTextIsReadOnly(t *testing.T) {
 				t.Errorf("isWriteBashCommand(%q) = %v, want %v", tt.cmd, got, tt.want)
 			}
 		})
+	}
+}
+
+const (
+	wantKontrolaDenial    = "Kontrola nič nezapisuje. Nález opíš v správe; opraví ho Implementácia."
+	wantDiagnostikaDenial = "Diagnostika zapisuje len vo svojej kópii projektu (isolation: worktree). " +
+		"Výpis alebo test pridaj tam a test odovzdaj v správe ako text."
+)
+
+func TestPhaseGuard_KontrolaCannotWrite(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+	scratch := "/tmp/claude-1000/-home-martin-projects-app/6939f2e0-4a02/scratchpad"
+
+	cases := []struct {
+		name    string
+		tool    string
+		input   map[string]any
+		allowed bool
+	}{
+		{"Write", "Write", map[string]any{"file_path": filepath.Join(root, "x.go")}, false},
+		{"Edit", "Edit", map[string]any{"file_path": filepath.Join(root, "x.go")}, false},
+		{"Write in docs", "Write", map[string]any{"file_path": filepath.Join(root, "docs", "x.md")}, false},
+		{"NotebookEdit", "NotebookEdit", map[string]any{"notebook_path": filepath.Join(root, "a.ipynb")}, false},
+		{"go test", "Bash", map[string]any{"command": "go test ./..."}, true},
+		{"go test to stderr", "Bash", map[string]any{"command": "go test ./... 2>&1 | tail -20"}, true},
+		{"sed -i", "Bash", map[string]any{"command": "sed -i s/a/b/ x.go"}, false},
+		{"redirect to a file", "Bash", map[string]any{"command": "go test ./... > /tmp/out.txt"}, false},
+		{"redirect to the scratchpad", "Bash", map[string]any{"command": "go test ./... > " + scratch + "/out.txt"}, true},
+		{"git commit", "Bash", map[string]any{"command": "git commit -am x"}, false},
+		{"Read", "Read", map[string]any{"file_path": filepath.Join(root, "x.go")}, true},
+	}
+	for _, c := range cases {
+		d := PhaseGuard(HookEvent{ToolName: c.tool, AgentType: "kontrola", Cwd: root, ToolInput: c.input})
+		if d.Continue != c.allowed {
+			t.Errorf("%s: allowed=%v, want %v (%s)", c.name, d.Continue, c.allowed, d.Reason)
+		}
+		if !c.allowed && d.Reason != wantKontrolaDenial {
+			t.Errorf("%s: reason = %q, want %q", c.name, d.Reason, wantKontrolaDenial)
+		}
+	}
+}
+
+// gitRepoWithWorktree builds a repository with one commit and a second worktree next to it.
+func gitRepoWithWorktree(t *testing.T) (root, worktree string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	base := t.TempDir()
+	root = filepath.Join(base, "project")
+	worktree = filepath.Join(base, "project-diag")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+	git("worktree", "add", "-q", "-b", "diag", worktree)
+	return root, worktree
+}
+
+func TestPhaseGuard_DiagnostikaWritesOnlyInItsWorktree(t *testing.T) {
+	root, worktree := gitRepoWithWorktree(t)
+	other := t.TempDir()
+	if out, err := exec.Command("git", "-C", other, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	cases := []struct {
+		name    string
+		tool    string
+		cwd     string
+		input   map[string]any
+		allowed bool
+	}{
+		{"Write in the worktree", "Write", worktree, map[string]any{"file_path": filepath.Join(worktree, "dbg_test.go")}, true},
+		{"Write in a new subdirectory of the worktree", "Write", worktree, map[string]any{"file_path": filepath.Join(worktree, "new", "dbg.go")}, true},
+		{"Edit in the worktree", "Edit", worktree, map[string]any{"file_path": filepath.Join(worktree, "a.go")}, true},
+		{"NotebookEdit in the worktree", "NotebookEdit", worktree, map[string]any{"notebook_path": filepath.Join(worktree, "a.ipynb")}, true},
+		{"Write in the project", "Write", worktree, map[string]any{"file_path": filepath.Join(root, "x.go")}, false},
+		{"Write that climbs out of the worktree", "Write", worktree, map[string]any{"file_path": filepath.Join(worktree, "..", "project", "x.go")}, false},
+		{"Write in another repository", "Write", worktree, map[string]any{"file_path": filepath.Join(other, "x.go")}, false},
+		{"Write outside any repository", "Write", worktree, map[string]any{"file_path": "/tmp/x.go"}, false},
+		{"Bash redirect, cwd in the worktree", "Bash", worktree, map[string]any{"command": "echo x > dbg.txt"}, true},
+		{"Bash heredoc, cwd in the worktree", "Bash", worktree, map[string]any{"command": "cat > dbg.go <<'EOF'\npackage x\nEOF"}, true},
+		{"Bash mkdir, cwd in the worktree", "Bash", worktree, map[string]any{"command": "mkdir -p sub/dir && echo x > sub/dir/a.txt"}, true},
+		{"Bash redirect, cwd in the project", "Bash", root, map[string]any{"command": "echo x > dbg.txt"}, false},
+		{"Bash redirect into the project, cwd in the worktree", "Bash", worktree, map[string]any{"command": "echo x > " + filepath.Join(root, "dbg.txt")}, false},
+		{"Bash redirect that climbs out, cwd in the worktree", "Bash", worktree, map[string]any{"command": "echo x > ../project/dbg.txt"}, false},
+		{"Bash rm, cwd in the worktree", "Bash", worktree, map[string]any{"command": "rm -rf build"}, false},
+		{"Bash git commit, cwd in the worktree", "Bash", worktree, map[string]any{"command": "git commit -am x"}, false},
+		{"Bash read in the project", "Bash", root, map[string]any{"command": "go test ./... 2>&1 | tail"}, true},
+	}
+	for _, c := range cases {
+		d := PhaseGuard(HookEvent{ToolName: c.tool, AgentType: "diagnostika", Cwd: c.cwd, ToolInput: c.input})
+		if d.Continue != c.allowed {
+			t.Errorf("%s: allowed=%v, want %v (%s)", c.name, d.Continue, c.allowed, d.Reason)
+		}
+		if !c.allowed && d.Reason != wantDiagnostikaDenial {
+			t.Errorf("%s: reason = %q, want %q", c.name, d.Reason, wantDiagnostikaDenial)
+		}
+	}
+}
+
+func TestPhaseGuard_NavrhAPlanDocsOnly(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	for path, allowed := range map[string]bool{
+		"docs/plans/x.md": true,
+		"main.go":         false,
+		"docs/x.go":       false,
+	} {
+		d := PhaseGuard(HookEvent{
+			ToolName: "Write", AgentType: "navrh-a-plan", Cwd: root,
+			ToolInput: map[string]any{"file_path": filepath.Join(root, path)},
+		})
+		if d.Continue != allowed {
+			t.Errorf("Write %s: allowed=%v, want %v (%s)", path, d.Continue, allowed, d.Reason)
+		}
+		if !allowed && !strings.HasPrefix(d.Reason, "navrh-a-plan writes only Markdown design docs") {
+			t.Errorf("Write %s: reason = %q", path, d.Reason)
+		}
+	}
+}
+
+// The delivery-* architects are gone; their names carry no rule any more.
+func TestPhaseGuard_OldDeliveryArchitectNoLongerSpecial(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	for _, agent := range []string{"delivery-system-architect", "delivery-strategic-architect", "delivery-code-reviewer"} {
+		d := PhaseGuard(HookEvent{
+			ToolName: "Write", AgentType: agent, Cwd: root,
+			ToolInput: map[string]any{"file_path": filepath.Join(root, "main.go")},
+		})
+		if !d.Continue {
+			t.Errorf("%s: blocked with %q, want allow", agent, d.Reason)
+		}
+	}
+}
+
+func TestPhaseGuard_ImplementaciaAndLeadWriteFreely(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	for _, agent := range []string{"implementacia", ""} {
+		for _, ev := range []HookEvent{
+			{ToolName: "Write", ToolInput: map[string]any{"file_path": filepath.Join(root, "main.go")}},
+			{ToolName: "Bash", ToolInput: map[string]any{"command": "rm -rf build"}},
+		} {
+			ev.AgentType, ev.Cwd = agent, root
+			if d := PhaseGuard(ev); !d.Continue {
+				t.Errorf("agent %q %s: blocked with %q, want allow", agent, ev.ToolName, d.Reason)
+			}
+		}
 	}
 }

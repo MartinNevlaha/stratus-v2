@@ -99,3 +99,55 @@ func TestRun_WritesPreToolUseDecision(t *testing.T) {
 		t.Fatalf("stdout = %s, want %s", got, want)
 	}
 }
+
+// A rule hook that cannot read its input must block: allowing would let the call through
+// unchecked. Other hooks only observe, so they keep allowing.
+func TestRun_StrictHookBlocksUnreadableInput(t *testing.T) {
+	if name := os.Getenv("STRATUS_HOOKS_RUN_NAME"); name != "" {
+		Run(name, map[string]Handler{"phase_guard": PhaseGuard, "watcher": Watcher})
+		return
+	}
+
+	run := func(name string) (code int, stdout, stderr string) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRun_StrictHookBlocksUnreadableInput$")
+		cmd.Env = append(os.Environ(), "STRATUS_HOOKS_RUN_NAME="+name, "STRATUS_PORT=1")
+		cmd.Stdin = strings.NewReader("{ not json")
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			code = exitErr.ExitCode()
+		} else if err != nil {
+			t.Fatalf("run %s: %v", name, err)
+		}
+		return code, strings.TrimSpace(out.String()), strings.TrimSpace(errb.String())
+	}
+
+	for _, name := range []string{"phase_guard", "agent_guard", "release_guard"} {
+		code, _, stderr := run(name)
+		want := "Stratus: vstup hooku " + name + " sa nedá prečítať, akcia sa preto zablokovala."
+		if code != 2 || stderr != want {
+			t.Errorf("%s: exit %d, stderr %q; want exit 2, stderr %q", name, code, stderr, want)
+		}
+	}
+	for _, name := range []string{"watcher", "inbox"} {
+		code, stdout, stderr := run(name)
+		if code != 0 || stdout != `{"continue":true}` {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 0 and {\"continue\":true}", name, code, stdout, stderr)
+		}
+	}
+}
+
+func TestWritePreToolUse_PermissionDecisionReason(t *testing.T) {
+	var buf bytes.Buffer
+	writePreToolUse(&buf, PreToolUseOutput{PermissionDecision: "deny", PermissionDecisionReason: "nie"})
+	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"nie"}}`
+	if got := strings.TrimSpace(buf.String()); got != want {
+		t.Errorf("with reason: %s, want %s", got, want)
+	}
+	buf.Reset()
+	writePreToolUse(&buf, PreToolUseOutput{PermissionDecision: "allow"})
+	if got := buf.String(); strings.Contains(got, "permissionDecisionReason") {
+		t.Errorf("empty reason must be omitted: %s", got)
+	}
+}

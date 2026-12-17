@@ -35,7 +35,7 @@ func TestAuditDenialWritesJSONL(t *testing.T) {
 	decision := PhaseGuard(HookEvent{
 		ToolName:  "Bash",
 		SessionID: "session-a",
-		AgentType: "delivery-system-architect",
+		AgentType: "navrh-a-plan",
 		Cwd:       root,
 		ToolInput: map[string]any{"command": "rm -rf build"},
 	})
@@ -52,7 +52,7 @@ func TestAuditDenialWritesJSONL(t *testing.T) {
 		"hook":       "phase_guard",
 		"tool_name":  "Bash",
 		"session_id": "session-a",
-		"agent_type": "delivery-system-architect",
+		"agent_type": "navrh-a-plan",
 		"command":    "rm -rf build",
 	} {
 		if got, _ := rec[key].(string); got != want {

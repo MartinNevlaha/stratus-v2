@@ -53,8 +53,9 @@ type Decision struct {
 // PreToolUseOutput is the hookSpecificOutput of a PreToolUse hook: permissionDecision
 // "allow" runs the tool with updatedInput in place of the model's input.
 type PreToolUseOutput struct {
-	PermissionDecision string         `json:"permissionDecision"`
-	UpdatedInput       map[string]any `json:"updatedInput,omitempty"`
+	PermissionDecision       string         `json:"permissionDecision"`
+	PermissionDecisionReason string         `json:"permissionDecisionReason,omitempty"`
+	UpdatedInput             map[string]any `json:"updatedInput,omitempty"`
 }
 
 // Handler is a function that processes a hook event.
@@ -120,12 +121,19 @@ func writeDecision(d Decision) {
 	fmt.Println(string(data))
 }
 
+// strictHooks enforce a rule. When their input cannot be read they block the call: letting it
+// through unchecked would make the rule optional. Every other hook only observes, so it fails open.
+var strictHooks = map[string]bool{"phase_guard": true, "agent_guard": true, "release_guard": true}
+
 // Run is the main hook dispatch function.
 // name must match the hook name passed as the first CLI arg (e.g., "phase_guard").
 func Run(name string, handlers map[string]Handler) {
 	event, err := ReadEvent()
 	if err != nil {
-		// Best-effort: never block on error
+		if strictHooks[name] {
+			Block(fmt.Sprintf("Stratus: vstup hooku %s sa nedá prečítať, akcia sa preto zablokovala.", name))
+			return
+		}
 		Allow()
 		return
 	}

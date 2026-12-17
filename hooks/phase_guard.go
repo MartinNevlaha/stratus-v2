@@ -7,39 +7,109 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
-// PhaseGuard keeps the architect agents to design docs: delivery-system-architect and
-// delivery-strategic-architect write only Markdown under docs/. Every other tool call is
-// allowed.
+// PhaseGuard holds the role agents to rule 2: navrh-a-plan writes only Markdown under docs/,
+// kontrola writes nothing, diagnostika writes only inside its own git worktree. Every other
+// agent, and every other tool call, is allowed.
 func PhaseGuard(event HookEvent) Decision {
-	if event.ToolName == "" {
+	if event.ToolName == "" || !isWriteTool(event.ToolName) {
 		return Decision{Continue: true}
 	}
-	if !isWriteTool(event.ToolName) || !isDeliveryAgent(event) {
-		return Decision{Continue: true}
-	}
-	if reason := architectWriteDenial(event); reason != "" {
+	if reason := roleWriteDenial(event); reason != "" {
 		return blockAudited(event, "phase_guard", reason, nil)
 	}
 	return Decision{Continue: true}
 }
 
-// docsOnlyAgents design rather than build: they write design docs and ADRs, never source.
-var docsOnlyAgents = map[string]bool{
-	"delivery-system-architect":    true,
-	"delivery-strategic-architect": true,
+const (
+	kontrolaDenial = "Kontrola nič nezapisuje. Nález opíš v správe; opraví ho Implementácia."
+
+	diagnostikaDenial = "Diagnostika zapisuje len vo svojej kópii projektu (isolation: worktree). " +
+		"Výpis alebo test pridaj tam a test odovzdaj v správe ako text."
+)
+
+// roleWriteDenial returns why the event's agent may not make this tool call, or "" when it may.
+func roleWriteDenial(event HookEvent) string {
+	role, ok := roles.RoleForAgent(event.AgentType)
+	if !ok {
+		return ""
+	}
+	switch role {
+	case roles.Plan:
+		return architectWriteDenial(event)
+	case roles.Review:
+		if event.ToolName != "Bash" || isWriteBashCommand(bashCommand(event)) {
+			return kontrolaDenial
+		}
+	case roles.Diagnose:
+		if !diagnostikaMayWrite(event) {
+			return diagnostikaDenial
+		}
+	}
+	return ""
 }
 
-// architectWriteDenial returns why an architect may not write, or "" when it may: Write
+func bashCommand(event HookEvent) string {
+	command, _ := event.ToolInput["command"].(string)
+	return command
+}
+
+// toolTargetPath is the file a Write, Edit or NotebookEdit call aims at.
+func toolTargetPath(event HookEvent) string {
+	path, _ := event.ToolInput["file_path"].(string)
+	if path == "" {
+		path, _ = event.ToolInput["notebook_path"].(string)
+	}
+	return path
+}
+
+// diagnostikaMayWrite reports whether the tool call stays inside the agent's own worktree: a
+// file for Write and Edit, the working directory and every redirect and mkdir target for Bash.
+func diagnostikaMayWrite(event HookEvent) bool {
+	root := architectProjectRoot(event)
+	inWorktree := func(path string) bool { return inOwnWorktree(path, root) }
+	if event.ToolName != "Bash" {
+		path := toolTargetPath(event)
+		if path != "" && !filepath.IsAbs(path) {
+			path = filepath.Join(event.Cwd, path)
+		}
+		return inWorktree(path)
+	}
+	command := bashCommand(event)
+	if !isWriteBashCommand(command) {
+		return true
+	}
+	return event.Cwd != "" && inWorktree(filepath.Join(event.Cwd, "x")) &&
+		isConfinedBashWrite(command, event.Cwd, inWorktree, inWorktree)
+}
+
+// inOwnWorktree reports whether path lies in a linked git worktree of the project's repository
+// that is not the project's own checkout.
+func inOwnWorktree(path, root string) bool {
+	if path == "" || root == "" {
+		return false
+	}
+	path = filepath.Clean(path)
+	top := sameRepoWorktree(path, root)
+	rootTop, _ := gitWorktreeOf(root)
+	return top != "" && canonicalPath(top) != canonicalPath(rootTop)
+}
+
+// docsOnlyAgent is held to design docs and ADRs, never source.
+const docsOnlyAgent = "navrh-a-plan"
+
+// architectWriteDenial returns why navrh-a-plan may not write, or "" when it may: Write
 // and Edit to a Markdown file under the docs/ directory of the project or of another
 // git worktree of the same repository. Bash may read but not write.
 func architectWriteDenial(event HookEvent) string {
-	if !docsOnlyAgents[event.AgentType] {
+	if event.AgentType != docsOnlyAgent {
 		return ""
 	}
 	if event.ToolName == "Bash" {
-		command, _ := event.ToolInput["command"].(string)
+		command := bashCommand(event)
 		if command != "" && !isWriteBashCommand(command) {
 			return ""
 		}
@@ -50,10 +120,7 @@ func architectWriteDenial(event HookEvent) string {
 			"(cat > docs/plans/x.md <<'EOF'); write design docs and ADRs with Write or Edit "+
 			"under docs/ (for example docs/plans/ or docs/decisions/).", event.AgentType)
 	}
-	path, _ := event.ToolInput["file_path"].(string)
-	if path == "" {
-		path, _ = event.ToolInput["notebook_path"].(string)
-	}
+	path := toolTargetPath(event)
 	if isProjectDoc(path, architectProjectRoot(event)) {
 		return ""
 	}
@@ -76,24 +143,29 @@ var (
 )
 
 // isDocsOnlyBashWrite reports whether every write in a Bash command lands on a Markdown file
-// (redirect) or directory (mkdir) under docs/ -- the same files Write and Edit allow an
-// architect. Any other write command or target means the command is not docs-only.
+// (redirect) or directory (mkdir) under docs/ -- the same files Write and Edit allow
+// navrh-a-plan. Any other write command or target means the command is not docs-only.
 func isDocsOnlyBashWrite(command, root string) bool {
-	return isDocsOnlyBashWriteAt(command, root, root)
+	return isConfinedBashWrite(command, root,
+		func(path string) bool { return isProjectDoc(path, root) },
+		func(dir string) bool { return isProjectDoc(filepath.Join(dir, "x.md"), root) })
 }
 
-func isDocsOnlyBashWriteAt(command, root, cwd string) bool {
-	isDoc := func(path string) bool {
+// isConfinedBashWrite reports whether every write in a Bash command is a redirect that fileOK
+// accepts or a mkdir whose directory dirOK accepts. Relative targets are resolved against cwd.
+// Any other write command means the command is not confined.
+func isConfinedBashWrite(command, cwd string, fileOK, dirOK func(path string) bool) bool {
+	abs := func(path string) string {
 		if cwd != "" && !filepath.IsAbs(path) {
-			path = filepath.Join(cwd, path)
+			return filepath.Join(cwd, path)
 		}
-		return isProjectDoc(path, root)
+		return path
 	}
 	rest := stripScratchpadWrites(stripHeredocBodies(command))
 	rest = fdDupRe.ReplaceAllString(rest, " ")
 	rest = devNullRe.ReplaceAllString(rest, " ")
 	for _, m := range docsRedirectRe.FindAllStringSubmatch(rest, -1) {
-		if !isDoc(m[1]) {
+		if !fileOK(abs(m[1])) {
 			return false
 		}
 	}
@@ -105,7 +177,7 @@ func isDocsOnlyBashWriteAt(command, root, cwd string) bool {
 			if strings.HasPrefix(arg, "-") {
 				continue
 			}
-			if !isDoc(filepath.Join(arg, "x.md")) {
+			if !dirOK(abs(arg)) {
 				mkdirOK = false
 			}
 		}
@@ -372,16 +444,6 @@ func isWriteTool(name string) bool {
 		"NotebookEdit": true,
 	}
 	return writeTools[name]
-}
-
-// isDeliverySubagent returns true for subagent types that perform write operations.
-func isDeliverySubagent(subagentType string) bool {
-	return strings.HasPrefix(subagentType, "delivery-")
-}
-
-// isDeliveryAgent checks whether the hook fired inside a delivery agent.
-func isDeliveryAgent(event HookEvent) bool {
-	return isDeliverySubagent(event.AgentType)
 }
 
 func candidateProjectDirs(event HookEvent) []string {

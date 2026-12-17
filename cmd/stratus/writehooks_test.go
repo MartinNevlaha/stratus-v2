@@ -331,3 +331,38 @@ func TestHooksJSON_AskQuestionTimeout(t *testing.T) {
 		t.Error("PermissionRequest has no entry running stratus hook agent_activity")
 	}
 }
+
+// phase_guard enforces rule 2; if the hook itself fails to run, the call must not go through.
+func TestHooksJSON_StrictEntriesBlockOnFailure(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command   string `json:"command"`
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	found := false
+	for _, groups := range file.Hooks {
+		for _, g := range groups {
+			for _, h := range g.Hooks {
+				if h.Command == "stratus hook phase_guard" {
+					found = true
+					if h.OnFailure != "block" {
+						t.Errorf("phase_guard onFailure = %q, want %q", h.OnFailure, "block")
+					}
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("phase_guard is not registered in the plugin's hooks.json")
+	}
+}

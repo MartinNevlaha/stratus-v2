@@ -723,7 +723,7 @@ Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`
   error-handling        — consistent error patterns`
 
 	const ccHooks = `Hooks registered by the stratus plugin (.claude/skills/stratus/hooks/hooks.json):
-  PreToolUse  phase_guard     — keeps architect agents to docs
+  PreToolUse  phase_guard     — holds the role agents to rule 2 (plan: docs, review: nothing, diagnose: own worktree)
   PostToolUse watcher         — queues modified files for vexor reindexing
   SessionStart session_start  — registers the session and tells it how Stratus flows work
   UserPromptSubmit, PostToolUse inbox — delivers messages from other agent sessions

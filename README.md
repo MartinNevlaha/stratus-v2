@@ -56,7 +56,7 @@ Stratus follows a larger change through the [Superpowers](https://github.com/obr
 - **Follows by itself** — progress is read from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`; nobody has to report phases
 - **Shown in Prehľad** — the running flow with its steps and plan progress; when it ends Stratus writes a Wiki page about it
 - **History** — workflows from earlier versions stay readable in Prehľad; the `orchestration` package still holds their state machine
-- **Guard** — `phase_guard` holds `delivery-system-architect` and `delivery-strategic-architect` to Markdown under `docs/`
+- **Guard** — `phase_guard` holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own worktree; if the hook cannot read its input it blocks the call
 
 ### Role Agents (4) and Explore
 Pre-configured, automatically written to `.claude/agents/`:
@@ -130,7 +130,7 @@ Real-time metrics visualization for the workflows recorded so far:
 ### Hooks
 | Hook | Behaviour |
 |------|-----------|
-| `phase_guard` | Holds `delivery-system-architect` and `delivery-strategic-architect` to Markdown under `docs/` |
+| `phase_guard` | Holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own git worktree; blocks the call when its input cannot be read |
 | `watcher` | Queues written files for Vexor re-indexing |
 | `session_start` | Registers the session and tells it how flows work and which flow it takes part in |
 | `agent_activity` | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files |

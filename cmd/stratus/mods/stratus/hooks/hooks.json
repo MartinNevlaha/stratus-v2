@@ -1,7 +1,7 @@
 {
   "hooks": {
     "PreToolUse": [
-      {"matcher": "Write|Edit|Bash|NotebookEdit", "hooks": [{"type": "command", "command": "stratus hook phase_guard"}]},
+      {"matcher": "Write|Edit|Bash|NotebookEdit", "hooks": [{"type": "command", "command": "stratus hook phase_guard", "onFailure": "block"}]},
       {"matcher": "AskUserQuestion", "hooks": [
         {"type": "command", "command": "stratus hook agent_activity"},
         {"type": "command", "command": "stratus hook ask_question", "timeout": 660}
