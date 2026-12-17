@@ -61,11 +61,20 @@ func TestTrackerRecordRelease_AppendsToRunningFlow(t *testing.T) {
 	}
 	last := storedFlow(t, s, f.ID).History
 	entry := last[len(last)-1]
-	if entry.By != "stratus" || entry.Change != "Pravidlo 3: push prebehol" {
+	if entry.By != "stratus" || entry.Change != "Pravidlo 3: push – hotovo" {
 		t.Errorf("history = %+v", entry)
 	}
 	if want := string([]rune(long)[:200]); entry.Reason != want {
 		t.Errorf("reason has %d runes, want the first 200 of the command", len([]rune(entry.Reason)))
+	}
+
+	// The copy reads the same for the neuter labels.
+	if err := tr.RecordRelease("s1", release.Deploy, "make release"); err != nil {
+		t.Fatalf("RecordRelease: %v", err)
+	}
+	last = storedFlow(t, s, f.ID).History
+	if got := last[len(last)-1].Change; got != "Pravidlo 3: nasadenie – hotovo" {
+		t.Errorf("deploy change = %q", got)
 	}
 }
 

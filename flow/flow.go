@@ -439,7 +439,7 @@ func (f *Flow) RecordRelease(kind release.Kind, command, at string) {
 		command = string(r[:200])
 	}
 	f.History = append(f.History, HistoryEntry{At: at, By: "stratus",
-		Change: "Pravidlo 3: " + kind.Label() + " prebehol", Reason: command})
+		Change: "Pravidlo 3: " + kind.Label() + " – hotovo", Reason: command})
 	f.UpdatedAt = at
 }
 

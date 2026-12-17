@@ -244,6 +244,53 @@ func TestWaitsDecide_InvalidDecision400(t *testing.T) {
 	}
 }
 
+func TestWaitsDecide_FailedDecideGrantsNothing(t *testing.T) {
+	s, h := releaseTestServer(t)
+	f := startFlow(t, s, "Vydanie", "s1")
+	decided := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions"))
+	if w := doWait(h, "POST", "/api/waits/"+decided.WaitID+"/decide", `{"decision":"once"}`); w.Code != http.StatusOK {
+		t.Fatalf("once = %d %s", w.Code, w.Body.String())
+	}
+	released := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions"))
+	if err := s.waits.Release(released.WaitID); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, id := range map[string]string{"decided": decided.WaitID, "released": released.WaitID} {
+		if w := doWait(h, "POST", "/api/waits/"+id+"/decide", `{"decision":"flow"}`); w.Code != http.StatusConflict {
+			t.Errorf("%s: flow = %d %s, want 409", name, w.Code, w.Body.String())
+		}
+	}
+	if w := doWait(h, "POST", "/api/waits/nope/decide", `{"decision":"flow"}`); w.Code != http.StatusNotFound {
+		t.Errorf("unknown wait: flow = %d, want 404", w.Code)
+	}
+	if got, err := s.flows.Get(f.ID); err != nil || got.ReleaseGrant != nil {
+		t.Fatalf("flow grant = %+v (%v), want none after refused decisions", got.ReleaseGrant, err)
+	}
+}
+
+func TestWaitsDecide_FlowOnEndedFlowAllowsOnce(t *testing.T) {
+	s, h := releaseTestServer(t)
+	s.clientCount = func() int { return 1 }
+	f := startFlow(t, s, "Vydanie", "s1")
+	v := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions"))
+	if _, err := s.flows.Close(f.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	ch := awaitWait(h, v.WaitID)
+	w := doWait(h, "POST", "/api/waits/"+v.WaitID+"/decide", `{"decision":"flow"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "allowed once") {
+		t.Fatalf("decide = %d %s, want 409 saying the command is allowed once", w.Code, w.Body.String())
+	}
+	if res := recvResult(t, ch); res.Decision != "flow" {
+		t.Fatalf("result = %+v, want decision flow (the hook allows this one command)", res)
+	}
+	if got, err := s.flows.Get(f.ID); err != nil || got.ReleaseGrant != nil {
+		t.Errorf("ended flow got a grant: %+v (%v)", got.ReleaseGrant, err)
+	}
+}
+
 func TestReleaseGrant_EndedFlow409(t *testing.T) {
 	s, h := releaseTestServer(t)
 	f := startFlow(t, s, "Vydanie", "s1")
@@ -277,7 +324,7 @@ func TestReleaseRecord_WritesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := got.History[len(got.History)-1]
-	if last.Change != "Pravidlo 3: push prebehol" || last.Reason != "git push origin main" {
+	if last.Change != "Pravidlo 3: push – hotovo" || last.Reason != "git push origin main" {
 		t.Errorf("history = %+v", last)
 	}
 	if w := doWait(h, "POST", "/api/release/record", `{"session_id":"other","command":"git push","kind":"push"}`); w.Code != http.StatusOK {

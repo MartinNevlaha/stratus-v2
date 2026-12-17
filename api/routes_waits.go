@@ -254,7 +254,8 @@ func (s *Server) handleReleaseWait(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/waits/{id}/decide answers a held release command: once, flow (also lets the
-// flow's release commands through until it ends) or deny.
+// flow's release commands through until it ends) or deny. The wait is decided before the
+// flow is granted, so a refused decision grants nothing.
 func (s *Server) handleDecideWait(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, waitsBodyLimit)
 	var in struct {
@@ -265,40 +266,42 @@ func (s *Server) handleDecideWait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	var flowID string
 	if in.Decision == "flow" {
-		// Checked before the grant, so a refused decision grants nothing.
 		wait, ok := s.waits.Get(id)
-		switch {
-		case !ok:
-			jsonErr(w, http.StatusNotFound, "wait not found")
-			return
-		case wait.Kind != waits.KindRelease:
-			jsonErr(w, http.StatusBadRequest, "only a release wait takes a decision")
-			return
-		case wait.State != waits.StateHeld:
-			jsonErr(w, http.StatusConflict, "wait is not held")
-			return
-		case wait.FlowID == "":
+		if ok && wait.Kind == waits.KindRelease && wait.FlowID == "" {
 			jsonErr(w, http.StatusConflict, "the wait belongs to no flow; decide once or deny")
 			return
 		}
-		if _, err := s.flows.GrantRelease(wait.FlowID); err != nil {
-			flowError(w, "grant release", err)
-			return
-		}
+		flowID = wait.FlowID
 	}
 	err := s.waits.Decide(id, in.Decision)
 	switch {
 	case err == nil:
-		json200(w, map[string]bool{"ok": true})
 	case errors.Is(err, waits.ErrNotFound):
 		jsonErr(w, http.StatusNotFound, "wait not found")
+		return
 	case errors.Is(err, waits.ErrNotHeld):
 		jsonErr(w, http.StatusConflict, "wait is not held")
+		return
 	case errors.Is(err, waits.ErrInvalid):
 		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
 	default:
 		log.Printf("waits: decide %s: %v", id, err)
 		jsonErr(w, http.StatusInternalServerError, "decide failed")
+		return
 	}
+	if in.Decision == "flow" {
+		if _, err := s.flows.GrantRelease(flowID); err != nil {
+			if !errors.Is(err, flow.ErrConflict) && !errors.Is(err, flow.ErrNotFound) {
+				log.Printf("waits: decide %s: %v", id, err)
+				jsonErr(w, http.StatusInternalServerError, "the command is allowed once; saving the flow grant failed")
+				return
+			}
+			jsonErr(w, http.StatusConflict, "the command is allowed once; the flow grant was not saved because the flow is no longer running")
+			return
+		}
+	}
+	json200(w, map[string]bool{"ok": true})
 }
