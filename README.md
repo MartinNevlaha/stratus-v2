@@ -173,8 +173,8 @@ make install     # builds frontend + Go binary → GOPATH/bin
 | `make dev` | Start full dev loop: Go (air) + Vite with hot reload. Open `http://localhost:5173` |
 | `make dev-backend` | Go backend only with air hot reload (no Vite) |
 | `make dev-frontend` | Vite dev server only (no backend) |
-| `make app` | Build the desktop window into `./stratus-app` (Linux) |
-| `make install-app` | Install `stratus-app` to `GOPATH/bin` with a menu entry; `AUTOSTART=1` also starts it at login |
+| `make app` | Build the desktop window into `./stratus-app` (Linux; development build) |
+| `make install-app` | Install a production build of `stratus-app` to `GOPATH/bin` with a menu entry; `AUTOSTART=1` also starts it at login |
 | `make uninstall-app` | Remove `stratus-app`, its menu entry and autostart (servers keep running) |
 | `make test-app` | Run the desktop window's Go tests |
 | `make clean` | Remove `./stratus` build artifact |

@@ -36,10 +36,10 @@ app:
 	cd frontend && npm run build:app
 	cd cmd/stratus-app && go build -o ../../$(APP_BINARY) .
 
-## install-app: install stratus-app to GOPATH/bin with a menu entry; AUTOSTART=1 also starts it at login
+## install-app: install stratus-app (production build) to GOPATH/bin with a menu entry; AUTOSTART=1 also starts it at login
 install-app:
 	cd frontend && npm run build:app
-	cd cmd/stratus-app && go build -o $(INSTALL_DIR)/$(APP_BINARY) .
+	cd cmd/stratus-app && go build -tags production -o $(INSTALL_DIR)/$(APP_BINARY) .
 	$(INSTALL_DIR)/$(APP_BINARY) install $(if $(AUTOSTART),--autostart,)
 
 ## uninstall-app: remove stratus-app, its menu entry and autostart (servers keep running)
