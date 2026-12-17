@@ -292,21 +292,25 @@
     // cleared afterwards so the next Ctrl+C reaches the shell as SIGINT).
     // Returning false stops xterm from forwarding the key to the shell.
     // Shift+Insert and Ctrl+Shift+V also trigger the browser's own paste, which xterm
-    // sends bracketed through onData. Count native paste events: when one arrives while the
-    // clipboard read is pending, the browser already pasted and the read result is dropped;
-    // otherwise the text goes through term.paste (bracketed, LF turned into CR).
+    // sends bracketed through onData. Count native paste events: when one arrives after the
+    // shortcut, the browser already pasted and the read result is dropped; otherwise the text
+    // goes through term.paste (bracketed, LF turned into CR). The check waits for a later
+    // task: WebKit settles the read inside the keydown listener, so its callbacks run before
+    // the key press's own task fires the paste event, which would not be counted yet.
     let nativePastes = 0
     const pasteFromClipboard = () => {
       const before = nativePastes
-      readClipboard().then((text) => {
-        if (nativePastes !== before) return
-        if (text) {
-          autoScroll = true
-          term.paste(text)
-        }
-      }).catch(() => {
-        if (nativePastes === before) showCopyStatus('Paste failed')
-      })
+      readClipboard().then(
+        (text) => setTimeout(() => {
+          if (nativePastes === before && text) {
+            autoScroll = true
+            term.paste(text)
+          }
+        }),
+        () => setTimeout(() => {
+          if (nativePastes === before) showCopyStatus('Paste failed')
+        }),
+      )
     }
 
     term.attachCustomKeyEventHandler((e) => {

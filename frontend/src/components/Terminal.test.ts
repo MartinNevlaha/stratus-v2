@@ -318,6 +318,10 @@ it('should let a text paste reach xterm', async () => {
 
 // A paste shortcut reads the clipboard itself, but the browser may also run a native paste for the
 // same key press; the text must reach the terminal once, whichever path wins.
+// The shortcut's check of the native paste counter runs in a timer scheduled from the clipboard
+// read's callback; one settle() can end before that timer is even scheduled.
+const deferredCheck = async () => { await settle(); await settle() }
+
 function pressPasteShortcut(term: { keyHandler: ((e: KeyboardEvent) => boolean) | null }) {
   const e = new KeyboardEvent('keydown', { key: 'V', ctrlKey: true, shiftKey: true })
   return term.keyHandler!(e)
@@ -337,7 +341,7 @@ it('should not paste again through the shortcut when a native paste already ran'
     expect(pressPasteShortcut(term)).toBe(false)
     nativeTextPaste(target)
     read('hello')
-    await settle()
+    await deferredCheck()
     expect(term.pasted).toEqual([])
     expect(ws.sentOfType('input')).toEqual([])
   } finally {
@@ -362,7 +366,7 @@ it('should not paste an empty clipboard', async () => {
   try {
     clip.readClipboard.mockResolvedValueOnce('')
     pressPasteShortcut(term)
-    await settle()
+    await deferredCheck()
     expect(term.pasted).toEqual([])
   } finally {
     await unmount(app as never)
@@ -374,7 +378,7 @@ it('should show Paste failed when the clipboard read fails and no native paste r
   try {
     clip.readClipboard.mockRejectedValueOnce(new Error('denied'))
     pressPasteShortcut(term)
-    await settle()
+    await deferredCheck()
     flushSync()
     expect(target.textContent).toContain('Paste failed')
   } finally {
@@ -390,7 +394,41 @@ it('should not show Paste failed when the clipboard read fails after a native pa
     pressPasteShortcut(term)
     nativeTextPaste(target)
     fail(new Error('denied'))
-    await settle()
+    await deferredCheck()
+    flushSync()
+    expect(target.textContent).not.toContain('Paste failed')
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+// WebKit settles readText() inside the keydown listener, so the read's callbacks run before the
+// key press's own task fires the browser's paste event.
+it('should not paste again when the clipboard read resolves before the native paste', async () => {
+  const { target, app, ws, term } = setup()
+  try {
+    clip.readClipboard.mockResolvedValueOnce('hello')
+    pressPasteShortcut(term)
+    await Promise.resolve()
+    await Promise.resolve()
+    nativeTextPaste(target)
+    await deferredCheck()
+    expect(term.pasted).toEqual([])
+    expect(ws.sentOfType('input')).toEqual([])
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should not show Paste failed when the clipboard read rejects before the native paste', async () => {
+  const { target, app, term } = setup()
+  try {
+    clip.readClipboard.mockRejectedValueOnce(new Error('denied'))
+    pressPasteShortcut(term)
+    await Promise.resolve()
+    await Promise.resolve()
+    nativeTextPaste(target)
+    await deferredCheck()
     flushSync()
     expect(target.textContent).not.toContain('Paste failed')
   } finally {
