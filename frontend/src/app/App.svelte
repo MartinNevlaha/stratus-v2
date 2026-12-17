@@ -273,7 +273,9 @@
     font-size: 14px;
     line-height: 1.5;
   }
-  :global(#app),
+  :global(#app) {
+    height: 100%;
+  }
   .shell {
     display: flex;
     height: 100%;
