@@ -9,31 +9,21 @@
   import { appState } from '$lib/store'
   import { sanitizeTerminalPayload } from '$lib/ui'
 
+  // The server owns the terminal; this component only attaches to it. The id
+  // never changes during the component's life (the parent keys on it), so the
+  // one WebSocket stays bound to it: switching ids on an open connection would
+  // make the server tear down the previous terminal.
+  let { id, active, onGone }: { id: string; active: boolean; onGone: () => void } = $props()
+
   let container: HTMLDivElement
   let term: Terminal
   let fitAddon: FitAddon
   let ws: WebSocket | null = null
-  // Per-window id, kept across reloads so this window reattaches to its own
-  // server-side PTY. A window without one (new window, or browser was closed)
-  // asks the server to hand over a detached session, else gets a fresh shell.
-  const SESSION_KEY = 'stratus-terminal-session'
-  function loadSessionId(): string | null {
-    try {
-      return sessionStorage.getItem(SESSION_KEY)
-    } catch {
-      return null
-    }
-  }
-  function saveSessionId(id: string) {
-    try {
-      sessionStorage.setItem(SESSION_KEY, id)
-    } catch {
-      // not persisted; the session just won't survive a reload
-    }
-  }
-  const savedSessionId = loadSessionId()
-  let adopt = savedSessionId === null
-  let sessionId = savedSessionId ?? `terminal-${Date.now()}`
+  // Another window attached this terminal; ours is read-only until the user takes it back.
+  let taken = $state(false)
+  let destroyed = false
+  let gone = false
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let connected = $state(false)
   let error = $state<string | null>(null)
 
@@ -50,13 +40,15 @@
   let fitTimer: ReturnType<typeof setTimeout> | null = null
   let copyStatusTimer: ReturnType<typeof setTimeout> | null = null
 
+  // Only the visible terminal takes a prefill; the others leave it for it.
   $effect(() => {
+    if (!active) return
     const text = appState.pendingTerminalInput
     if (!text) return
-    if (ws?.readyState !== WebSocket.OPEN) return
+    if (!canSend()) return
     const safe = sanitizeTerminalPayload(text)
     try {
-      ws.send(JSON.stringify({ type: 'input', data: { id: sessionId, data: safe } }))
+      send('input', { id, data: safe })
       term?.focus()
     } catch (e) {
       if (e instanceof Error) console.error('terminal prefill send failed:', e.message)
@@ -64,18 +56,36 @@
     appState.pendingTerminalInput = null
   })
 
+  // Becoming visible: the container just got its size, so fit and take focus.
+  $effect(() => {
+    if (!active) return
+    requestAnimationFrame(() => {
+      fitAndNotify()
+      term?.focus()
+    })
+  })
+
+  function canSend(): boolean {
+    return ws?.readyState === WebSocket.OPEN && !taken
+  }
+
+  // Sends only on an open socket that still owns the terminal.
+  function send(type: string, data: object): void {
+    if (canSend()) ws!.send(JSON.stringify({ type, data }))
+  }
+
+  // Raw input for the parent (the mode switch sends Shift+Tab); not sanitized.
+  export function sendKeys(data: string): void {
+    send('input', { id, data })
+  }
+
   function fitAndNotify() {
     if (!fitAddon || !container || container.clientHeight === 0) return
     fitAddon.fit()
     // Force xterm to re-render all visible rows — fixes garbled glyphs
     // that occur when the container is resized rapidly (e.g. popup overlay).
     term.refresh(0, term.rows - 1)
-    if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({
-        type: 'resize',
-        data: { id: sessionId, rows: term.rows, cols: term.cols }
-      }))
-    }
+    send('resize', { id, rows: term.rows, cols: term.cols })
   }
 
   // Debounced fit: absorbs rapid resize events (popups, split drag)
@@ -90,9 +100,9 @@
     uploading = true
     try {
       const result = await uploadTerminalImage(blob, filename)
-      if (ws?.readyState === WebSocket.OPEN) {
+      if (canSend()) {
         autoScroll = true
-        ws.send(JSON.stringify({ type: 'input', data: { id: sessionId, data: result.path } }))
+        send('input', { id, data: result.path })
       }
       toastMessage = `Image: ${result.path}`
     } catch (e) {
@@ -221,9 +231,9 @@
     // Send input to server. Re-enable auto-scroll on user input so they
     // always see the response to what they typed.
     term.onData((data) => {
-      if (ws?.readyState === WebSocket.OPEN) {
+      if (canSend()) {
         autoScroll = true
-        ws.send(JSON.stringify({ type: 'input', data: { id: sessionId, data } }))
+        send('input', { id, data })
       }
     })
 
@@ -254,9 +264,9 @@
     // Returning false stops xterm from forwarding the key to the shell.
     const pasteFromClipboard = () => {
       navigator.clipboard?.readText().then((text) => {
-        if (text && ws?.readyState === WebSocket.OPEN) {
+        if (text && canSend()) {
           autoScroll = true
-          ws.send(JSON.stringify({ type: 'input', data: { id: sessionId, data: text } }))
+          send('input', { id, data: text })
         }
       }).catch(() => showCopyStatus('Paste failed'))
     }
@@ -356,14 +366,18 @@
   })
 
   onDestroy(() => {
+    destroyed = true
+    if (reconnectTimer) clearTimeout(reconnectTimer)
     ws?.close()
     term?.dispose()
   })
 
   function handleTranscript(text: string) {
-    if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'input', data: { id: sessionId, data: text } }))
-    }
+    send('input', { id, data: text })
+  }
+
+  function attach() {
+    ws?.send(JSON.stringify({ type: 'create', data: { id, attach_only: true } }))
   }
 
   function connectWS() {
@@ -373,8 +387,9 @@
     ws.onopen = () => {
       connected = true
       error = null
-      // Create terminal session
-      ws!.send(JSON.stringify({ type: 'create', data: { id: sessionId, adopt } }))
+      // Attach to the terminal the server already owns; never create one here.
+      // A reconnect while another window holds it must not steal it back.
+      if (!taken) attach()
       // The PTY starts without a window size and the initial fit ran before the
       // socket was open, so its resize was never sent. Without it the shell
       // wraps at a different width than xterm and redraws land on wrong cells.
@@ -395,23 +410,24 @@
           term.writeln(`\r\n\x1b[31m[error: ${msg.data}]\x1b[0m`)
           break
         case 'create':
-          // The server may have handed over another session than the one asked for.
-          sessionId = msg.data.id
-          adopt = false
-          saveSessionId(sessionId)
-          if (msg.data?.status === 'attached') {
-            // The server replays its scrollback next; drop what is already shown.
-            term.reset()
-          } else {
-            term.writeln('\x1b[32mConnected\x1b[0m\r\n')
-          }
+          taken = false
+          // The server replays its scrollback next; drop what is already shown.
+          term.reset()
+          break
+        case 'taken':
+          taken = true
+          break
+        case 'gone':
+          gone = true
+          onGone()
           break
       }
     }
 
     ws.onclose = () => {
       connected = false
-      setTimeout(() => connectWS(), 3000)
+      if (destroyed || gone) return
+      reconnectTimer = setTimeout(() => connectWS(), 3000)
     }
 
     ws.onerror = () => {
@@ -461,6 +477,13 @@
     {/if}
   </div>
 
+  {#if taken}
+    <div class="taken-overlay" role="alert">
+      <span>Tento terminál je otvorený v inom okne.</span>
+      <button class="copy-btn" onclick={attach}>Zobraziť tu</button>
+    </div>
+  {/if}
+
   {#if toastMessage}
     <ImageUploadToast message={toastMessage} onDismiss={() => (toastMessage = null)} />
   {/if}
@@ -468,6 +491,7 @@
 
 <style>
   .terminal-wrapper {
+    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -530,6 +554,20 @@
   .copy-btn:disabled {
     cursor: not-allowed;
     opacity: 0.45;
+  }
+
+  .taken-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    background: rgba(13, 17, 23, 0.92);
+    color: #c9d1d9;
+    font-size: 14px;
   }
 
   .stt-slot {

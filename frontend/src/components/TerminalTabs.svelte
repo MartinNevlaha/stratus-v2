@@ -1,0 +1,435 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import Terminal from './Terminal.svelte'
+  import { setActiveTab } from '$lib/store'
+  import { wsClient } from '$lib/ws'
+  import { terminalFocus } from '$lib/terminalFocus.svelte'
+  import {
+    listTerminals,
+    createTerminal,
+    closeTerminal,
+    terminalPreflight,
+    applySessionState,
+    currentMode,
+    modeLabel,
+    type PermissionMode,
+    type SessionInfo,
+    type TerminalInfo,
+  } from '$lib/terminals'
+
+  const SELECTED_KEY = 'stratus-terminal-selected'
+  // Order of the launcher chips (not the Shift+Tab cycle).
+  const CHIP_MODES: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']
+
+  let terminals = $state<TerminalInfo[]>([])
+  let loaded = $state(false)
+  let selected = $state<string | null>(loadSelected())
+  let menuOpen = $state(false)
+  let menuMode = $state<PermissionMode>('default')
+  let preflight = $state<{ warnings: string[]; next_lead_name: string }>({ warnings: [], next_lead_name: '' })
+  let launching = $state(false)
+  let error = $state<string | null>(null)
+  let menuEl: HTMLDivElement | undefined = $state()
+  let plusEl: HTMLButtonElement | undefined = $state()
+
+  function loadSelected(): string | null {
+    try {
+      return sessionStorage.getItem(SELECTED_KEY)
+    } catch {
+      return null
+    }
+  }
+
+  function select(id: string) {
+    selected = id
+    try {
+      sessionStorage.setItem(SELECTED_KEY, id)
+    } catch {
+      // not persisted; the selection just resets on reload
+    }
+  }
+
+  async function refresh() {
+    try {
+      terminals = await listTerminals()
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Zoznam terminálov sa nepodarilo načítať'
+    } finally {
+      loaded = true
+    }
+  }
+
+  // The selected tab disappears (closed, exited, taken over): fall back to the first one.
+  $effect(() => {
+    if (!loaded) return
+    if (selected && terminals.some((t) => t.id === selected)) return
+    selected = terminals[0]?.id ?? null
+  })
+
+  // Something asked to show a terminal: select it once listed and bring the pane up.
+  $effect(() => {
+    const id = terminalFocus.id
+    if (!id || !terminals.some((t) => t.id === id)) return
+    select(id)
+    setActiveTab('overview')
+    terminalFocus.id = null
+  })
+
+  onMount(() => {
+    refresh()
+    const offs = [
+      wsClient.on('terminals_changed', () => refresh()),
+      wsClient.on('connected', () => refresh()),
+      wsClient.on('session_state', (msg) => {
+        terminals = applySessionState(terminals, msg.payload as SessionInfo)
+      }),
+    ]
+    return () => offs.forEach((off) => off())
+  })
+
+  async function toggleMenu() {
+    menuOpen = !menuOpen
+    if (!menuOpen) return
+    try {
+      preflight = await terminalPreflight()
+    } catch {
+      preflight = { warnings: [], next_lead_name: '' }
+    }
+  }
+
+  function onWindowClick(e: MouseEvent) {
+    if (!menuOpen) return
+    const target = e.target as Node
+    if (menuEl?.contains(target) || plusEl?.contains(target)) return
+    menuOpen = false
+  }
+
+  function onWindowKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') menuOpen = false
+  }
+
+  async function launch(kind: 'lead' | 'shell', mode?: PermissionMode) {
+    if (launching) return
+    launching = true
+    error = null
+    try {
+      const created = await createTerminal(kind, mode)
+      menuOpen = false
+      await refresh()
+      select(created.id)
+    } catch (e) {
+      error = `Terminál sa nepodarilo spustiť: ${e instanceof Error ? e.message : 'neznáma chyba'}`
+    } finally {
+      launching = false
+    }
+  }
+
+  async function close(t: TerminalInfo) {
+    if (!confirm('Zavrieť terminál? Proces v ňom skončí.')) return
+    try {
+      await closeTerminal(t.id)
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Terminál sa nepodarilo zavrieť'
+    }
+    await refresh()
+  }
+
+  const DOT: Record<string, { color: string; title: string }> = {
+    waiting: { color: '#d29922', title: 'Čaká na teba' },
+    failed: { color: '#f85149', title: 'Relácia skončila chybou' },
+    working: { color: '#3fb950', title: 'Pracuje' },
+  }
+</script>
+
+<svelte:window onclick={onWindowClick} onkeydown={onWindowKey} />
+
+<div class="tabs-root">
+  <div class="tab-bar" role="tablist" aria-label="Terminály">
+    {#each terminals as t (t.id)}
+      {@const mode = currentMode(t)}
+      {@const dot = t.session ? DOT[t.session.state] : undefined}
+      <div class="tab" class:selected={t.id === selected}>
+        <button
+          class="tab-main"
+          role="tab"
+          aria-selected={t.id === selected}
+          onclick={() => select(t.id)}
+        >
+          <span class="label" class:lead={t.kind === 'lead'}>{t.label}</span>
+          {#if t.kind === 'lead'}
+            <span class="mode-badge" class:bypass={mode === 'bypassPermissions'} title="Režim: {modeLabel(mode)}">{modeLabel(mode)}</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" aria-label="Remote Control"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
+          {/if}
+          {#if dot}
+            <span class="dot" style:background={dot.color} title={dot.title}></span>
+          {/if}
+        </button>
+        <button class="close" aria-label="Zavrieť terminál" onclick={() => close(t)}>×</button>
+      </div>
+    {/each}
+    <button class="plus" bind:this={plusEl} aria-label="Nová záložka" aria-expanded={menuOpen} onclick={toggleMenu}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+
+    {#if menuOpen}
+      <div class="menu" bind:this={menuEl}>
+        <div class="menu-heading">Nová záložka</div>
+        <div class="menu-block">
+          <div class="menu-title">Vedenie</div>
+          <div class="menu-line">claude · fable · high</div>
+          <div class="menu-line">Remote Control „{preflight.next_lead_name}“</div>
+          <div class="menu-label" id="mode-label">Režim</div>
+          <div class="chips" role="group" aria-labelledby="mode-label">
+            {#each CHIP_MODES as m}
+              <button
+                class="chip"
+                class:bypass={m === 'bypassPermissions'}
+                aria-pressed={menuMode === m}
+                onclick={() => (menuMode = m)}
+              >{modeLabel(m)}</button>
+            {/each}
+          </div>
+          {#each preflight.warnings as w}
+            <div class="warning">{w}</div>
+          {/each}
+          <button class="primary" disabled={launching} onclick={() => launch('lead', menuMode)}>Spustiť Vedenie</button>
+        </div>
+        <button class="menu-block shell-block" disabled={launching} onclick={() => launch('shell')}>
+          <span class="menu-title">Terminál</span>
+          <span class="menu-line">obyčajný shell v priečinku projektu</span>
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  {#if error}
+    <div class="error" role="alert">{error}</div>
+  {/if}
+
+  <div class="panes">
+    {#each terminals as t (t.id)}
+      <div class="pane" style:display={t.id === selected ? 'flex' : 'none'}>
+        <Terminal id={t.id} active={t.id === selected} onGone={refresh} />
+      </div>
+    {/each}
+    {#if loaded && terminals.length === 0}
+      <div class="empty">
+        <p>Žiadny terminál.</p>
+        <div class="empty-actions">
+          <button class="primary" disabled={launching} onclick={() => launch('lead', 'default')}>Nové Vedenie</button>
+          <button class="secondary" disabled={launching} onclick={() => launch('shell')}>Nový terminál</button>
+        </div>
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .tabs-root {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  .tab-bar {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    padding: 0 8px;
+    border-bottom: 1px solid #30363d;
+    font-size: 13px;
+    overflow-x: auto;
+  }
+
+  .tab {
+    display: flex;
+    align-items: center;
+    border: 1px solid transparent;
+    border-bottom: 0;
+    border-radius: 6px 6px 0 0;
+    color: #8b949e;
+  }
+
+  .tab.selected {
+    margin-bottom: -1px;
+    border-color: #30363d;
+    background: #161b22;
+    color: #e6edf3;
+  }
+
+  .tab-main {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 4px 6px 10px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .label { color: #c9d1d9; }
+  .label.lead { color: #58a6ff; font-weight: 600; }
+
+  .mode-badge {
+    padding: 0 5px;
+    border: 1px solid #30363d;
+    border-radius: 9px;
+    color: #c9d1d9;
+    font-size: 11px;
+    line-height: 14px;
+  }
+
+  .mode-badge.bypass {
+    border-color: #b62324;
+    background: #b62324;
+    color: #ffffff;
+    font-weight: 600;
+    line-height: 14px;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+  }
+
+  .close {
+    padding: 0 6px;
+    border: 0;
+    background: transparent;
+    color: #8b949e;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .close:hover { color: #f0f6fc; }
+
+  .plus {
+    flex: none;
+    margin: 0 0 4px 4px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #8b949e;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .plus:hover { background: #21262d; color: #f0f6fc; }
+
+  .menu {
+    position: absolute;
+    top: 100%;
+    left: 8px;
+    z-index: 20;
+    width: 300px;
+    padding: 8px;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    background: #161b22;
+    box-shadow: 0 8px 24px rgba(1, 4, 9, 0.6);
+    color: #c9d1d9;
+  }
+
+  .menu-heading {
+    padding: 2px 4px 8px;
+    color: #8b949e;
+    font-size: 12px;
+  }
+
+  .menu-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    background: #0d1117;
+    color: inherit;
+    text-align: left;
+    font: inherit;
+  }
+
+  .shell-block { width: 100%; margin-top: 6px; cursor: pointer; }
+  .shell-block:hover:not(:disabled) { border-color: #58a6ff; }
+
+  .menu-title { color: #e6edf3; font-weight: 600; }
+  .menu-line { color: #8b949e; font-size: 12px; }
+  .menu-label { margin-top: 6px; color: #8b949e; font-size: 12px; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+
+  .chip {
+    padding: 2px 8px;
+    border: 1px solid #30363d;
+    border-radius: 12px;
+    background: transparent;
+    color: #c9d1d9;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .chip[aria-pressed='true'] { background: #21262d; border-color: #58a6ff; color: #f0f6fc; }
+  .chip.bypass { border-color: #da3633; color: #ff7b72; }
+  .chip.bypass[aria-pressed='true'] { background: #21262d; }
+
+  .warning { color: #d29922; font-size: 12px; }
+
+  .primary, .secondary {
+    padding: 5px 12px;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .primary { margin-top: 6px; background: #238636; border-color: #238636; color: #ffffff; font-weight: 600; }
+  .secondary { background: #21262d; color: #c9d1d9; }
+  .primary:disabled, .secondary:disabled, .shell-block:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .error {
+    padding: 6px 12px;
+    background: #161b22;
+    border-bottom: 1px solid #30363d;
+    color: #f85149;
+    font-size: 12px;
+  }
+
+  .panes {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .pane {
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+  }
+
+  .empty {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: #8b949e;
+  }
+
+  .empty p { margin: 0; }
+  .empty-actions { display: flex; gap: 8px; }
+</style>

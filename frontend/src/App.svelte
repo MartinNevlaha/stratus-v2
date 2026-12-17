@@ -8,7 +8,7 @@
   import Team from './routes/Team.svelte'
   import Settings from './routes/Settings.svelte'
   import Wiki from './routes/Wiki.svelte'
-  import Terminal from './components/Terminal.svelte'
+  import TerminalTabs from './components/TerminalTabs.svelte'
   import ToastStack from './components/ToastStack.svelte'
 
   onMount(() => {
@@ -124,7 +124,7 @@
           onmousedown={onDividerMouseDown}
         ></div>
         <div class="split-pane terminal-pane" style="flex: 1; min-width: 0;">
-          <Terminal />
+          <TerminalTabs />
         </div>
         {/if}
       </div>

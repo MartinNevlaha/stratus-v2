@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+import { it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, unmount } from 'svelte'
+import TerminalTabs from './TerminalTabs.svelte'
+import type { TerminalInfo } from '$lib/terminals'
+
+vi.mock('./Terminal.svelte')
+
+function lead(over: Partial<TerminalInfo> = {}): TerminalInfo {
+  return { id: 'lead-1', kind: 'lead', label: 'Vedenie', permission_mode: 'default', created_at: '2026-12-17T10:00:00Z', session: null, ...over }
+}
+
+interface Call { url: string; method: string; body?: string }
+let calls: Call[]
+
+function stubFetch(terminals: TerminalInfo[]) {
+  calls = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    calls.push({ url, method, body: init?.body as string | undefined })
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+    if (url.endsWith('/api/terminals/preflight')) return json({ warnings: [], next_lead_name: 'Vedenie 2' })
+    if (url.endsWith('/api/terminals') && method === 'POST') return json({ id: 'lead-2', label: 'Vedenie 2', warnings: [] }, 201)
+    if (url.endsWith('/api/terminals')) return json({ terminals })
+    if (method === 'DELETE') return new Response(null, { status: 204 })
+    return json({})
+  }))
+}
+
+beforeEach(() => {
+  sessionStorage.clear()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+async function render() {
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const app = mount(TerminalTabs, { target })
+  return { target, app }
+}
+
+function button(target: HTMLElement, text: string): HTMLButtonElement {
+  const found = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)
+  if (!found) throw new Error(`no button "${text}"`)
+  return found as HTMLButtonElement
+}
+
+it('should show the empty state with both launch buttons when there are no terminals', async () => {
+  stubFetch([])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Žiadny terminál.'))
+    expect(button(target, 'Nové Vedenie')).toBeTruthy()
+    expect(button(target, 'Nový terminál')).toBeTruthy()
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should render a red bez povolení badge for a lead in bypassPermissions', async () => {
+  stubFetch([lead({ permission_mode: 'bypassPermissions' })])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('.mode-badge')).not.toBeNull())
+    const badge = target.querySelector('.mode-badge') as HTMLElement
+    expect(badge.textContent).toBe('bez povolení')
+    expect(badge.classList.contains('bypass')).toBe(true)
+    expect(target.querySelector('[data-terminal="lead-1"]')).not.toBeNull()
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should post kind lead with the chosen mode when Spustiť Vedenie is clicked', async () => {
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    ;(target.querySelector('[aria-label="Nová záložka"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Spustiť Vedenie'))
+    button(target, 'plán').click()
+    button(target, 'Spustiť Vedenie').click()
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    const post = calls.find((c) => c.method === 'POST')!
+    expect(JSON.parse(post.body!)).toEqual({ kind: 'lead', permission_mode: 'plan' })
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should ask before closing a terminal', async () => {
+  stubFetch([lead()])
+  const confirmSpy = vi.fn(() => false)
+  vi.stubGlobal('confirm', confirmSpy)
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Zavrieť terminál"]')).not.toBeNull())
+    ;(target.querySelector('[aria-label="Zavrieť terminál"]') as HTMLButtonElement).click()
+    expect(confirmSpy).toHaveBeenCalledWith('Zavrieť terminál? Proces v ňom skončí.')
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should close the terminal when the user confirms', async () => {
+  stubFetch([lead()])
+  vi.stubGlobal('confirm', vi.fn(() => true))
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Zavrieť terminál"]')).not.toBeNull())
+    ;(target.querySelector('[aria-label="Zavrieť terminál"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/api/terminals/lead-1'))).toBe(true))
+  } finally {
+    await unmount(app)
+  }
+})
