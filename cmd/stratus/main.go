@@ -744,7 +744,7 @@ Statusline registered in .claude/settings.json — workflow status visible in Cl
 Plugins written to .claude/skills/ (Claude Code loads them once the project folder is trusted):
   stratus     — the hooks above
   mdview      — click a .md path to read it rendered beside the session (Claude Code 2.1.287+)
-  stratus-hud — active workflow above the prompt, phase/denial toasts, /stratus pane with Autopilot (/goal)`
+  stratus-hud — this session's flow above the prompt, hook-denial toasts, /stratus pane with the flow and denials`
 
 	fmt.Println("stratus initialized!")
 	fmt.Println()

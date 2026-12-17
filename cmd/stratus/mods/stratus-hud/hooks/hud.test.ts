@@ -2,49 +2,69 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { MockClock } from 'claude-code/testing'
 
-import type { Workflow } from '../types'
-import { denialsOf, freshDenials, goalCondition, isOwn, nextPhases, parseClean, pickWorkflow, steps } from './hud'
+import type { Flow } from '../types'
+import { denialsOf, flowBand, freshDenials, parseClean, pickFlow } from './hud'
 
-const wf = (over: Partial<Workflow> = {}): Workflow => ({
-  id: 'spec-a', type: 'spec', phase: 'implement', complexity: 'simple', title: 'Add mods',
-  session_id: 'sess-1', aborted: false, tasks: [], total_tasks: 0, delegated_agents: {}, ...over,
+const flow = (over: Partial<Flow> = {}): Flow => ({
+  id: 'flow-a', title: 'Add mods', status: 'running', sessions: ['sess-1'], updated_at: '2026-12-17T10:00:00Z',
+  steps: [{ key: 'clarify', status: 'done' }, { key: 'plan', status: 'done' }, { key: 'implement', status: 'running' }, { key: 'finish', status: 'pending' }],
+  tasks: [{ index: 0, title: 'a', status: 'done', difficulty: 'normal', difficulty_by: 'plan' }, { index: 1, title: 'b', status: 'pending', difficulty: 'normal', difficulty_by: 'plan' }],
+  plan_rel: 'docs/plans/a.md',
+  approval: { at: '2026-12-17T09:00:00Z', by: 'používateľ', summary: 'ok', plan_rel: 'docs/plans/a.md', plan_sha: 'x', tasks: 2 },
+  ...over,
 })
-const current = (w: Workflow) => steps(w).findIndex(s => s.isCurrent)
 
 describe('hud', () => {
-  test('pickWorkflow prefers this session, skips finished ones, falls back to the first active', () => {
-    const mine = wf({ id: 'mine' })
-    const other = wf({ id: 'other', session_id: 'sess-2' })
-    const done = wf({ id: 'done', phase: 'complete' })
-    const aborted = wf({ id: 'aborted', aborted: true })
-    expect(pickWorkflow([other, mine], 'sess-1')?.id).toBe('mine')
-    expect(pickWorkflow([done, aborted, other], 'sess-1')?.id).toBe('other')
-    expect(pickWorkflow([done, aborted], 'sess-1')).toBeNull()
+  test('pickFlow returns the running flow of this session', () => {
+    const mine = flow({ id: 'mine' })
+    expect(pickFlow([flow({ id: 'other', sessions: ['sess-2'] }), mine], 'sess-1')?.id).toBe('mine')
   })
 
-  test('steps follow the workflow type and mark the current phase', () => {
-    expect(steps(wf({ phase: 'verify' })).map(s => s.name)).toEqual(['plan', 'implement', 'verify', 'learn'])
-    expect(current(wf({ phase: 'verify' }))).toBe(2)
-    expect(steps(wf({ type: 'bug', phase: 'review' })).map(s => s.name)).toEqual(['analyze', 'fix', 'review'])
+  test('pickFlow returns null for another session’s flow, a finished one or no flows', () => {
+    expect(pickFlow([flow({ sessions: ['sess-2'] })], 'sess-1')).toBeNull()
+    expect(pickFlow([flow({ status: 'done' })], 'sess-1')).toBeNull()
+    expect(pickFlow([], 'sess-1')).toBeNull()
   })
 
-  test('a complex spec plans first before discovery and again once the design exists', () => {
-    expect(current(wf({ complexity: 'complex', phase: 'plan' }))).toBe(0)
-    expect(current(wf({ complexity: 'complex', phase: 'plan', design_content: '# D' }))).toBe(4)
-    expect(current(wf({ complexity: 'complex', phase: 'accept', design_content: '# D' }))).toBe(4)
+  test('pickFlow takes the most recently updated of several flows of this session', () => {
+    const older = flow({ id: 'older', updated_at: '2026-12-17T09:00:00Z' })
+    const newer = flow({ id: 'newer', updated_at: '2026-12-17T11:00:00Z' })
+    expect(pickFlow([newer, older], 'sess-1')?.id).toBe('newer')
+    expect(pickFlow([older, newer], 'sess-1')?.id).toBe('newer')
   })
 
-  test('a complex spec back in plan without a stored design still counts as its second plan', () => {
-    const back = wf({ complexity: 'complex', phase: 'plan', delegated_agents: { design: ['delivery-system-architect'] } })
-    expect(current(back)).toBe(4)
-    expect(nextPhases(back)).toEqual(['implement'])
-    expect(nextPhases(wf({ complexity: 'complex', phase: 'plan', delegated_agents: { plan: ['delivery-strategic-architect'] } }))).toEqual(['discovery'])
+  test('flowBand shows the running step, the tasks and an approved plan', () => {
+    expect(flowBand(flow())).toBe('◆ Add mods · Realizácia · úlohy 1/2 · plán schválený')
   })
 
-  test('a workflow is this session’s when it names this session or none', () => {
-    expect(isOwn(wf(), 'sess-1')).toBe(true)
-    expect(isOwn(wf({ session_id: '' }), 'sess-1')).toBe(true)
-    expect(isOwn(wf({ session_id: 'sess-2' }), 'sess-1')).toBe(false)
+  test('flowBand says a plan waits for approval, or that the approval no longer holds', () => {
+    expect(flowBand(flow({ approval: undefined }))).toBe('◆ Add mods · Realizácia · úlohy 1/2 · čaká na schválenie')
+    const stale = flow().approval!
+    expect(flowBand(flow({ approval: { ...stale, stale: true } }))).toBe('◆ Add mods · Realizácia · úlohy 1/2 · schválenie neplatí')
+  })
+
+  test('flowBand leaves out the approval without a plan and the tasks without tasks', () => {
+    expect(flowBand(flow({ plan_rel: undefined, approval: undefined }))).toBe('◆ Add mods · Realizácia · úlohy 1/2')
+    expect(flowBand(flow({ plan_rel: undefined, approval: undefined, tasks: [] }))).toBe('◆ Add mods · Realizácia')
+    expect(flowBand(flow({ plan_rel: undefined, approval: undefined, tasks: null }))).toBe('◆ Add mods · Realizácia')
+  })
+
+  test('flowBand names the last done step when none runs, and no step when none started', () => {
+    const idle = flow({ steps: [{ key: 'clarify', status: 'done' }, { key: 'plan', status: 'done' }, { key: 'implement', status: 'pending' }], tasks: [] , plan_rel: undefined })
+    expect(flowBand(idle)).toBe('◆ Add mods · Plán')
+    expect(flowBand(flow({ steps: [{ key: 'clarify', status: 'pending' }], tasks: [], plan_rel: undefined }))).toBe('◆ Add mods')
+  })
+
+  test('flowBand cuts a title over 40 characters and counts code points', () => {
+    const title = 'Úprava čítania súborov z disku pre všetky vrstvy aplikácie'
+    expect(title.length).toBeGreaterThan(45)
+    expect(flowBand(flow({ title, steps: [], tasks: [], plan_rel: undefined }))).toBe(`◆ ${[...title].slice(0, 40).join('')}…`)
+    const exactly = 'x'.repeat(40)
+    expect(flowBand(flow({ title: exactly, steps: [], tasks: [], plan_rel: undefined }))).toBe(`◆ ${exactly}`)
+    // an emoji is one code point, though two UTF-16 units
+    const emoji = '😀'.repeat(40)
+    expect(flowBand(flow({ title: emoji, steps: [], tasks: [], plan_rel: undefined }))).toBe(`◆ ${emoji}`)
+    expect(flowBand(flow({ title: `${emoji}!`, steps: [], tasks: [], plan_rel: undefined }))).toBe(`◆ ${emoji}…`)
   })
 
   test('parseClean drops control characters from strings and keeps newlines and tabs', () => {
@@ -60,40 +80,16 @@ describe('hud', () => {
     expect(freshDenials(denials, 2, 'sess-1').map(d => d.id)).toEqual([3, 5])
     expect(freshDenials(denials, 3, 'sess-1').map(d => d.id)).toEqual([5])
   })
-
-  test('nextPhases follows the state machine; a spec plan leads to discovery only before a complex design', () => {
-    expect(nextPhases(wf({ phase: 'plan' }))).toEqual(['implement'])
-    expect(nextPhases(wf({ phase: 'plan', complexity: 'complex' }))).toEqual(['discovery'])
-    expect(nextPhases(wf({ phase: 'plan', complexity: 'complex', design_content: '# D' }))).toEqual(['implement'])
-    expect(nextPhases(wf({ phase: 'verify' }))).toEqual(['implement', 'learn'])
-    expect(nextPhases(wf({ type: 'bug', phase: 'review' }))).toEqual(['fix', 'complete'])
-  })
-
-  test('goalCondition asks for evidence the evaluator can read, and the coordinator to continue with', () => {
-    const spec = goalCondition(wf(), false)
-    expect(spec.startsWith('/goal Stratus workflow spec-a is complete: ')).toBe(true)
-    expect(spec).toContain('mcp__stratus__get_workflow output for spec-a')
-    expect(spec).toContain('the last code review shown has verdict PASS')
-    expect(spec).toContain('read .claude/skills/resume/SKILL.md and continue spec-a from its current phase')
-    expect(spec).toContain('Stop after 40 turns.')
-    // A goal the model cannot satisfy must still be able to end: handing back a blocker counts.
-    expect(spec).toContain('also met, and you must then stop')
-    expect(spec).toContain('GET /api/workflows/spec-a')
-    expect(spec.length - '/goal '.length).toBeLessThanOrEqual(4000)
-
-    expect(goalCondition(wf({ complexity: 'complex' }))).toContain('.claude/skills/spec-complex/SKILL.md')
-  })
 })
 
 type World = {
-  workflows: Workflow[]; events: object[]
-  isDown: boolean; failWrite?: string; isOldServer?: boolean; toasts: string[]; urls: string[]; writes: string[]; opened: string[]
-  filled: string[]; fillRefusal?: string; clock?: MockClock
-  sessionId: string; port: string; draft: string; ended: Workflow[]; stall?: Promise<void>
+  flows: Flow[]; events: object[]
+  isDown: boolean; toasts: string[]; urls: string[]; writes: string[]; opened: string[]; clock?: MockClock
+  sessionId: string; port: string; stall?: Promise<void>
 }
 const world = (): World => ({
-  workflows: [wf()], events: [], isDown: false, toasts: [], urls: [], writes: [], opened: [], filled: [],
-  sessionId: 'sess-1', port: '41999', draft: '', ended: [],
+  flows: [flow()], events: [], isDown: false, toasts: [], urls: [], writes: [], opened: [],
+  sessionId: 'sess-1', port: '41999',
 })
 const JSON_TYPE = { 'content-type': 'application/json' }
 const respond = (body: unknown) => ({ value: { status: 200, ok: true, headers: JSON_TYPE, text: JSON.stringify(body) } }) as never
@@ -103,31 +99,19 @@ const start = async ($: { session: { start: (e: never) => Promise<unknown> } }, 
   w.clock = mock.clock(on)
   on('session.id', () => ({ value: w.sessionId }) as never)
   on('process.run', () => ({ value: { exitCode: 0, stdout: `${w.port}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }) as never)
-  on('prompt.read', () => ({ value: { text: w.draft, cursor: w.draft.length } }) as never)
   on('http.fetch', async ($, e) => {
     w.urls.push(e.url)
     if (w.stall) await w.stall
     if (w.isDown || new URL(e.url).port !== w.port) throw new Error('connect ECONNREFUSED')
     const path = new URL(e.url).pathname
-    if (e.init?.method) {
-      w.writes.push(`${e.init.method} ${path} ${e.init.body ?? ''}`.trim())
-      if (w.failWrite) return { value: { status: 400, ok: false, headers: JSON_TYPE, text: JSON.stringify({ error: w.failWrite }) } } as never
-      if (w.isOldServer) return { value: { status: 200, ok: true, headers: { 'content-type': 'text/html; charset=utf-8' }, text: '<!doctype html>' } } as never
-      return respond({})
-    }
-    if (path === '/api/dashboard/state') return respond({ workflows: w.workflows })
+    if (e.init?.method) w.writes.push(`${e.init.method} ${path}`)
+    if (path === '/api/dashboard/state') return respond({ flows: w.flows })
     if (path === '/api/events/search') return respond({ results: w.events })
-    if (path.startsWith('/api/workflows/')) {
-      const id = decodeURIComponent(path.slice('/api/workflows/'.length))
-      const found = [...w.workflows, ...w.ended].find(x => x.id === id)
-      return found ? respond(found) : ({ value: { status: 404, ok: false, headers: JSON_TYPE, text: '{"error":"not found"}' } } as never)
-    }
     throw new Error(`unexpected ${e.url}`)
   })
   on('ui.toast', ($, e) => (w.toasts.push(e.text), { value: undefined }) as never)
   on('command.register', () => ({ value: { command: 'stratus' } }) as never)
   on('ui.open', ($, e) => (w.opened.push(e.id), { value: { isPlaced: true } }) as never)
-  on('prompt.fill', ($, e) => (w.fillRefusal ? { isFilled: false, refusal: w.fillRefusal } : (w.filled.push(e.text), { isFilled: true })) as never)
   on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'engine', ref: 0 }) as never)
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/w', surface: null, isInteractive: true } as never)
@@ -141,36 +125,32 @@ const pane = {
   viewport: FULL,
 } as never
 
-test('the band shows the workflow and its phase from the port `stratus port` names', async ($, on) => {
+test('the band shows the session’s flow from the port `stratus port` names', async ($, on) => {
   const w = world()
-  w.workflows = [wf({ tasks: [{ index: 0, title: 'a', status: 'done' }, { index: 1, title: 'b', status: 'pending' }], total_tasks: 2, delegated_agents: { implement: ['delivery-backend-engineer'] } })]
   await start($, on, w)
   expect(w.urls[0]).toBe('http://127.0.0.1:41999/api/dashboard/state')
   const ui = await $.ui.mount(band)
-  expect((await ui.find({ type: 'Text', text: /^Add mods$/ }))?.props).toMatchObject({ bold: true })
-  expect((await ui.find({ type: 'Text', text: /^▸implement$/ }))?.props).toMatchObject({ bold: true, color: 'suggestion' })
-  expect(await ui.find({ text: / · 1\/2/ })).toBeDefined()
-  expect(await ui.find({ text: /delivery-backend-engineer/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '◆ Add mods · Realizácia · úlohy 1/2 · plán schválený' })).toBeDefined()
   await ui.unmount()
 })
 
-test('a phase change and a new denial of this session toast once; another session’s denial does not', async ($, on) => {
+test('a new denial of this session toasts once; another session’s denial and a step change do not', async ($, on) => {
   const w = world()
   w.events = [{ id: 7, ts: 't7', refs: { hook: 'phase_guard', tool_name: 'Edit', reason: 'old', session_id: 'sess-1' } }]
   await start($, on, w)
   expect(w.toasts).toEqual([])
 
-  w.workflows = [wf({ phase: 'verify' })]
+  w.flows = [flow({ steps: [{ key: 'implement', status: 'done' }, { key: 'finish', status: 'running' }] })]
   w.events = [
     { id: 9, ts: 't9', refs: { hook: 'delegation_guard', tool_name: 'Agent', reason: 'other session', session_id: 'sess-2' } },
     { id: 8, ts: 't8', refs: { hook: 'phase_guard', tool_name: 'Write', reason: 'verify is read-only', session_id: 'sess-1' } },
     ...w.events,
   ]
   await w.clock!.advance(5_000)
-  expect(w.toasts).toEqual(['◈ Add mods: implement → verify', '⛔ phase_guard blocked Write: verify is read-only'])
+  expect(w.toasts).toEqual(['⛔ phase_guard blocked Write: verify is read-only'])
 
   await w.clock!.advance(5_000)
-  expect(w.toasts).toHaveLength(2)
+  expect(w.toasts).toHaveLength(1)
 })
 
 test('with the API down the band says offline, and the pane says how to start it', async ($, on) => {
@@ -185,21 +165,62 @@ test('with the API down the band says offline, and the pane says how to start it
   await p.unmount()
 })
 
-test('/stratus opens the pane; its tabs show the tasks, the plan and the denials', async ($, on) => {
+test('/stratus opens the pane, which lists the flow’s steps, tasks with difficulty, approval and the denials', async ($, on) => {
   const w = world()
-  w.workflows = [wf({ tasks: [{ index: 0, title: 'Write the mod', status: 'in_progress' }], total_tasks: 1, plan_content: '# The plan' })]
-  w.events = [{ id: 1, ts: 't1', refs: { hook: 'bash_write_guard', tool_name: 'Bash', reason: 'no workflow', session_id: 'sess-1' } }]
+  w.flows = [flow({
+    tasks: [
+      { index: 0, title: 'Write the mod', status: 'done', difficulty: 'hard', difficulty_by: 'plan' },
+      { index: 1, title: 'Wire it up', status: 'pending', difficulty: 'simple', difficulty_by: 'používateľ' },
+      { index: 2, title: 'Document it', status: 'pending', difficulty: '', difficulty_by: 'default' },
+    ],
+  })]
+  w.events = [{ id: 1, ts: 't1', refs: { hook: 'bash_write_guard', tool_name: 'Bash', reason: 'no flow', session_id: 'sess-1' } }]
   await start($, on, w)
   expect(await $.command.run({ command: 'stratus', args: '' } as never)).toMatchObject({ text: 'Stratus pane opened.' })
   expect(w.opened).toEqual(['stratus'])
 
   const p = await $.ui.mount(pane)
-  expect(await p.find({ text: '▸ Write the mod' })).toBeDefined()
-  await p.press({ key: 'tab-plan' })
-  expect((await p.find({ type: 'Markdown', key: 'plan' }))?.props).toMatchObject({ text: '# The plan' })
-  await p.press({ key: 'tab-denials' })
+  expect(await p.find({ type: 'Text', text: 'Add mods' })).toBeDefined()
+  expect(await p.find({ text: '✓ Ujasnenie' })).toBeDefined()
+  expect(await p.find({ text: '▸ Realizácia' })).toBeDefined()
+  expect(await p.find({ text: '· Zlúčenie' })).toBeDefined()
+  expect(await p.find({ text: '✓ Write the mod · náročná' })).toBeDefined()
+  expect(await p.find({ text: '· Wire it up · jednoduchá' })).toBeDefined()
+  expect(await p.find({ text: '· Document it · bežná' })).toBeDefined()
+  expect(await p.find({ text: /plán schválený/ })).toBeDefined()
   expect(await p.find({ text: 'bash_write_guard' })).toBeDefined()
-  expect(await p.find({ text: 'no workflow' })).toBeDefined()
+  expect(await p.find({ text: 'no flow' })).toBeDefined()
+  // the pane only shows: no button, so nothing calls the API
+  expect(await p.findAll({ type: 'Button' })).toEqual([])
+  expect(w.writes).toEqual([])
+  expect(w.urls.every(u => !u.includes('/api/workflows'))).toBe(true)
+  await p.unmount()
+})
+
+test('the pane says when the approval no longer holds or the plan still waits', async ($, on) => {
+  const w = world()
+  w.flows = [flow({ approval: { ...flow().approval!, stale: true } })]
+  await start($, on, w)
+  const p = await $.ui.mount(pane)
+  expect(await p.find({ text: /schválenie neplatí/ })).toBeDefined()
+  await p.unmount()
+
+  w.flows = [flow({ approval: undefined })]
+  await w.clock!.advance(5_000)
+  const q = await $.ui.mount(pane)
+  expect(await q.find({ text: /čaká na schválenie/ })).toBeDefined()
+  await q.unmount()
+})
+
+test('without a flow in this session the pane says so and still shows the denials', async ($, on) => {
+  const w = world()
+  w.flows = [flow({ sessions: ['sess-2'] })]
+  w.events = [{ id: 1, ts: 't1', refs: { hook: 'phase_guard', tool_name: 'Edit', reason: 'verify is read-only', session_id: 'sess-1' } }]
+  await start($, on, w)
+  const p = await $.ui.mount(pane)
+  expect(await p.find({ text: 'Žiadny flow v tejto relácii.' })).toBeDefined()
+  expect(await p.find({ text: 'phase_guard' })).toBeDefined()
+  expect(await p.find({ text: 'Add mods' })).toBeUndefined()
   await p.unmount()
 })
 
@@ -214,124 +235,16 @@ test('a non-interactive session registers the command but never polls', async ($
   expect(w.urls).toEqual([])
 })
 
-test('a phase button asks first; Confirm moves the workflow, Cancel leaves it', async ($, on) => {
+test('after /clear the new session id picks the flow and the denials', async ($, on) => {
   const w = world()
-  w.workflows = [wf({ phase: 'verify' })]
-  await start($, on, w)
-  const p = await $.ui.mount(pane)
-  expect((await p.findAll({ type: 'Button' })).map(b => b.key)).toEqual(
-    ['tab-workflow', 'tab-plan', 'tab-denials', 'autopilot', 'go-implement', 'go-learn', 'abort'],
-  )
-
-  await p.press({ key: 'go-learn' })
-  expect(await p.find({ text: 'Move Add mods to learn?' })).toBeDefined()
-  await p.press({ key: 'cancel' })
-  expect(w.writes).toEqual([])
-  expect(await p.find({ key: 'go-learn' })).toBeDefined()
-
-  await p.press({ key: 'go-learn' })
-  w.workflows = [wf({ phase: 'learn' })]
-  await p.press({ key: 'confirm' })
-  expect(w.writes).toEqual(['PUT /api/workflows/spec-a/phase {"phase":"learn"}'])
-  expect(w.toasts).toEqual(['◈ Add mods: verify → learn'])
-  await p.unmount()
-})
-
-test('a refused abort toasts the server’s reason', async ($, on) => {
-  const w = world()
-  w.failWrite = 'workflow not found'
-  await start($, on, w)
-  const p = await $.ui.mount(pane)
-  await p.press({ key: 'abort' })
-  expect(await p.find({ text: 'Abort Add mods?' })).toBeDefined()
-  await p.press({ key: 'confirm' })
-  expect(w.writes).toEqual(['POST /api/workflows/spec-a/abort'])
-  expect(w.toasts).toEqual(['◈ abort failed: workflow not found'])
-  await p.unmount()
-})
-
-test('an older server that answers the abort with its HTML page is no success', async ($, on) => {
-  const w = world()
-  w.isOldServer = true
-  await start($, on, w)
-  const p = await $.ui.mount(pane)
-  await p.press({ key: 'abort' })
-  await p.press({ key: 'confirm' })
-  expect(w.toasts).toEqual(['◈ abort failed: no API answer; restart `stratus serve` with this Stratus version'])
-  await p.unmount()
-})
-
-test('Autopilot puts the workflow’s goal in the prompt for the person to send', async ($, on) => {
-  const w = world()
-  await start($, on, w)
-  const p = await $.ui.mount(pane)
-  await p.press({ key: 'autopilot' })
-  expect(w.filled).toEqual([goalCondition(wf())])
-  expect(w.writes).toEqual([])
-  expect(w.toasts.at(-1)).toContain('Press Enter')
-  await p.unmount()
-})
-
-test('Autopilot says so when the prompt could not be filled', async ($, on) => {
-  const w = world()
-  w.fillRefusal = 'no_composer'
-  await start($, on, w)
-  const p = await $.ui.mount(pane)
-  await p.press({ key: 'autopilot' })
-  expect(w.filled).toEqual([])
-  expect(w.toasts.at(-1)).toBe('◈ Autopilot: could not fill the prompt')
-  await p.unmount()
-})
-
-test('this session’s workflow toasts once when it completes or is aborted and leaves the band', async ($, on) => {
-  const w = world()
-  w.workflows = [wf({ phase: 'learn' }), wf({ id: 'bug-b', type: 'bug', phase: 'fix', title: 'Fix login' })]
-  await start($, on, w)
-
-  w.ended = [wf({ phase: 'complete' })]
-  w.workflows = [wf({ id: 'bug-b', type: 'bug', phase: 'fix', title: 'Fix login' })]
-  await w.clock!.advance(5_000)
-  expect(w.toasts).toEqual(['◈ Add mods: learn → complete'])
-
-  const p = await $.ui.mount(pane)
-  await p.press({ key: 'abort' })
-  w.ended.push(wf({ id: 'bug-b', type: 'bug', phase: 'fix', title: 'Fix login', aborted: true }))
-  w.workflows = []
-  await p.press({ key: 'confirm' })
-  expect(w.writes).toEqual(['POST /api/workflows/bug-b/abort'])
-  expect(w.toasts).toEqual(['◈ Add mods: learn → complete', '◈ Fix login: aborted'])
-  await w.clock!.advance(5_000)
-  expect(w.toasts).toHaveLength(2)
-  await p.unmount()
-})
-
-test('another session’s workflow is shown as such, without toasts or actions', async ($, on) => {
-  const w = world()
-  w.workflows = [wf({ session_id: 'sess-2' })]
-  await start($, on, w)
-  w.workflows = [wf({ session_id: 'sess-2', phase: 'verify' })]
-  await w.clock!.advance(5_000)
-  expect(w.toasts).toEqual([])
-
-  const ui = await $.ui.mount(band)
-  expect(await ui.find({ text: ' (another session)' })).toBeDefined()
-  await ui.unmount()
-  const p = await $.ui.mount(pane)
-  expect((await p.findAll({ type: 'Button' })).map(b => b.key)).toEqual(['tab-workflow', 'tab-plan', 'tab-denials'])
-  expect(await p.find({ text: /`\/resume spec-a` here takes it over/ })).toBeDefined()
-  await p.unmount()
-})
-
-test('after /clear the new session id picks the workflow and the denials', async ($, on) => {
-  const w = world()
-  w.workflows = [wf(), wf({ id: 'spec-new', title: 'New work', session_id: 'sess-9' })]
+  w.flows = [flow(), flow({ id: 'flow-new', title: 'New work', sessions: ['sess-9'] })]
   await start($, on, w)
   w.sessionId = 'sess-9'
   w.events = [{ id: 4, ts: 't4', refs: { hook: 'phase_guard', tool_name: 'Edit', reason: 'verify is read-only', session_id: 'sess-9' } }]
   await w.clock!.advance(5_000)
   expect(w.toasts).toEqual(['⛔ phase_guard blocked Edit: verify is read-only'])
   const ui = await $.ui.mount(band)
-  expect(await ui.find({ type: 'Text', text: 'New work' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^◆ New work/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -344,7 +257,7 @@ test('while the API is down the port is looked up again, so a server back on ano
   await w.clock!.advance(5_000)
   expect(w.urls.at(-1)).toMatch(/^http:\/\/127\.0\.0\.1:42001\//)
   const ui = await $.ui.mount(band)
-  expect(await ui.find({ type: 'Text', text: 'Add mods' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^◆ Add mods/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -364,37 +277,23 @@ test('a slow API gets one poll at a time', async ($, on) => {
   expect(w.urls.filter(u => u.endsWith('/api/dashboard/state')).length).toBeGreaterThan(2)
 })
 
-test('API strings reach the band without control characters', async ($, on) => {
+test('API strings reach the band and the pane without control characters', async ($, on) => {
   const w = world()
-  w.workflows = [wf({ title: 'Add\u001b[31m mods' })]
+  w.flows = [flow({ title: 'Add\u001b[31m mods', tasks: [{ index: 0, title: 'do\u001b[2J it', status: 'pending', difficulty: 'normal', difficulty_by: 'plan' }] })]
   await start($, on, w)
   const ui = await $.ui.mount(band)
-  expect(await ui.find({ type: 'Text', text: 'Add[31m mods' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^◆ Add\[31m mods/ })).toBeDefined()
   await ui.unmount()
-})
-
-test('Autopilot leaves a draft in the prompt alone', async ($, on) => {
-  const w = world()
-  w.draft = 'half a thought'
-  await start($, on, w)
   const p = await $.ui.mount(pane)
-  await p.press({ key: 'autopilot' })
-  expect(w.filled).toEqual([])
-  expect(w.toasts.at(-1)).toBe('◈ Autopilot: the prompt holds a draft; send or clear it first')
+  expect(await p.find({ text: /do\[2J it/ })).toBeDefined()
   await p.unmount()
 })
 
-test('the band is one line: a long title is clipped so the phases and tasks still show', async ($, on) => {
+test('the band is one line, cut at its end', async ($, on) => {
   const w = world()
-  const title = 'Laya — test schopností vo všetkých dimenziách (technika, rozsah, objekt, zápor, identita) pred produkciou (DEV)'
-  w.workflows = [wf({ title, tasks: [{ index: 0, title: 'a', status: 'done' }], total_tasks: 7, delegated_agents: { implement: ['delivery-implementation-expert'] } })]
   await start($, on, w)
   const ui = await $.ui.mount(band)
-  const drawn = await ui.drawn()
-  expect(drawn).toMatchObject({ type: 'Text', props: { wrap: 'truncate' } })
+  expect(await ui.drawn()).toMatchObject({ type: 'Text', props: { wrap: 'truncate' } })
   expect(await ui.findAll({ type: 'Box' })).toEqual([])
-  expect(await ui.find({ type: 'Text', text: /^Laya — test schopností vo všetkých dime…$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^▸implement$/ })).toBeDefined()
-  expect(await ui.find({ text: / · 1\/7/ })).toBeDefined()
   await ui.unmount()
 })
