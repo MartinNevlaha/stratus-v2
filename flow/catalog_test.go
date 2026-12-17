@@ -47,3 +47,11 @@ func TestParseStep_KnownAndUnknown(t *testing.T) {
 		t.Error("ParseStep(verify) should be false")
 	}
 }
+
+func TestStepGenitives_CoverEveryStep(t *testing.T) {
+	for k := range stepLabels {
+		if stepGenitives[k] == "" {
+			t.Errorf("step %q has no genitive label", k)
+		}
+	}
+}

@@ -206,7 +206,7 @@ func (t *Tracker) Observe(o Observation) (*Flow, error) {
 	}
 	if o.Kind == "skill" {
 		if k, ok := StepForSkill(o.Skill); ok {
-			f.StartStep(k, "spustil sa skill superpowers:"+strings.TrimPrefix(o.Skill, "superpowers:"), at)
+			f.skillRan(k, strings.TrimPrefix(o.Skill, "superpowers:"), at)
 		}
 	}
 	if o.Kind == "file" || o.Kind == "bash" {

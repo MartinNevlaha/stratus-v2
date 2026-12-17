@@ -480,6 +480,59 @@ func TestTrackerObserve_FinishingWithoutFlowCreatesNone(t *testing.T) {
 	assertNoFlowFrom(t, "superpowers:finishing-a-development-branch")
 }
 
+func TestTrackerObserve_DiagnoseDuringImplementKeepsImplement(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Funkcia", "s1", "clarify", "plan", "implement", "finish")
+	for _, skill := range []string{"brainstorming", "writing-plans", "executing-plans"} {
+		mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:" + skill})
+	}
+	before := len(storedFlow(t, s, f.ID).History)
+
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:systematic-debugging"})
+	if got == nil || got.ID != f.ID {
+		t.Fatalf("Observe = %+v", got)
+	}
+	want := map[StepKey]string{Clarify: "done", Plan: "done", Implement: "running", Finish: "pending"}
+	if len(got.Steps) != 4 {
+		t.Fatalf("steps = %+v, want no diagnose step", got.Steps)
+	}
+	for k, status := range want {
+		if stepOf(got, k).Status != status {
+			t.Fatalf("step %s = %+v, want %s (steps %+v)", k, stepOf(got, k), status, got.Steps)
+		}
+	}
+	if len(got.History) != before+1 {
+		t.Fatalf("history = %+v, want one note added", got.History)
+	}
+	note := got.History[len(got.History)-1]
+	if note.By != "stratus" || note.Change != "Vedenie použilo systematic-debugging počas Realizácie" {
+		t.Fatalf("note = %+v", note)
+	}
+	st := storedFlow(t, s, f.ID)
+	if stepOf(st, Implement).Status != "running" || stepOf(st, Finish).Status != "pending" || len(st.History) != before+1 {
+		t.Fatalf("stored steps %+v history %+v", st.Steps, st.History)
+	}
+
+	// brainstorming once planning has started is only noted too
+	got = mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:brainstorming"})
+	if stepOf(got, Clarify).Status != "done" || stepOf(got, Implement).Status != "running" {
+		t.Fatalf("brainstorming moved the steps: %+v", got.Steps)
+	}
+	if last := got.History[len(got.History)-1]; last.Change != "Vedenie použilo brainstorming počas Realizácie" {
+		t.Fatalf("note = %+v", last)
+	}
+}
+
+func TestTrackerObserve_DiagnoseBeforePlanMovesSteps(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	mustStart(t, tr, "Chyba", "s1", "clarify", "plan", "implement")
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:brainstorming"})
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:systematic-debugging"})
+	if stepOf(got, Clarify).Status != "done" || stepOf(got, Diagnose).Status != "running" {
+		t.Fatalf("steps = %+v", got.Steps)
+	}
+}
+
 func TestTrackerObserve_DesignPlanLedgerLifecycle(t *testing.T) {
 	tr, s, d, _ := newTestTracker(t)
 	root := t.TempDir()

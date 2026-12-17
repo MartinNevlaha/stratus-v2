@@ -155,6 +155,33 @@ func (f *Flow) StartStep(k StepKey, why, at string) {
 	f.UpdatedAt = at
 }
 
+// skillRan applies a run of the step skill named skill, which drives k.
+// Clarify and diagnose move the steps only until a plan, implement or finish
+// step has started; after that (debugging inside the implementation, say) the
+// run is only noted in the history.
+func (f *Flow) skillRan(k StepKey, skill, at string) {
+	if (k == Clarify || k == Diagnose) && f.planningStarted() {
+		change := "Vedenie použilo " + skill
+		if cur := f.Current(); cur != nil {
+			change += " počas " + stepGenitives[cur.Key]
+		}
+		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: change})
+		f.UpdatedAt = at
+		return
+	}
+	f.StartStep(k, "spustil sa skill superpowers:"+skill, at)
+}
+
+// planningStarted reports whether a plan, implement or finish step runs or is done.
+func (f *Flow) planningStarted() bool {
+	for _, s := range f.Steps {
+		if (s.Key == Plan || s.Key == Implement || s.Key == Finish) && (s.Status == "running" || s.Status == "done") {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *Flow) indexOf(k StepKey) int {
 	for i, s := range f.Steps {
 		if s.Key == k {

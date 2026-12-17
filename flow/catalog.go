@@ -28,6 +28,15 @@ var stepLabels = map[StepKey]string{
 	Finish:    "Zlúčenie",
 }
 
+// stepGenitives are the labels in the genitive, as in „počas Realizácie“.
+var stepGenitives = map[StepKey]string{
+	Clarify:   "Ujasnenia",
+	Diagnose:  "Príčiny",
+	Plan:      "Plánu",
+	Implement: "Realizácie",
+	Finish:    "Zlúčenia",
+}
+
 var skillSteps = map[string]StepKey{
 	"brainstorming":                  Clarify,
 	"systematic-debugging":           Diagnose,
