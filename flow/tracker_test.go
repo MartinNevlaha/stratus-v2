@@ -1156,7 +1156,7 @@ func TestTrackerStart_TakesBrainstormingBeforeStart(t *testing.T) {
 		t.Fatalf("design = %q %q %q", f.DesignPath, f.DesignRel, f.DesignContent)
 	}
 	last := f.History[len(f.History)-1]
-	if last.By != "stratus" || last.Change != "Ujasnenie prebehlo pred založením flow" {
+	if last.By != "stratus" || last.Change != "Krok „Ujasnenie“ prebehol pred založením flow" {
 		t.Fatalf("history = %+v", f.History)
 	}
 	if st := storedFlow(t, s, f.ID); stepOf(st, Clarify).Status != "done" || st.DesignRel != f.DesignRel {
@@ -1174,8 +1174,62 @@ func TestTrackerStart_PreFlowStepMissingFromFlowIsSkipped(t *testing.T) {
 	tr, _, _, _ := newTestTracker(t)
 	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:systematic-debugging"})
 	f := mustStart(t, tr, "Oprava", "S", "plan", "implement")
-	if len(f.Steps) != 2 || len(f.History) != 1 {
-		t.Fatalf("steps %+v history %+v; the flow must not gain a step or a history entry", f.Steps, f.History)
+	if len(f.Steps) != 2 || stepOf(f, Diagnose).Key != "" {
+		t.Fatalf("steps %+v; the flow must not gain a step", f.Steps)
+	}
+	if len(f.History) != 2 || f.History[1].By != "stratus" || f.History[1].Change != "Krok „Príčina“ prebehol pred založením flow" {
+		t.Fatalf("history = %+v; the line is written even without the step", f.History)
+	}
+}
+
+func TestTrackerStart_TakesDebuggingBeforeStart(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:systematic-debugging"})
+	f := mustStart(t, tr, "Chyba", "S", "diagnose", "plan")
+	if got := stepOf(f, Diagnose).Status; got != "done" {
+		t.Fatalf("diagnose = %q, want done", got)
+	}
+	last := f.History[len(f.History)-1]
+	if last.By != "stratus" || last.Change != "Krok „Príčina“ prebehol pred založením flow" {
+		t.Fatalf("history = %+v", f.History)
+	}
+}
+
+func TestTrackerStart_UnreadableRememberedSpecIsLeftOut(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	spec := filepath.Join(root, "docs/superpowers/specs/dir.md")
+	if err := os.MkdirAll(spec, 0o755); err != nil { // reading it fails with EISDIR
+		t.Fatal(err)
+	}
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:brainstorming"})
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "file", Paths: []string{spec}})
+
+	f := mustStart(t, tr, "Nečitateľná", "S", "clarify", "plan")
+	if f.DesignRel != "" || f.DesignContent != "" {
+		t.Fatalf("unreadable spec became the design: %q", f.DesignRel)
+	}
+	if stepOf(f, Clarify).Status != "done" {
+		t.Fatalf("clarify = %+v", stepOf(f, Clarify))
+	}
+	if _, kept := tr.pre["S"]; kept {
+		t.Fatal("the memory survived the failed read")
+	}
+	if _, err := tr.Start(StartInput{Title: "Ďalšia", Reason: "r", SessionID: "S", Steps: []string{"plan"}}); err != nil {
+		t.Fatalf("later Start: %v", err)
+	}
+}
+
+func TestTrackerObserve_AutoFlowWithUnreadableSpecArgsStillCreated(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "docs/superpowers/specs/dir.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := mustObserve(t, tr, Observation{SessionID: "s1", Cwd: root, Kind: "skill", Skill: "superpowers:writing-plans",
+		Args: "docs/superpowers/specs/dir.md"})
+	if f == nil || f.DesignRel != "" {
+		t.Fatalf("flow = %+v", f)
 	}
 }
 
@@ -1243,6 +1297,22 @@ func TestTrackerStart_PreFlowMemoryExpires(t *testing.T) {
 	f := mustStart(t, tr, "Neskoro", "S", "clarify", "plan")
 	if stepOf(f, Clarify).Status != "pending" || f.DesignRel != "" || len(f.History) != 1 {
 		t.Fatalf("expired memory was taken: %+v design %q history %+v", f.Steps, f.DesignRel, f.History)
+	}
+}
+
+func TestTrackerStart_PreFlowMemoryJustUnderTTLIsTaken(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	spec := filepath.Join(root, "docs/superpowers/specs/a.md")
+	writeFile(t, spec, "# A\n")
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:brainstorming"})
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "file", Paths: []string{spec}})
+	inner := tr.now
+	tr.now = func() time.Time { return inner().Add(11*time.Hour + 59*time.Minute) }
+
+	f := mustStart(t, tr, "Včas", "S", "clarify", "plan")
+	if stepOf(f, Clarify).Status != "done" || f.DesignRel != "docs/superpowers/specs/a.md" {
+		t.Fatalf("memory just under the TTL was not taken: %+v design %q", f.Steps, f.DesignRel)
 	}
 }
 

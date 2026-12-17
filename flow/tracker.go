@@ -178,9 +178,7 @@ func (t *Tracker) Start(in StartInput) (*Flow, error) {
 		return nil, fmt.Errorf("start flow: %w", err)
 	}
 	f := New(id, title, reason, in.SessionID, steps, "vedenie", at)
-	if err := t.takePre(f, in.SessionID, at); err != nil {
-		return nil, fmt.Errorf("start flow: %w", err)
-	}
+	t.takePre(f, in.SessionID, at)
 	if err := t.attach(f, in.SessionID); err != nil {
 		return nil, fmt.Errorf("start flow: %w", err)
 	}
@@ -457,13 +455,9 @@ func (t *Tracker) resolve(o Observation, paths []string, at string) (*Flow, stri
 	f := New(id, title, "Stratus založil flow, lebo sa spustil skill superpowers:"+name+".",
 		o.SessionID, []StepKey{step}, "stratus", at)
 	if step == Plan {
-		if err := t.applySpecFromArgs(f, o); err != nil {
-			return nil, "", err
-		}
+		t.applySpecFromArgs(f, o)
 	}
-	if err := t.takePre(f, o.SessionID, at); err != nil {
-		return nil, "", err
-	}
+	t.takePre(f, o.SessionID, at)
 	if err := t.attach(f, o.SessionID); err != nil {
 		return nil, "", err
 	}
@@ -473,7 +467,7 @@ func (t *Tracker) resolve(o Observation, paths []string, at string) (*Flow, stri
 // applySpecFromArgs takes as the design the first spec the skill's arguments
 // name, when that file can be read. Relative paths are taken from the event's
 // cwd.
-func (t *Tracker) applySpecFromArgs(f *Flow, o Observation) error {
+func (t *Tracker) applySpecFromArgs(f *Flow, o Observation) {
 	for _, tok := range strings.Fields(o.Args) {
 		p := strings.Trim(tok, "\"'`()<>,;")
 		kind, rel := ClassifyPath(p)
@@ -484,16 +478,12 @@ func (t *Tracker) applySpecFromArgs(f *Flow, o Observation) error {
 			p = filepath.Join(o.Cwd, p)
 		}
 		b, err := t.readFile(p)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
 		if err != nil {
-			return fmt.Errorf("read spec from arguments: %w", err)
+			continue // not a file this server can read: no design, as in autoTitle
 		}
 		f.ApplyDesign(p, rel, string(b))
-		return nil
+		return
 	}
-	return nil
 }
 
 // remember keeps what a session without a flow did that no flow follows yet: a
@@ -549,38 +539,31 @@ func (t *Tracker) remember(o Observation, step StepKey, isStep bool, paths []str
 }
 
 // takePre gives the new flow f what its session did before it existed and
-// forgets it: the remembered step, when f has it, is done (and noted in the
-// history), and the remembered spec is f's design unless f has one. Expired
-// memory is dropped untouched.
-func (t *Tracker) takePre(f *Flow, sessionID, at string) error {
+// forgets it: the remembered step is noted in the history and, when f has it,
+// done, and the remembered spec is f's design unless f has one. Expired memory
+// is dropped untouched. It never fails: this work is optional, so a spec that
+// cannot be read is left out.
+func (t *Tracker) takePre(f *Flow, sessionID, at string) {
 	e, ok := t.pre[sessionID]
 	if !ok {
-		return nil
-	}
-	if t.now().Sub(e.at) > preFlowTTL {
-		delete(t.pre, sessionID)
-		return nil
-	}
-	var design []byte
-	if e.designPath != "" && f.DesignRel == "" {
-		b, err := t.readFile(e.designPath)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			return fmt.Errorf("read remembered spec: %w", err)
-		default:
-			design = b
-		}
+		return
 	}
 	delete(t.pre, sessionID)
-	if i := f.indexOf(e.step); e.step != "" && i >= 0 {
-		f.Steps[i].Status, f.Steps[i].StartedAt, f.Steps[i].EndedAt = "done", at, at
-		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: e.step.Label() + " prebehlo pred založením flow"})
+	if t.now().Sub(e.at) > preFlowTTL {
+		return
 	}
-	if design != nil {
-		f.ApplyDesign(e.designPath, e.designRel, string(design))
+	if i := f.indexOf(e.step); e.step != "" {
+		if i >= 0 {
+			f.Steps[i].Status, f.Steps[i].StartedAt, f.Steps[i].EndedAt = "done", at, at
+		}
+		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: "Krok „" + e.step.Label() + "“ prebehol pred založením flow"})
 	}
-	return nil
+	if e.designPath != "" && f.DesignRel == "" {
+		// Optional work: a spec that cannot be read is left out, as in autoTitle.
+		if b, err := t.readFile(e.designPath); err == nil {
+			f.ApplyDesign(e.designPath, e.designRel, string(b))
+		}
+	}
 }
 
 // autoTitle names a flow Stratus creates from a skill's arguments: their first
