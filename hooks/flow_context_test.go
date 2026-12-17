@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/MartinNevlaha/stratus-v2/flow"
 )
 
 // wantFlowInstruction is the instruction every session gets, verbatim.
@@ -17,7 +19,9 @@ const wantFlowInstruction = `Stratus flow: make small changes (a fix you can sho
 - plan: superpowers:writing-plans (plan in docs/superpowers/plans/)
 - implement: superpowers:subagent-driven-development or superpowers:executing-plans
 - finish: superpowers:finishing-a-development-branch
-A new feature usually goes clarify → plan → implement → finish, a bug diagnose → plan → implement → finish. When you change the steps, call mcp__stratus__flow_steps with the reason. Stratus records the progress from the skills and files by itself; the old /spec and /bug workflows and their tools are gone.`
+A new feature usually goes clarify → plan → implement → finish, a bug diagnose → plan → implement → finish. When you change the steps, call mcp__stratus__flow_steps with the reason. Stratus records the progress from the skills and files by itself; the old /spec and /bug workflows and their tools are gone.
+
+In the plan, give each task a line ` + "`**Náročnosť:** jednoduchá|bežná|náročná — <reason in one line>`" + ` (simple: 1–2 files with exact steps; normal: several files fitting into existing code; hard: design decisions, concurrency, security or data migration). When the plan is written, call mcp__stratus__flow_approve with the flow id and a one-sentence summary before implementing; Claude Code asks the user to approve it.`
 
 // runningFlows is a GET /api/flows?status=running payload: a flow of another session and
 // one the session s1 joined.
@@ -65,7 +69,7 @@ func TestFlowContext_InstructionAndRunningFlow(t *testing.T) {
 
 	want := wantFlowInstruction + "\n" +
 		"Your running flow: Dark mode (flow-dark-mode). Steps: Ujasnenie ✓, Príčina (preskočený), Plán (beží), Realizácia. " +
-		"Plan: docs/superpowers/plans/2026-12-17-dark-mode.md, 1/3 tasks done."
+		"Plan: docs/superpowers/plans/2026-12-17-dark-mode.md, 1/3 tasks done. Plan not approved yet."
 	if got != want {
 		t.Fatalf("flowContext =\n%s\nwant\n%s", got, want)
 	}
@@ -108,5 +112,36 @@ func TestFlowContext_IsCalm(t *testing.T) {
 		if strings.Contains(got, loud) {
 			t.Errorf("flow context contains %q: %q", loud, got)
 		}
+	}
+}
+
+func TestFlowContext_MentionsApprovalAndDifficulty(t *testing.T) {
+	got := flowContext(HookEvent{})
+	for _, want := range []string{"**Náročnosť:** jednoduchá|bežná|náročná", "mcp__stratus__flow_approve", "Claude Code asks the user to approve it"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("flow instruction lacks %q", want)
+		}
+	}
+}
+
+func TestRunningFlowLine_ApprovalState(t *testing.T) {
+	withPlan := func(a *flow.Approval) *flow.Flow {
+		return &flow.Flow{ID: "f1", Title: "T", PlanRel: "docs/superpowers/plans/p.md", Approval: a}
+	}
+	for _, tc := range []struct {
+		name string
+		f    *flow.Flow
+		want string
+	}{
+		{"approved", withPlan(&flow.Approval{}), " Plan approved."},
+		{"not approved", withPlan(nil), " Plan not approved yet."},
+		{"stale approval", withPlan(&flow.Approval{Stale: true}), " Plan not approved yet."},
+	} {
+		if got := runningFlowLine(tc.f); !strings.HasSuffix(got, tc.want) {
+			t.Errorf("%s: %q does not end with %q", tc.name, got, tc.want)
+		}
+	}
+	if got := runningFlowLine(&flow.Flow{ID: "f1", Title: "T"}); strings.Contains(got, "approved") {
+		t.Errorf("a flow without a plan mentions approval: %q", got)
 	}
 }

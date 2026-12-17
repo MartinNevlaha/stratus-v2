@@ -52,6 +52,7 @@ Stratus follows a larger change through the [Superpowers](https://github.com/obr
 
 - **Start** — for a larger change Claude calls `flow_start` with a title, the steps it will take and a reason
 - **Steps** — `clarify` (`superpowers:brainstorming`), `diagnose` (`superpowers:systematic-debugging`), `plan` (`superpowers:writing-plans`), `implement` (`superpowers:subagent-driven-development` or `superpowers:executing-plans`), `finish` (`superpowers:finishing-a-development-branch`); `flow_steps` changes the steps, with a reason
+- **Difficulty and approval** — each plan task carries a `**Náročnosť:**` line (`jednoduchá`, `bežná` or `náročná`, with a one-line reason); once the plan is written, Claude calls `flow_approve` and Claude Code asks you to approve it before implementation starts
 - **Follows by itself** — progress is read from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`; nobody has to report phases
 - **Shown in Prehľad** — the running flow with its steps and plan progress; when it ends Stratus writes a Wiki page about it
 - **History** — workflows from earlier versions stay readable in Prehľad; the `orchestration` package still holds their state machine

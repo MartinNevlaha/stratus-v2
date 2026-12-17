@@ -81,7 +81,7 @@ For a larger change, Vedenie calls the MCP tool `flow_start` (title, steps, reas
 - `implement` — `superpowers:subagent-driven-development` or `superpowers:executing-plans`
 - `finish` — `superpowers:finishing-a-development-branch`
 
-`flow_steps` changes the steps, with a reason. Stratus follows progress from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`, shows the flow in Prehľad and writes a Wiki page when it ends. Small changes need no flow. Flows need the Superpowers plugin (verified with 7.0.2 and 7.1.0).
+`flow_steps` changes the steps, with a reason. Each plan task has a `**Náročnosť:**` line (simple/normal/hard); `flow_approve` asks the user to approve the plan through a Claude Code permission prompt (`_meta` `anthropic/requiresUserInteraction`) before implementing, and the API exposes `POST /api/flows/{id}/approve` and `PUT /api/flows/{id}/tasks/{index}/difficulty`. Stratus follows progress from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`, shows the flow in Prehľad and writes a Wiki page when it ends. Small changes need no flow. Flows need the Superpowers plugin (verified with 7.0.2 and 7.1.0).
 
 Workflows of earlier versions (`spec`: `plan → … → complete`, `bug`: `analyze → fix → review → complete`, `e2e`) stay readable in Prehľad as history. Their phase transitions are still validated by `orchestration.ValidateTransition()`.
 

@@ -201,6 +201,26 @@ func RegisterTools(s *Server, apiBase string, httpClient *http.Client) {
 	})
 
 	s.Register(Tool{
+		Name: "flow_approve",
+		Description: "Ask the user to approve the flow's plan before implementation starts. Claude Code shows the user a permission prompt for this call and runs it only after the user agrees; Stratus then records the approval. " +
+			"Call it once the plan is written and before implementing, with a one-sentence summary of what the plan does and how many tasks it has. If the user declines, talk the plan over with them and call it again.",
+		InputSchema: obj(
+			req("flow_id", "string", "ID of the flow, as flow_start returned it"),
+			req("summary", "string", "One sentence on what the plan does and how many tasks it has"),
+		),
+		Meta: map[string]any{"anthropic/requiresUserInteraction": true},
+		Handler: func(args map[string]any) (any, error) {
+			id, _ := args["flow_id"].(string)
+			if id == "" {
+				return nil, fmt.Errorf("flow_id is required")
+			}
+			return client.post(fmt.Sprintf("/api/flows/%s/approve", neturl.PathEscape(id)), map[string]any{
+				"summary": args["summary"],
+			})
+		},
+	})
+
+	s.Register(Tool{
 		Name:        "get_workflow",
 		ReadOnly:    true,
 		Description: "Get current workflow state including phase, tasks, and delegation history.",

@@ -29,6 +29,8 @@ func (s *Server) registerFlowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/flows/{id}", s.handleGetFlow)
 	mux.HandleFunc("PUT /api/flows/{id}/steps", s.handleSetFlowSteps)
 	mux.HandleFunc("POST /api/flows/{id}/close", s.handleCloseFlow)
+	mux.HandleFunc("POST /api/flows/{id}/approve", s.handleApproveFlow)
+	mux.HandleFunc("PUT /api/flows/{id}/tasks/{index}/difficulty", s.handleSetTaskDifficulty)
 }
 
 // withoutContents returns a copy of f without the spec, plan and ledger texts, which run
@@ -40,11 +42,13 @@ func withoutContents(f *flow.Flow) *flow.Flow {
 }
 
 // flowError maps a tracker error to a response: invalid input to 400 with its message,
-// an unknown flow to 404, anything else to a generic 500 (the detail goes to the log).
+// a state that forbids the change to 409 with its message, an unknown flow to 404, anything else to a generic 500 (the detail goes to the log).
 func flowError(w http.ResponseWriter, op string, err error) {
 	switch {
 	case errors.Is(err, flow.ErrInvalid):
 		jsonErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, flow.ErrConflict):
+		jsonErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, flow.ErrNotFound):
 		jsonErr(w, http.StatusNotFound, "flow not found")
 	default:
@@ -177,6 +181,41 @@ func (s *Server) handleCloseFlow(w http.ResponseWriter, r *http.Request) {
 	f, err := s.flows.Close(r.PathValue("id"))
 	if err != nil {
 		flowError(w, "close flow", err)
+		return
+	}
+	json200(w, f)
+}
+
+func (s *Server) handleApproveFlow(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Summary string `json:"summary"`
+	}
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	f, err := s.flows.Approve(r.PathValue("id"), in.Summary)
+	if err != nil {
+		flowError(w, "approve flow", err)
+		return
+	}
+	json200(w, f)
+}
+
+func (s *Server) handleSetTaskDifficulty(w http.ResponseWriter, r *http.Request) {
+	index, err := strconv.Atoi(r.PathValue("index"))
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, "index must be the number of a task in the plan")
+		return
+	}
+	var in struct {
+		Difficulty string `json:"difficulty"`
+	}
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	f, err := s.flows.SetDifficulty(r.PathValue("id"), index, in.Difficulty)
+	if err != nil {
+		flowError(w, "set task difficulty", err)
 		return
 	}
 	json200(w, f)

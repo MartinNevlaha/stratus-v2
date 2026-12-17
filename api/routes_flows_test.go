@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -289,5 +291,130 @@ func TestFlowRoutes_NotifyBroadcastsBlankedCopy(t *testing.T) {
 	// The stored flow keeps the texts for the Wiki page.
 	if got, _ := s.flows.Get(f.ID); got.PlanContent != "PLAN BODY" {
 		t.Errorf("stored plan content = %q", got.PlanContent)
+	}
+}
+
+const approvalPlanMD = "# Plan\n\n### Task 1: One\n\n**Náročnosť:** bežná\n\nx\n\n### Task 2: Two\n\n**Náročnosť:** bežná\n\ny\n"
+
+// startFlowWithPlan starts a flow for session s1 and lets it read a two-task plan.
+func startFlowWithPlan(t *testing.T, h http.Handler) flow.Flow {
+	t.Helper()
+	w := doFlow(h, "POST", "/api/flows", `{"title":"Add search","reason":"new feature","session_id":"s1","steps":["plan","implement"]}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start = %d %s", w.Code, w.Body.String())
+	}
+	f := decodeFlow(t, w)
+	plan := filepath.Join(t.TempDir(), "docs/superpowers/plans/p.md")
+	if err := os.MkdirAll(filepath.Dir(plan), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plan, []byte(approvalPlanMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"session_id": "s1", "kind": "file", "paths": []string{plan}})
+	if w = doFlow(h, "POST", "/api/flows/observe", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("observe = %d %s", w.Code, w.Body.String())
+	}
+	got := decodeFlow(t, doFlow(h, "GET", "/api/flows/"+f.ID, ""))
+	if len(got.Tasks) != 2 {
+		t.Fatalf("flow has no plan: %+v", got)
+	}
+	return got
+}
+
+func TestHandleApproveFlow_RecordsApproval(t *testing.T) {
+	_, h := flowTestServer(t)
+	f := startFlowWithPlan(t, h)
+
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/approve", `{"summary":"Adds search in two tasks"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
+	}
+	got := decodeFlow(t, w)
+	if got.Approval == nil || got.Approval.Summary != "Adds search in two tasks" || got.Approval.Tasks != 2 || got.Approval.Stale {
+		t.Errorf("approval = %+v", got.Approval)
+	}
+	if w = doFlow(h, "POST", "/api/flows/nope/approve", `{"summary":"x"}`); w.Code != http.StatusNotFound {
+		t.Errorf("approve unknown = %d, want 404", w.Code)
+	}
+}
+
+func TestHandleApproveFlow_BlankSummaryBadRequest(t *testing.T) {
+	_, h := flowTestServer(t)
+	f := startFlowWithPlan(t, h)
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/approve", `{"summary":"  "}`); w.Code != http.StatusBadRequest {
+		t.Errorf("blank summary = %d %s, want 400", w.Code, w.Body.String())
+	}
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/approve", `not json`); w.Code != http.StatusBadRequest {
+		t.Errorf("bad body = %d, want 400", w.Code)
+	}
+}
+
+func TestHandleApproveFlow_TwiceConflict(t *testing.T) {
+	_, h := flowTestServer(t)
+	f := startFlowWithPlan(t, h)
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/approve", `{"summary":"ok"}`); w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
+	}
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/approve", `{"summary":"again"}`)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("second approve = %d %s, want 409", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "already approved") {
+		t.Errorf("body = %s, want the reason", w.Body.String())
+	}
+}
+
+func TestHandleApproveFlow_NoPlanBadRequest(t *testing.T) {
+	_, h := flowTestServer(t)
+	w := doFlow(h, "POST", "/api/flows", `{"title":"Add search","reason":"x","session_id":"s1","steps":["plan"]}`)
+	f := decodeFlow(t, w)
+	w = doFlow(h, "POST", "/api/flows/"+f.ID+"/approve", `{"summary":"ok"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("approve without plan = %d %s, want 400", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleSetTaskDifficulty_Updates(t *testing.T) {
+	_, h := flowTestServer(t)
+	f := startFlowWithPlan(t, h)
+
+	w := doFlow(h, "PUT", "/api/flows/"+f.ID+"/tasks/2/difficulty", `{"difficulty":"hard"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("difficulty = %d %s", w.Code, w.Body.String())
+	}
+	got := decodeFlow(t, w)
+	if got.Tasks[1].Difficulty != flow.Hard || got.Tasks[0].Difficulty != flow.Normal {
+		t.Errorf("tasks = %+v", got.Tasks)
+	}
+	if w = doFlow(h, "PUT", "/api/flows/nope/tasks/1/difficulty", `{"difficulty":"hard"}`); w.Code != http.StatusNotFound {
+		t.Errorf("unknown flow = %d, want 404", w.Code)
+	}
+}
+
+func TestHandleSetTaskDifficulty_ApprovedConflict(t *testing.T) {
+	_, h := flowTestServer(t)
+	f := startFlowWithPlan(t, h)
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/approve", `{"summary":"ok"}`); w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
+	}
+	w := doFlow(h, "PUT", "/api/flows/"+f.ID+"/tasks/1/difficulty", `{"difficulty":"hard"}`)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("difficulty after approval = %d %s, want 409", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleSetTaskDifficulty_BadIndexBadRequest(t *testing.T) {
+	_, h := flowTestServer(t)
+	f := startFlowWithPlan(t, h)
+	for _, tc := range []struct{ path, body string }{
+		{"/tasks/abc/difficulty", `{"difficulty":"hard"}`},
+		{"/tasks/9/difficulty", `{"difficulty":"hard"}`},
+		{"/tasks/1/difficulty", `{"difficulty":"extreme"}`},
+		{"/tasks/1/difficulty", `not json`},
+	} {
+		if w := doFlow(h, "PUT", "/api/flows/"+f.ID+tc.path, tc.body); w.Code != http.StatusBadRequest {
+			t.Errorf("PUT %s %s = %d %s, want 400", tc.path, tc.body, w.Code, w.Body.String())
+		}
 	}
 }
