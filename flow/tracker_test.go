@@ -1360,3 +1360,30 @@ func TestTrackerObserve_PreFlowMemoryCapsSessions(t *testing.T) {
 		t.Fatal("the newest session was dropped")
 	}
 }
+
+func TestTrackerRecordRaise_AppendsToRunningFlow(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := mustStart(t, tr, "Zvýšenie", "s1", "plan", "implement")
+	before := notified.Load()
+	if err := tr.RecordRaise("s1", "Zvýšený stupeň pre Implementácia: jednoduchá → bežná", "BLOCKED twice"); err != nil {
+		t.Fatal(err)
+	}
+	st := storedFlow(t, s, f.ID)
+	last := st.History[len(st.History)-1]
+	if last.By != "Vedenie" || last.Change != "Zvýšený stupeň pre Implementácia: jednoduchá → bežná" || last.Reason != "BLOCKED twice" {
+		t.Errorf("history = %+v", last)
+	}
+	if notified.Load() != before+1 {
+		t.Errorf("notified %d times, want %d", notified.Load(), before+1)
+	}
+}
+
+func TestTrackerRecordRaise_NoRunningFlowIsNoOp(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	if err := tr.RecordRaise("nobody", "change", "reason"); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if s.saveCount() != 0 {
+		t.Errorf("saves = %d, want 0", s.saveCount())
+	}
+}

@@ -581,3 +581,19 @@ func TestFlowApplyPlan_SameContentKeepsApproval(t *testing.T) {
 		t.Fatalf("approval = %+v warnings = %v", f.Approval, f.Warnings)
 	}
 }
+
+func TestFlowRecordRaise_AppendsHistory(t *testing.T) {
+	f := newFlow()
+	before := len(f.History)
+	f.RecordRaise("Zvýšený stupeň pre Implementácia: jednoduchá → bežná", "BLOCKED twice", t1)
+	if len(f.History) != before+1 {
+		t.Fatalf("history = %+v", f.History)
+	}
+	h := f.History[before]
+	if h.By != "Vedenie" || h.At != t1 || h.Change != "Zvýšený stupeň pre Implementácia: jednoduchá → bežná" || h.Reason != "BLOCKED twice" {
+		t.Errorf("entry = %+v", h)
+	}
+	if f.UpdatedAt != t1 {
+		t.Errorf("UpdatedAt = %q", f.UpdatedAt)
+	}
+}

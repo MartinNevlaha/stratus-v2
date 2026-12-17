@@ -275,6 +275,28 @@ func (t *Tracker) SetDifficulty(id string, index int, difficulty string) (*Flow,
 	return f, nil
 }
 
+// RecordRaise notes in the history of the session's running flow that Vedenie
+// raised the level of a role agent launch. A session without a running flow has
+// nothing to note, and that is not an error.
+func (t *Tracker) RecordRaise(sessionID string, change, reason string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.RunningForSession(sessionID)
+	if err != nil {
+		return fmt.Errorf("record raise: %w", err)
+	}
+	if f == nil {
+		return nil
+	}
+	at := t.stamp()
+	f.RecordRaise(change, reason, at)
+	if err := t.save(f, at); err != nil {
+		return fmt.Errorf("record raise: %w", err)
+	}
+	t.publish(f, false)
+	return nil
+}
+
 // Observe applies a hook event to the flow it concerns and returns that flow,
 // or nil when the event concerns no flow.
 func (t *Tracker) Observe(o Observation) (*Flow, error) {

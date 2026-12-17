@@ -399,6 +399,13 @@ func (f *Flow) SetDifficulty(index int, d Difficulty, at string) error {
 	return nil
 }
 
+// RecordRaise notes in the history that Vedenie raised the level of a launch;
+// change says what was raised and reason why.
+func (f *Flow) RecordRaise(change, reason, at string) {
+	f.History = append(f.History, HistoryEntry{At: at, By: "Vedenie", Change: change, Reason: reason})
+	f.UpdatedAt = at
+}
+
 // planSHA is the hex sha256 of plan content.
 func planSHA(content string) string {
 	sum := sha256.Sum256([]byte(content))

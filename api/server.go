@@ -57,6 +57,10 @@ type Server struct {
 	rolesFailErr  string
 	rolesFailedAt time.Time
 
+	// roleLaunches are the newest allowed launches of role agents, oldest first.
+	roleLaunchesMu sync.Mutex
+	roleLaunches   []RoleLaunch
+
 	sttEndpoint   string
 	sttModel      string
 	sttStart      func()     // starts the shared STT container; nil disables recovery
@@ -309,6 +313,7 @@ func (s *Server) Handler() http.Handler {
 	// Flows
 	s.registerFlowRoutes(mux)
 	s.registerRolesRoutes(mux)
+	s.registerRolesCheckRoutes(mux)
 
 	// Waits: open questions and permission requests
 	s.registerWaitsRoutes(mux)
