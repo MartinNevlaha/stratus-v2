@@ -121,6 +121,12 @@ export const triggerVexorIndex = () => post<VexorIndexStatus>('/retrieve/vexor-i
 export const listFlows = (status: 'running' | 'done' | 'abandoned' | 'all' = 'running', limit = 20) =>
   get<{ flows: Flow[] }>('/flows', { status, limit: String(limit) })
 export const closeFlow = (id: string) => post<Flow>(`/flows/${encodeURIComponent(id)}/close`)
+export const answerWait = (id: string, answers: Record<string, string>) =>
+  post<unknown>(`/waits/${encodeURIComponent(id)}/answer`, { answers })
+export const releaseWait = (id: string) => post<unknown>(`/waits/${encodeURIComponent(id)}/release`)
+export const getQuestionsConfig = () => get<{ wait_seconds: number }>('/config/questions')
+export const updateQuestionsConfig = (c: { wait_seconds: number }) =>
+  put<{ wait_seconds: number }>('/config/questions', c)
 export const setTaskDifficulty = (flowId: string, index: number, difficulty: Difficulty) =>
   put<Flow>(`/flows/${encodeURIComponent(flowId)}/tasks/${index}/difficulty`, { difficulty })
 export const listWorkflows = () => get<WorkflowState[]>('/workflows')

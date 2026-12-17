@@ -8,6 +8,7 @@
   import WorkflowDetail from '../components/WorkflowDetail.svelte'
   import MissionControl from '../components/MissionControl.svelte'
   import FlowCard from '../components/FlowCard.svelte'
+  import WaitCard from '../components/WaitCard.svelte'
   import type { WorkflowState, PastItem, Flow } from '$lib/types'
 
   let allWorkflows = $state<WorkflowState[]>([])
@@ -30,6 +31,7 @@
   // A focused workflow may already be finished: its agents and tasks stay inspectable.
   let visibleWfs = $derived(focusId ? allWorkflows.filter(w => w.id === focusId) : activeWfs)
 
+  let waits = $derived(appState.dashboard?.waits ?? [])
   let runningFlows = $derived(appState.dashboard?.flows ?? [])
   let doneFlows = $state<Flow[]>([])
   let visibleDoneFlows = $derived(doneFlows.filter(f => !runningFlows.some(r => r.id === f.id)))
@@ -172,6 +174,14 @@
         {/each}
       </div>
     </div>
+  {/if}
+
+  <!-- Waits -->
+  {#if !focusId && waits.length > 0}
+    <div class="section-title">Čaká na teba</div>
+    {#each waits as wait (wait.id)}
+      <WaitCard {wait} />
+    {/each}
   {/if}
 
   <!-- Flows -->

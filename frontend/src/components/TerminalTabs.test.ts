@@ -3,6 +3,8 @@ import { it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, unmount } from 'svelte'
 import TerminalTabs from './TerminalTabs.svelte'
 import type { TerminalInfo } from '$lib/terminals'
+import { appState } from '$lib/store'
+import type { Wait } from '$lib/types'
 
 vi.mock('./Terminal.svelte')
 
@@ -289,5 +291,20 @@ it('should select the tab of a lead whose mode badge is clicked', async () => {
     await vi.waitFor(() => expect(tabs()[1].getAttribute('aria-selected')).toBe('true'))
   } finally {
     await unmount(app)
+  }
+})
+
+it('should show only the waits of the active terminal above it', async () => {
+  stubFetch([lead({ id: 'lead-1' }), lead({ id: 'lead-2', label: 'Vedenie 2' })])
+  const wait = (id: string, terminal_id: string, flow_title: string) =>
+    ({ id, kind: 'permission', session_id: 's1', terminal_id, flow_title, tool_name: 'Bash', state: 'terminal', created_at: '' }) as Wait
+  appState.dashboard = { waits: [wait('w1', 'lead-1', 'Prvý flow'), wait('w2', 'lead-2', 'Druhý flow')] } as never
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Prvý flow'))
+    expect(target.textContent).not.toContain('Druhý flow')
+  } finally {
+    await unmount(app)
+    appState.dashboard = null
   }
 })

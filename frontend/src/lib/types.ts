@@ -208,9 +208,39 @@ export interface Flow {
   ended_at?: string
 }
 
+export interface WaitOption {
+  label: string
+  description: string
+  preview?: string
+}
+
+export interface WaitQuestion {
+  question: string
+  header: string
+  options: WaitOption[]
+  multiSelect: boolean
+}
+
+// Something Claude waits for: a question held for the window, or a permission request.
+export interface Wait {
+  id: string
+  kind: 'question' | 'permission'
+  session_id: string
+  agent_id?: string
+  terminal_id?: string
+  flow_id?: string
+  flow_title?: string
+  tool_name?: string
+  detail?: string
+  state: 'held' | 'terminal'
+  created_at: string
+  questions?: WaitQuestion[]
+}
+
 export interface DashboardState {
   workflows: WorkflowState[]
   flows: Flow[]
+  waits: Wait[]
   recent_events: Event[]
   governance: { total_chunks: number; by_type: Array<{ type: string; count: number }> }
   vexor_available: boolean

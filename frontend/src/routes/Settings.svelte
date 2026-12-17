@@ -5,6 +5,8 @@
     updateLLMConfig,
     getWikiConfig,
     updateWikiConfig,
+    getQuestionsConfig,
+    updateQuestionsConfig,
     getLanguage,
     setLanguage,
   } from '$lib/api'
@@ -54,16 +56,23 @@
   let wikiSaveMsg = $state<string | null>(null)
   let wikiSaveError = $state<string | null>(null)
 
+  let questionWaitSeconds = $state(0)
+  let questionsSaving = $state(false)
+  let questionsSaveMsg = $state<string | null>(null)
+  let questionsSaveError = $state<string | null>(null)
+
   onMount(async () => {
     try {
-      const [llmCfg, wCfg, langRes] = await Promise.all([
+      const [llmCfg, wCfg, langRes, qCfg] = await Promise.all([
         getLLMConfig(),
         getWikiConfig(),
         getLanguage(),
+        getQuestionsConfig(),
       ])
       globalLLM = llmCfg
       wikiCfg = wCfg
       language = langRes.language as Language
+      questionWaitSeconds = qCfg.wait_seconds
     } catch (e) {
       loadError = 'Failed to load config'
     } finally {
@@ -100,6 +109,22 @@
       wikiSaveError = e instanceof Error ? e.message : 'Save failed'
     } finally {
       wikiSaving = false
+    }
+  }
+
+  async function saveQuestions() {
+    questionsSaving = true
+    questionsSaveMsg = null
+    questionsSaveError = null
+    try {
+      const saved = await updateQuestionsConfig({ wait_seconds: questionWaitSeconds })
+      questionWaitSeconds = saved.wait_seconds
+      questionsSaveMsg = 'Uložené'
+      setTimeout(() => { questionsSaveMsg = null }, 3000)
+    } catch (e) {
+      questionsSaveError = e instanceof Error ? e.message : 'Uloženie zlyhalo'
+    } finally {
+      questionsSaving = false
     }
   }
 
@@ -163,6 +188,28 @@
         Stratus vedie flow podľa skillov a súborov pluginu Superpowers; tu vidíš nainštalovanú verziu a môžeš ju aktualizovať.
       </p>
       <SuperpowersCard />
+    </section>
+
+    <section class="card">
+      <h3>Otázky od Clauda</h3>
+      <p class="section-desc">Koľko sekúnd čaká otázka na odpoveď v okne; 0 = hneď do terminálu.</p>
+
+      <div class="form-group">
+        <label for="question-wait-seconds">Čakanie na odpoveď (s)</label>
+        <input id="question-wait-seconds" type="number" min="0" max="600" bind:value={questionWaitSeconds} />
+      </div>
+
+      <div class="actions">
+        <button class="btn-primary" onclick={saveQuestions} disabled={questionsSaving}>
+          {questionsSaving ? 'Ukladá sa…' : 'Uložiť'}
+        </button>
+        {#if questionsSaveMsg}
+          <span class="ok-msg">{questionsSaveMsg}</span>
+        {/if}
+        {#if questionsSaveError}
+          <span class="err-msg">{questionsSaveError}</span>
+        {/if}
+      </div>
     </section>
 
     <section class="card">

@@ -2,7 +2,8 @@
   import { onMount } from 'svelte'
   import Terminal from './Terminal.svelte'
   import ModeMenu from './ModeMenu.svelte'
-  import { setActiveTab } from '$lib/store'
+  import WaitCard from './WaitCard.svelte'
+  import { appState, setActiveTab } from '$lib/store'
   import { wsClient } from '$lib/ws'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
   import {
@@ -45,6 +46,7 @@
   let mismatch = $state<Record<string, { expected: string; actual: string }>>({})
   // Mounted terminals by id: a switch goes to the terminal whose badge was used, not the selected tab.
   const terminalRefs: Record<string, { sendKeys(data: string): boolean; visibleLines(): string[]; isReplaying(): boolean } | undefined> = {}
+  let selectedWaits = $derived((appState.dashboard?.waits ?? []).filter((w) => w.terminal_id === selected))
   let menuEl: HTMLDivElement | undefined = $state()
   let plusEl: HTMLButtonElement | undefined = $state()
 
@@ -310,6 +312,14 @@
     </div>
   {/if}
 
+  {#if selectedWaits.length > 0}
+    <div class="waits">
+      {#each selectedWaits as w (w.id)}
+        <WaitCard wait={w} />
+      {/each}
+    </div>
+  {/if}
+
   <div class="panes">
     {#each terminals as t (t.id)}
       <div class="pane" style:display={t.id === selected ? 'flex' : 'none'}>
@@ -516,6 +526,14 @@
     border-bottom: 1px solid #30363d;
     color: #f85149;
     font-size: 12px;
+  }
+
+  .waits {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid #30363d;
   }
 
   .panes {
