@@ -672,6 +672,28 @@ func TestEnsure_CanceledWaitIsNotATimeout(t *testing.T) {
 	}
 }
 
+func TestEnsure_CanceledCallerStartsNothing(t *testing.T) {
+	root := makeRoot(t)
+	srv := serveHealth(t, func() *Health {
+		return &Health{Status: "ok", Version: "0.27.0", ProjectRoot: root}
+	})
+	var port atomic.Int64
+	port.Store(int64(portOf(srv)))
+	m := newManager(t, &port) // its Spawn fails the test
+	// Warm the port cache, so that Port answers without looking at ctx.
+	if _, err := m.Port(t.Context(), root); err != nil {
+		t.Fatalf("Port: %v", err)
+	}
+	// e.g. a request that ended while it waited for the start lock
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := m.Ensure(ctx, root)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Ensure error = %v, want context.Canceled", err)
+	}
+}
+
 func TestInstalledVersion_ParsesVersionOutput(t *testing.T) {
 	var gotArgs []string
 	m := &Manager{Run: func(_ context.Context, _ string, args ...string) (string, error) {

@@ -238,6 +238,11 @@ func (m *Manager) Ensure(ctx context.Context, root string) (int, error) {
 	if _, ok := m.probePort(ctx, root, port); ok {
 		return port, nil
 	}
+	// The probe also fails once ctx has ended; a caller that is gone must not
+	// start a server, least of all beside a healthy one.
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("ensure the server of %s: %w", root, err)
+	}
 
 	logPath := LogPath(m.LogDir, root)
 	if err := m.startServer(root, logPath); err != nil {
