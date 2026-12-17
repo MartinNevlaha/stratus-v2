@@ -333,12 +333,20 @@ func TestCoordinatorDocumentFlow_WritesWikiPage(t *testing.T) {
 	coord := NewCoordinator(nil)
 	coord.SetWikiStore(store)
 
-	w := &WorkflowState{ID: "flow-oprava-pisma", Type: "flow", Title: "Oprava písma", PlanContent: "## Plán\n\nx"}
+	w := &WorkflowState{ID: "flow-oprava-pisma", Type: "flow", Title: "Oprava písma", PlanContent: "## Plán\n\nx", RunSummary: "Výsledok: zlúčené\n\nRozhodnutia:\n- keep it small"}
 	coord.DocumentFlow(w)
 	w.Title = "changed after the call" // the pipeline works on a copy
 
 	select {
 	case page := <-store.ch:
+		for _, want := range []string{"Výsledok: zlúčené", "- keep it small"} {
+			if !strings.Contains(page.Content, want) {
+				t.Errorf("page content lacks %q:\n%s", want, page.Content)
+			}
+		}
+		if strings.Contains(page.Content, "**complete**") {
+			t.Errorf("a flow page must not say complete:\n%s", page.Content)
+		}
 		if page.Title != "Oprava písma" {
 			t.Errorf("page title = %q, want the flow title", page.Title)
 		}
@@ -354,4 +362,36 @@ func TestCoordinatorDocumentFlow_NoWikiStore(t *testing.T) {
 	coord := NewCoordinator(nil)
 	coord.DocumentFlow(&WorkflowState{ID: "flow-x", Title: "X"}) // must not panic
 	time.Sleep(50 * time.Millisecond)
+}
+
+func TestBuildAutodocContent_LegacyWorkflowUnchanged(t *testing.T) {
+	w := workflowWithTasks("spec-legacy", "Legacy")
+	w.RunSummary = "## done" // a workflow's report is not part of its page
+	got := buildAutodocContent(w)
+	if strings.Contains(got, "## Outcome") || strings.Contains(got, "## done") {
+		t.Errorf("legacy page renders the run summary:\n%s", got)
+	}
+	if !strings.Contains(got, "## Status\n\n**complete** — documented at ") {
+		t.Errorf("legacy status line changed:\n%s", got)
+	}
+}
+
+func TestBuildAutodocContent_FlowRendersOutcomeBeforeStatus(t *testing.T) {
+	w := &WorkflowState{ID: "flow-x", Type: "flow", Title: "X", RunSummary: "Výsledok: zahodené"}
+	got := buildAutodocContent(w)
+	outcome := strings.Index(got, "## Outcome\n\nVýsledok: zahodené")
+	status := strings.Index(got, "## Status\n\n**flow** — documented at ")
+	if outcome < 0 || status < 0 || outcome > status {
+		t.Errorf("outcome %d / status %d in:\n%s", outcome, status, got)
+	}
+	if strings.Contains(got, "**complete**") {
+		t.Errorf("flow page says complete:\n%s", got)
+	}
+}
+
+func TestBuildAutodocContent_FlowWithoutRunSummaryHasNoOutcomeSection(t *testing.T) {
+	got := buildAutodocContent(&WorkflowState{ID: "flow-x", Type: "flow", Title: "X"})
+	if strings.Contains(got, "## Outcome") {
+		t.Errorf("empty outcome section:\n%s", got)
+	}
 }

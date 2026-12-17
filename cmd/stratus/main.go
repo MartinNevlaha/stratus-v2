@@ -141,14 +141,18 @@ func (e *llmAutodocEnricher) Enrich(ctx context.Context, w *orchestration.Workfl
 		e.language,
 	)
 
-	userCtx, err := json.Marshal(map[string]any{
+	ctxFields := map[string]any{
 		"title":            w.Title,
 		"workflow_id":      w.ID,
 		"plan":             w.PlanContent,
 		"tasks":            w.Tasks,
 		"delegated_agents": w.Delegated,
 		"change_summary":   w.ChangeSummary,
-	})
+	}
+	if w.RunSummary != "" {
+		ctxFields["run_summary"] = w.RunSummary
+	}
+	userCtx, err := json.Marshal(ctxFields)
 	if err != nil {
 		return "", fmt.Errorf("autodoc enricher: marshal context: %w", err)
 	}

@@ -78,3 +78,14 @@ func TestFlowOutcomeWord_AllOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowAsWorkflowState_EmptyOutcomeOmitsResultLine(t *testing.T) {
+	w := flowAsWorkflowState(&flow.Flow{ID: "flow-x", Rulings: []string{"r1"}}, nil)
+	if w.RunSummary != "Rozhodnutia:\n- r1" {
+		t.Errorf("RunSummary = %q", w.RunSummary)
+	}
+	w = flowAsWorkflowState(&flow.Flow{ID: "flow-y"}, nil)
+	if w.RunSummary != "" {
+		t.Errorf("RunSummary = %q, want empty", w.RunSummary)
+	}
+}

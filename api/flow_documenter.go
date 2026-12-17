@@ -77,17 +77,20 @@ var flowOutcomeWords = map[string]string{
 }
 
 func flowRunSummary(f *flow.Flow) string {
-	word, ok := flowOutcomeWords[f.Outcome]
-	if !ok {
-		word = f.Outcome
-	}
-	var sb strings.Builder
-	sb.WriteString("Výsledok: " + word)
-	if len(f.Rulings) > 0 {
-		sb.WriteString("\n\nRozhodnutia:")
-		for _, r := range f.Rulings {
-			sb.WriteString("\n- " + r)
+	var parts []string
+	if f.Outcome != "" {
+		word, ok := flowOutcomeWords[f.Outcome]
+		if !ok {
+			word = f.Outcome
 		}
+		parts = append(parts, "Výsledok: "+word)
 	}
-	return sb.String()
+	if len(f.Rulings) > 0 {
+		lines := []string{"Rozhodnutia:"}
+		for _, r := range f.Rulings {
+			lines = append(lines, "- "+r)
+		}
+		parts = append(parts, strings.Join(lines, "\n"))
+	}
+	return strings.Join(parts, "\n\n")
 }
