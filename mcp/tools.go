@@ -203,16 +203,25 @@ func RegisterTools(s *Server, apiBase string, httpClient *http.Client) {
 	s.Register(Tool{
 		Name: "flow_approve",
 		Description: "Ask the user to approve the flow's plan before implementation starts. Claude Code shows the user a permission prompt for this call and runs it only after the user agrees; Stratus then records the approval. " +
-			"Call it once the plan is written and before implementing, with a one-sentence summary of what the plan does and how many tasks it has. If the user declines, talk the plan over with them and call it again.",
+			"Call it once the plan is written and before implementing, with a one-sentence summary of what the plan does and how many tasks it has. If the user declines, talk the plan over with them and call it again. " +
+			"Pass flow_id when you know it; otherwise pass session_id from the Stratus comms line and Stratus approves this session's running flow.",
 		InputSchema: obj(
-			req("flow_id", "string", "ID of the flow, as flow_start returned it"),
+			opt("flow_id", "string", "ID of the flow, as flow_start returned it"),
+			opt("session_id", "string", "The session_id from the \"Stratus comms\" context line; used when flow_id is not given"),
 			req("summary", "string", "One sentence on what the plan does and how many tasks it has"),
 		),
 		Meta: map[string]any{"anthropic/requiresUserInteraction": true},
 		Handler: func(args map[string]any) (any, error) {
 			id, _ := args["flow_id"].(string)
 			if id == "" {
-				return nil, fmt.Errorf("flow_id is required")
+				sessionID, _ := args["session_id"].(string)
+				if sessionID == "" {
+					return nil, fmt.Errorf("flow_id or session_id is required")
+				}
+				var err error
+				if id, err = runningFlowOfSession(client, sessionID); err != nil {
+					return nil, err
+				}
 			}
 			return client.post(fmt.Sprintf("/api/flows/%s/approve", neturl.PathEscape(id)), map[string]any{
 				"summary": args["summary"],
@@ -393,6 +402,28 @@ func decodeJSON(r io.Reader) (any, error) {
 }
 
 // Schema helpers
+// runningFlowOfSession returns the id of the running flow the session belongs to.
+func runningFlowOfSession(client *apiClient, sessionID string) (string, error) {
+	res, err := client.get("/api/flows", neturl.Values{"status": {"running"}, "limit": {"200"}})
+	if err != nil {
+		return "", fmt.Errorf("list running flows: %w", err)
+	}
+	body, _ := res.(map[string]any)
+	flows, _ := body["flows"].([]any)
+	for _, raw := range flows {
+		f, _ := raw.(map[string]any)
+		sessions, _ := f["sessions"].([]any)
+		for _, sid := range sessions {
+			if s, _ := sid.(string); s == sessionID {
+				if id, _ := f["id"].(string); id != "" {
+					return id, nil
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("no running flow for this session")
+}
+
 func obj(fields ...map[string]any) map[string]any {
 	properties := map[string]any{}
 	required := []string{}

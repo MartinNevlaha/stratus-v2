@@ -21,7 +21,7 @@ const flowInstruction = `Stratus flow: make small changes (a fix you can show wh
 - finish: superpowers:finishing-a-development-branch
 A new feature usually goes clarify → plan → implement → finish, a bug diagnose → plan → implement → finish. When you change the steps, call mcp__stratus__flow_steps with the reason. Stratus records the progress from the skills and files by itself; the old /spec and /bug workflows and their tools are gone.
 
-In the plan, give each task a line ` + "`**Náročnosť:** jednoduchá|bežná|náročná — <reason in one line>`" + ` (simple: 1–2 files with exact steps; normal: several files fitting into existing code; hard: design decisions, concurrency, security or data migration). When the plan is written, call mcp__stratus__flow_approve with the flow id and a one-sentence summary before implementing; Claude Code asks the user to approve it.`
+In the plan, give each task a line ` + "`**Náročnosť:** jednoduchá|bežná|náročná — <reason in one line>`" + ` (simple: 1–2 files with exact steps; normal: several files fitting into existing code; hard: design decisions, concurrency, security or data migration). When the plan is written, call mcp__stratus__flow_approve with the flow id (or your session_id) and a one-sentence summary before implementing; Claude Code asks the user to approve it.`
 
 // flowContext is the flow instruction plus, when the session takes part in a running
 // flow, a line with that flow's steps and plan progress. Fail-open: when the API cannot

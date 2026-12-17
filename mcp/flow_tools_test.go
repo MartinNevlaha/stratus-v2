@@ -138,6 +138,96 @@ func TestFlowApprove_PostsToAPI(t *testing.T) {
 	}
 }
 
+// approveAPI serves GET /api/flows?status=running with the given flows and records the other requests.
+func approveAPI(t *testing.T, flowsJSON string) (*Server, *[]recordedRequest) {
+	t.Helper()
+	var got []recordedRequest
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/api/flows" {
+			if r.URL.Query().Get("status") != "running" {
+				t.Errorf("flows listed with status %q, want running", r.URL.Query().Get("status"))
+			}
+			_, _ = w.Write([]byte(flowsJSON))
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		rec := recordedRequest{method: r.Method, path: r.URL.Path}
+		_ = json.Unmarshal(raw, &rec.body)
+		got = append(got, rec)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(ts.Close)
+	s := &Server{tools: make(map[string]Tool)}
+	RegisterTools(s, ts.URL, ts.Client())
+	return s, &got
+}
+
+func TestFlowApprove_ResolvesFlowBySessionID(t *testing.T) {
+	s, got := approveAPI(t, `{"flows":[
+		{"id":"flow-other","sessions":["sess-x"]},
+		{"id":"flow-mine","sessions":["sess-y","sess-1"]}]}`)
+	if _, err := s.tools["flow_approve"].Handler(map[string]any{"session_id": "sess-1", "summary": "Adds search in 3 tasks"}); err != nil {
+		t.Fatalf("flow_approve: %v", err)
+	}
+	if len(*got) != 1 || (*got)[0].method != http.MethodPost || (*got)[0].path != "/api/flows/flow-mine/approve" {
+		t.Fatalf("requests = %+v, want one POST /api/flows/flow-mine/approve", *got)
+	}
+	if want := map[string]any{"summary": "Adds search in 3 tasks"}; !reflect.DeepEqual((*got)[0].body, want) {
+		t.Errorf("body = %v, want %v", (*got)[0].body, want)
+	}
+}
+
+func TestFlowApprove_FlowIDWinsOverSessionID(t *testing.T) {
+	s, got := approveAPI(t, `{"flows":[{"id":"flow-mine","sessions":["sess-1"]}]}`)
+	if _, err := s.tools["flow_approve"].Handler(map[string]any{"flow_id": "flow-given", "session_id": "sess-1", "summary": "x"}); err != nil {
+		t.Fatalf("flow_approve: %v", err)
+	}
+	if len(*got) != 1 || (*got)[0].path != "/api/flows/flow-given/approve" {
+		t.Fatalf("requests = %+v, want POST /api/flows/flow-given/approve", *got)
+	}
+}
+
+func TestFlowApprove_NoRunningFlowForSessionErrors(t *testing.T) {
+	s, got := approveAPI(t, `{"flows":[{"id":"flow-other","sessions":["sess-x"]}]}`)
+	_, err := s.tools["flow_approve"].Handler(map[string]any{"session_id": "sess-1", "summary": "x"})
+	if err == nil || !strings.Contains(err.Error(), "no running flow for this session") {
+		t.Fatalf("err = %v, want \"no running flow for this session\"", err)
+	}
+	if len(*got) != 0 {
+		t.Errorf("approve was posted: %+v", *got)
+	}
+}
+
+func TestFlowApprove_NeitherIDErrors(t *testing.T) {
+	s, got := approveAPI(t, `{"flows":[]}`)
+	_, err := s.tools["flow_approve"].Handler(map[string]any{"summary": "x"})
+	if err == nil || !strings.Contains(err.Error(), "flow_id or session_id") {
+		t.Fatalf("err = %v, want a message naming flow_id or session_id", err)
+	}
+	if len(*got) != 0 {
+		t.Errorf("approve was posted: %+v", *got)
+	}
+}
+
+func TestFlowApprove_SchemaRequiresOnlySummary(t *testing.T) {
+	s, _ := approveAPI(t, `{"flows":[]}`)
+	tool := s.tools["flow_approve"]
+	props, _ := tool.InputSchema["properties"].(map[string]any)
+	for _, name := range []string{"flow_id", "session_id", "summary"} {
+		if _, ok := props[name]; !ok {
+			t.Errorf("schema lacks %s", name)
+		}
+	}
+	required, _ := tool.InputSchema["required"].([]string)
+	if !reflect.DeepEqual(required, []string{"summary"}) {
+		t.Errorf("required = %v, want [summary]", required)
+	}
+	if !strings.Contains(tool.Description, "otherwise pass session_id") {
+		t.Errorf("description does not explain session_id: %q", tool.Description)
+	}
+}
+
 // Claude Code asks the user before running a tool whose _meta says so; the
 // approval of a plan is such a tool, and no other tool carries _meta.
 func TestToolsList_FlowApproveRequiresUserInteraction(t *testing.T) {
@@ -168,5 +258,8 @@ func TestToolsList_FlowApproveRequiresUserInteraction(t *testing.T) {
 func TestInitialize_InstructionsMentionApproval(t *testing.T) {
 	if !strings.Contains(instructions, "flow_approve") {
 		t.Error("instructions do not mention flow_approve")
+	}
+	if !strings.Contains(instructions, "with the flow id (or your session_id)") {
+		t.Error("instructions do not say the session_id can stand in for the flow id")
 	}
 }
