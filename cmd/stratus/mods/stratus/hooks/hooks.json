@@ -2,7 +2,13 @@
   "hooks": {
     "PreToolUse": [
       {"matcher": "Write|Edit|Bash|NotebookEdit", "hooks": [{"type": "command", "command": "stratus hook phase_guard"}]},
-      {"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
+      {"matcher": "AskUserQuestion", "hooks": [
+        {"type": "command", "command": "stratus hook agent_activity"},
+        {"type": "command", "command": "stratus hook ask_question", "timeout": 660}
+      ]}
+    ],
+    "PermissionRequest": [
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ],
     "Notification": [
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}

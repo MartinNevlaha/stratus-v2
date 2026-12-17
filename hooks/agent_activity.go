@@ -24,6 +24,12 @@ func AgentActivity(event HookEvent) Decision {
 	if payload, ok := sessionEvent(event, os.Getenv("STRATUS_TERMINAL_ID")); ok {
 		postJSON(client, "/api/claude-sessions/events", payload)
 	}
+	if event.HookEventName == "PermissionRequest" && event.SessionID != "" {
+		postJSON(client, "/api/waits/permissions", map[string]any{
+			"session_id": event.SessionID, "agent_id": event.AgentID, "terminal_id": os.Getenv("STRATUS_TERMINAL_ID"),
+			"tool_name": event.ToolName, "detail": toolSummary(event),
+		})
+	}
 	if payload, ok := flowObservation(event); ok {
 		postJSON(client, "/api/flows/observe", payload)
 	}
@@ -63,6 +69,7 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 		p["waiting_type"] = w["notification_type"]
 		p["message"] = w["message"]
 	case "PostToolUse", "PostToolUseFailure":
+		p["tool_name"] = event.ToolName
 		p["event"] = "tool" // a failed call also ends a wait; its free-text error is not forwarded
 	case "Notification":
 		if !notificationMeansWaiting(event.NotificationType) {
@@ -85,6 +92,9 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 		p["event"] = "subagent_start"
 	default:
 		return nil, false
+	}
+	if event.AgentID != "" {
+		p["agent_id"] = event.AgentID
 	}
 	return p, true
 }

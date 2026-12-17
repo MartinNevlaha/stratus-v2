@@ -279,3 +279,55 @@ func TestPluginHooks_FeedSessionState(t *testing.T) {
 		}
 	}
 }
+
+// The question hook holds AskUserQuestion for up to the longest configurable wait, so its
+// timeout must cover it (Claude Code's default would cut it off at 60 s).
+func TestHooksJSON_AskQuestionTimeout(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Command string `json:"command"`
+				Timeout int    `json:"timeout"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	found, activity := false, false
+	for _, g := range file.Hooks["PreToolUse"] {
+		if g.Matcher != "AskUserQuestion" {
+			continue
+		}
+		for _, h := range g.Hooks {
+			switch h.Command {
+			case "stratus hook ask_question":
+				found = true
+				if h.Timeout != 660 {
+					t.Errorf("ask_question timeout = %d, want 660", h.Timeout)
+				}
+			case "stratus hook agent_activity":
+				activity = true
+			}
+		}
+	}
+	if !found || !activity {
+		t.Errorf("AskUserQuestion matcher has ask_question %v, agent_activity %v, want both", found, activity)
+	}
+	reported := false
+	for _, g := range file.Hooks["PermissionRequest"] {
+		for _, h := range g.Hooks {
+			if h.Command == "stratus hook agent_activity" {
+				reported = true
+			}
+		}
+	}
+	if !reported {
+		t.Error("PermissionRequest has no entry running stratus hook agent_activity")
+	}
+}

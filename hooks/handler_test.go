@@ -69,3 +69,33 @@ func TestWriteBlockWithoutReasonWritesNothingToStderr(t *testing.T) {
 		t.Fatalf("expected empty stderr for an empty reason, got %q", stderr.String())
 	}
 }
+
+// A PreToolUse decision is printed as the hookSpecificOutput object alone: no continue key.
+func TestRun_WritesPreToolUseDecision(t *testing.T) {
+	if os.Getenv("STRATUS_HOOKS_RUN_CHILD") == "2" {
+		Run("ask", map[string]Handler{"ask": func(HookEvent) Decision {
+			return Decision{Continue: true, PreToolUse: &PreToolUseOutput{
+				PermissionDecision: "allow",
+				UpdatedInput: map[string]any{
+					"questions": []any{map[string]any{"question": "Q?"}},
+					"answers":   map[string]any{"Q?": "A"},
+				},
+			}}
+		}})
+		return
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRun_WritesPreToolUseDecision$")
+	cmd.Env = append(os.Environ(), "STRATUS_HOOKS_RUN_CHILD=2")
+	cmd.Stdin = strings.NewReader(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"AskUserQuestion"}`)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("hook exited with %v (stderr %q), want exit 0", err, stderr.String())
+	}
+	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",` +
+		`"updatedInput":{"answers":{"Q?":"A"},"questions":[{"question":"Q?"}]}}}`
+	if got := strings.TrimSpace(stdout.String()); got != want {
+		t.Fatalf("stdout = %s, want %s", got, want)
+	}
+}

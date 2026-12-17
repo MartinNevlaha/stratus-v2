@@ -363,3 +363,65 @@ func TestAgentActivity_PostsFlowObservation(t *testing.T) {
 		t.Error("an unreachable API must not block the tool call")
 	}
 }
+
+func TestSessionEvent_CarriesToolAndAgent(t *testing.T) {
+	got, ok := sessionEvent(HookEvent{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "Bash", AgentID: "a1"}, "")
+	if !ok || got["tool_name"] != "Bash" || got["agent_id"] != "a1" {
+		t.Errorf("payload = %v, ok %v, want tool_name Bash and agent_id a1", got, ok)
+	}
+	got, ok = sessionEvent(HookEvent{HookEventName: "PostToolUseFailure", SessionID: "s1", ToolName: "Edit"}, "")
+	if !ok || got["tool_name"] != "Edit" {
+		t.Errorf("payload = %v, ok %v, want tool_name Edit", got, ok)
+	}
+	if _, has := got["agent_id"]; has {
+		t.Errorf("payload = %v, an event without an agent carries no agent_id", got)
+	}
+	got, ok = sessionEvent(HookEvent{HookEventName: "Stop", SessionID: "s1", AgentID: "a2", ToolName: "x"}, "")
+	if !ok || got["agent_id"] != "a2" {
+		t.Errorf("payload = %v, want agent_id a2", got)
+	}
+	if _, has := got["tool_name"]; has {
+		t.Errorf("payload = %v, only tool events carry tool_name", got)
+	}
+	if _, ok := sessionEvent(HookEvent{HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "Bash"}, ""); ok {
+		t.Error("PermissionRequest is not a session event")
+	}
+}
+
+func TestAgentActivity_PermissionRequestOpensWait(t *testing.T) {
+	type posted struct {
+		path string
+		body map[string]any
+	}
+	var got []posted
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		got = append(got, posted{r.URL.Path, body})
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+	t.Setenv("STRATUS_TERMINAL_ID", "lead-1")
+
+	d := AgentActivity(HookEvent{
+		HookEventName: "PermissionRequest", SessionID: "s1", AgentID: "a1", ToolName: "Bash",
+		ToolInput: map[string]any{"command": "rm -rf build"},
+	})
+
+	if !d.Continue || d.PreToolUse != nil {
+		t.Errorf("decision = %+v, want a plain allow", d)
+	}
+	if len(got) != 1 || got[0].path != "/api/waits/permissions" {
+		t.Fatalf("posts = %+v, want one to /api/waits/permissions", got)
+	}
+	b := got[0].body
+	if b["session_id"] != "s1" || b["agent_id"] != "a1" || b["terminal_id"] != "lead-1" ||
+		b["tool_name"] != "Bash" || b["detail"] != "rm -rf build" {
+		t.Errorf("body = %v", b)
+	}
+}

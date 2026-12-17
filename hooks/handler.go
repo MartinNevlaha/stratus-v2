@@ -45,6 +45,16 @@ type Decision struct {
 	Reason   string `json:"reason,omitempty"`
 	// Context is text added to the agent's context (SessionStart); the event goes on.
 	Context string `json:"-"`
+	// PreToolUse, when set, answers a PreToolUse event with a permission decision (and
+	// optionally rewritten tool input) instead of the plain allow/block output.
+	PreToolUse *PreToolUseOutput `json:"-"`
+}
+
+// PreToolUseOutput is the hookSpecificOutput of a PreToolUse hook: permissionDecision
+// "allow" runs the tool with updatedInput in place of the model's input.
+type PreToolUseOutput struct {
+	PermissionDecision string         `json:"permissionDecision"`
+	UpdatedInput       map[string]any `json:"updatedInput,omitempty"`
 }
 
 // Handler is a function that processes a hook event.
@@ -94,6 +104,17 @@ func writeContext(w io.Writer, eventName, context string) {
 	fmt.Fprintln(w, string(data))
 }
 
+// writePreToolUse emits a PreToolUse permission decision as the hookSpecificOutput object alone.
+func writePreToolUse(w io.Writer, out PreToolUseOutput) {
+	data, _ := json.Marshal(map[string]any{
+		"hookSpecificOutput": struct {
+			HookEventName string `json:"hookEventName"`
+			PreToolUseOutput
+		}{"PreToolUse", out},
+	})
+	fmt.Fprintln(w, string(data))
+}
+
 func writeDecision(d Decision) {
 	data, _ := json.Marshal(d)
 	fmt.Println(string(data))
@@ -117,6 +138,9 @@ func Run(name string, handlers map[string]Handler) {
 
 	decision := h(event)
 	switch {
+	case decision.PreToolUse != nil:
+		writePreToolUse(os.Stdout, *decision.PreToolUse)
+		os.Exit(0)
 	case decision.Context != "":
 		writeContext(os.Stdout, event.HookEventName, decision.Context)
 		os.Exit(0)

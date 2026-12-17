@@ -570,6 +570,7 @@ var hookHandlers = map[string]hooks.Handler{
 	"watcher":        hooks.Watcher,
 	"session_start":  hooks.SessionStart,
 	"agent_activity": hooks.AgentActivity,
+	"ask_question":   hooks.AskQuestion,
 	"inbox":          hooks.Inbox,
 	"session_end":    hooks.SessionEnd,
 }
@@ -735,6 +736,7 @@ Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`
   SessionStart session_start  — registers the session and tells it how Stratus flows work
   UserPromptSubmit, PostToolUse inbox — delivers messages from other agent sessions
   SessionEnd  session_end     — marks the session as ended for messaging
+  AskUserQuestion ask_question — holds a question for the dashboard window and answers it from there
   most events agent_activity  — reports activity to the dashboard; the flow follows Superpowers skills and files
 
 Statusline registered in .claude/settings.json — workflow status visible in Claude Code status bar
