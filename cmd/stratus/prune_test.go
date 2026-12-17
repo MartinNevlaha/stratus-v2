@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,6 +24,26 @@ func writeInstalled(t *testing.T, root, rel, content string) string {
 		t.Fatal(err)
 	}
 	return sha256hex([]byte(content))
+}
+
+// captureStdout returns what fn writes to os.Stdout.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(r)
+		read <- string(b)
+	}()
+	old := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+	fn()
+	w.Close()
+	return <-read
 }
 
 func exists(root, rel string) bool {
@@ -421,8 +442,12 @@ func TestRefresh_PrunesWorkflowSkillsAndRule(t *testing.T) {
 	os.Args = []string{"stratus", "refresh"}
 	t.Cleanup(func() { os.Args = oldArgs })
 
-	cmdRefresh()
+	out := captureStdout(t, cmdRefresh)
 
+	// The restart path logs this output; it must name the file the user changed.
+	if !strings.Contains(out, "Kept 1 files you changed; delete them yourself if you no longer need them:\n  .claude/skills/bug/SKILL.md\n") {
+		t.Errorf("refresh output does not list the kept file:\n%s", out)
+	}
 	for key, rel := range files {
 		if key == "skills/bug/SKILL.md" {
 			continue
