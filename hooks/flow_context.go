@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
 // flowInstruction tells a session when to start a flow and which Superpowers skills
@@ -35,6 +36,40 @@ func flowContext(e HookEvent) string {
 		return flowInstruction
 	}
 	return flowInstruction + "\n" + runningFlowLine(f)
+}
+
+// rolesFetchTimeout is longer than the flow lookup: the first GET /api/roles of a server
+// may have to ask claude for its model catalog.
+const rolesFetchTimeout = 3 * time.Second
+
+// rolesContext is the role instruction with the effective roles table of the API. Fail-open:
+// when the API cannot tell, the session gets the instruction with the default table.
+func rolesContext() string {
+	table, err := effectiveRoles()
+	if err != nil {
+		table = roles.Default()
+	}
+	return roles.Instruction(table)
+}
+
+// effectiveRoles reads the table the API runs the role agents with.
+func effectiveRoles() (roles.Table, error) {
+	client := &http.Client{Timeout: rolesFetchTimeout}
+	resp, err := client.Get("http://localhost:" + getPort() + "/api/roles")
+	if err != nil {
+		return roles.Table{}, fmt.Errorf("get roles: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return roles.Table{}, fmt.Errorf("get roles: status %d", resp.StatusCode)
+	}
+	var out struct {
+		Table roles.Table `json:"table"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return roles.Table{}, fmt.Errorf("decode roles: %w", err)
+	}
+	return out.Table, nil
 }
 
 // runningFlowOf returns the running flow the session takes part in, or nil.

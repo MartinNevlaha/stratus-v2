@@ -66,7 +66,9 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 | `orchestration` | Phase state machine of the earlier `spec`, `bug` and `e2e` workflows (history), and the Wiki autodoc pipeline |
 | `api` | HTTP server, all REST routes, WebSocket hub, SPA handler |
 | `mcp` | MCP stdio server (JSON-RPC); proxies all tool calls to the HTTP API |
-| `hooks` | `phase_guard`, `watcher`, `session_start`, `agent_activity`, `inbox`, `session_end` hook handlers |
+| `hooks` | `phase_guard`, `agent_guard`, `release_guard`, `watcher`, `session_start`, `agent_activity`, `ask_question`, `inbox`, `session_end` hook handlers |
+| `roles` | Roles table (model and effort per role agent and difficulty, three layers), the role instruction every session gets, the `Stratus: …` launch line parser |
+| `release` | Detects push, merge into the main branch, PR merge and `release.deploy_commands` in a Bash command (rule 3) |
 | `terminal` | PTY session management + WebSocket I/O via `creack/pty` |
 | `vexor` | CLI wrapper around the external `vexor` binary for code embeddings |
 | `frontend` | Svelte 5 + TypeScript + xterm.js dashboard, built with Vite |
@@ -84,6 +86,15 @@ For a larger change, Vedenie calls the MCP tool `flow_start` (title, steps, reas
 `flow_steps` changes the steps, with a reason. Each plan task has a `**Náročnosť:**` line (simple/normal/hard); `flow_approve` asks the user to approve the plan through a Claude Code permission prompt (`_meta` `anthropic/requiresUserInteraction`) before implementing, and the API exposes `POST /api/flows/{id}/approve` and `PUT /api/flows/{id}/tasks/{index}/difficulty`. Stratus follows progress from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`, shows the flow in Prehľad and writes a Wiki page when it ends. Small changes need no flow. Flows need the Superpowers plugin (verified with 7.0.2 and 7.1.0).
 
 Workflows of earlier versions (`spec`: `plan → … → complete`, `bug`: `analyze → fix → review → complete`, `e2e`) stay readable in Prehľad as history. Their phase transitions are still validated by `orchestration.ValidateTransition()`.
+
+## Role agents and rules
+
+The agents in `cmd/stratus/agents/` are four roles plus Explore (Haiku): `navrh-a-plan` (design, ADRs, plan; writes Markdown under `docs/` only), `diagnostika` (root cause in its own worktree), `implementacia` (one plan task, tests, commit) and `kontrola` (review; writes nothing). The `delivery-*` agents are gone. Every session gets the role instruction (`roles.Instruction`) from the `session_start` hook and the MCP server instructions: which agent replaces `general-purpose` in a Superpowers skill, the `Stratus: task N | tasks N, M | final | difficulty <d>[; raise: reason]` launch line, and the model/effort table.
+
+- `agent_guard` (PreToolUse `Agent|Task`, `onFailure: block`) sends the launch to `POST /api/roles/check`, which compares the launch line, model and effort with the effective roles table (defaults, `$XDG_CONFIG_HOME/stratus/roles.json` or `~/.config/stratus/roles.json`, and the `roles` key of `.stratus.json`; `GET/PUT /api/roles`).
+- Rule 2, enforced by `phase_guard`: `kontrola` and `diagnostika` do not write to the project (`diagnostika` writes in its own worktree), `navrh-a-plan` writes only docs.
+- Rule 3, enforced by `release_guard` (Bash, `timeout: 660`, `onFailure: block`): `git push`, a merge into the main branch, `gh pr merge` and the commands in `release.deploy_commands` (`GET/PUT /api/config/release`) ask the user. In bypass mode they wait up to 600 s for a decision in the window; „Povoliť do konca flow“ grants one kind until the flow ends. Bash calls to Stratus's own approval endpoints are blocked.
+- Known limit: the rule hooks read the command as text and do not see inside interpreter strings (`python -c`, `perl -pi`, `bash -c`/`sh -c`, `eval`).
 
 ## Frontend Build Contract
 

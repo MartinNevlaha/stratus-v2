@@ -56,7 +56,8 @@ Stratus follows a larger change through the [Superpowers](https://github.com/obr
 - **Follows by itself** — progress is read from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`; nobody has to report phases
 - **Shown in Prehľad** — the running flow with its steps and plan progress; when it ends Stratus writes a Wiki page about it
 - **History** — workflows from earlier versions stay readable in Prehľad; the `orchestration` package still holds their state machine
-- **Guard** — `phase_guard` holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own worktree; if the hook cannot read its input it blocks the call
+- **Role agents** — every session is told at start (also after resume, clear and compact) which role agent does which work, which model and effort the roles table gives it, and the `Stratus: …` line each launch carries in its prompt
+- **Guard** — `agent_guard` checks that line, the model and the effort of every role agent launch against the roles table; `phase_guard` holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own worktree; `release_guard` asks you before a push, a merge or a deploy; if a hook cannot read its input it blocks the call
 
 ### Role Agents (4) and Explore
 Pre-configured, automatically written to `.claude/agents/`:
@@ -68,6 +69,29 @@ Pre-configured, automatically written to `.claude/agents/`:
 | `implementacia` | One task of an approved plan, with tests and a commit |
 | `kontrola` | Review of a change against the plan and design; writes nothing |
 | `Explore` | Read-only codebase search, runs on Haiku |
+
+### Roles, models and the launch line
+Each launch of a role agent states a difficulty, and the roles table turns role plus difficulty into a model and an effort. The prompt carries one line for Stratus:
+
+- `Stratus: task 6` (a batch: `Stratus: tasks 3, 4`) — a task of the approved plan; the difficulty comes from the plan
+- `Stratus: final` — the final review of the whole branch and the fix of its findings; hard
+- `Stratus: difficulty normal` — work outside the plan, for example diagnosing a cause
+- `; raise: reason` at the end of the line — a stronger model for the 4th and 5th round of fixes or for BLOCKED; the difficulty goes up one level
+
+`agent_guard` asks `POST /api/roles/check`; a launch whose line, model or effort does not match the table is blocked with the reason, and the agent launches again with the right values. Defaults:
+
+| Role | simple | normal | hard |
+|------|--------|--------|------|
+| Návrh a plán | fable/low | fable/medium | fable/high |
+| Diagnostika | opus/low | opus/medium | fable/high |
+| Implementácia | sonnet/low | sonnet/medium | sonnet/high |
+| Kontrola | opus/low | opus/medium | opus/high |
+
+The table is layered cell by cell and changed with `PUT /api/roles` or by editing the files: built-in defaults, then the global file `$XDG_CONFIG_HOME/stratus/roles.json` (`~/.config/stratus/roles.json` when `XDG_CONFIG_HOME` is not set), then the `roles` key of the project's `.stratus.json`. The lead (Vedenie) and the coordinator have a cell each.
+
+### Rules of the roles
+- **Rule 2 — who writes what.** `kontrola` writes nothing, `diagnostika` writes only in its own worktree and `navrh-a-plan` writes only Markdown under `docs/`; `phase_guard` enforces it.
+- **Rule 3 — you decide on release.** A `git push`, a merge into the main branch, a `gh pr merge` and every command listed in `release.deploy_commands` of `.stratus.json` (for example `make release`) ask you first. In bypass mode the command waits up to 600 s for your decision in the Stratus window, and without an answer it does not run. „Povoliť do konca flow“ grants one kind of command (for example push) until the flow ends. Only you decide: a Bash call to Stratus's own approval and decision endpoints is blocked. Set the deploy commands with `PUT /api/config/release` or in `.stratus.json`.
 
 ### Dashboard
 - **Overview** — the running flow with its steps and plan progress, earlier workflows as history, delegated agents
@@ -131,12 +155,16 @@ Real-time metrics visualization for the workflows recorded so far:
 | Hook | Behaviour |
 |------|-----------|
 | `phase_guard` | Holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own git worktree; blocks the call when its input cannot be read |
+| `agent_guard` | Checks the `Stratus: …` launch line, the model and the effort of every role agent launch (`Agent`, `Task`) against the roles table; blocks the launch with the reason |
+| `release_guard` | Asks before a push, a merge into the main branch, a pull request merge and the `release.deploy_commands`; in bypass mode holds them up to 600 s for your decision in the window; blocks Bash calls to Stratus's own approval endpoints; records released kinds in the flow |
 | `watcher` | Queues written files for Vexor re-indexing |
-| `session_start` | Registers the session and tells it how flows work and which flow it takes part in |
+| `session_start` | Registers the session and tells it how flows work, which flow it takes part in and which role agents to use with which model and effort |
 | `agent_activity` | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files |
 | `ask_question` | Holds an `AskUserQuestion` for the dashboard window while it is open; otherwise the terminal asks as usual |
 | `inbox` | Delivers messages from other agent sessions into this session |
 | `session_end` | Marks the session as ended for messaging |
+
+The rule hooks read a Bash command as text and cannot look inside strings handed to an interpreter. A command run through `python -c`, `perl -pi`, `bash -c`, `sh -c` or `eval` is not seen by `phase_guard` or `release_guard`, so a write or a push made that way passes. Treat the hooks as a guard against slips, not as a sandbox.
 
 ---
 
@@ -297,6 +325,18 @@ POST   /api/flows/{id}/close             End a flow
 POST   /api/flows/observe                Hooks report Superpowers skills and files (best-effort)
 ```
 
+### Roles and release rules
+```
+GET    /api/roles                        Effective roles table with its layers, sources and the model catalog
+PUT    /api/roles?scope=global|project   Replace the global or the project layer of the table
+POST   /api/roles/check                  Check a role agent launch (subagent_type, model, effort, prompt) — used by agent_guard
+GET    /api/config/release               Deploy commands that ask before they run (rule 3)
+PUT    /api/config/release               Replace them (at most 20, each 1–200 characters)
+POST   /api/release/check                Decide a push, merge or deploy command — used by release_guard
+POST   /api/release/record               Record a released command in the flow
+POST   /api/flows/{id}/release-grant     Grant one kind of command until the flow ends
+```
+
 ### Workflows (history)
 ```
 POST   /api/workflows                    Start workflow (spec | bug)
@@ -377,6 +417,15 @@ WS     /api/terminal/ws        PTY terminal I/O
 
 Environment overrides: `STRATUS_PORT`, `STRATUS_DATA_DIR`.
 
+Two optional keys belong to the roles. `roles` overrides cells of the roles table for this project (same shape as the global file; cells you leave out keep their lower layer). `release.deploy_commands` lists the commands that rule 3 asks about:
+
+```json
+{
+  "roles": {"agents": {"implement": {"hard": {"model": "sonnet", "effort": "max"}}}},
+  "release": {"deploy_commands": ["make release"]}
+}
+```
+
 **Vexor indexing.** Vexor reindexes the whole project, so Stratus does not run it after every edit. When files change, it reindexes at most once per `vexor.index_interval_min` minutes (default 30; the first run comes at least one interval after the server starts), and only when something changed. The run uses idle priority (`ionice -c 3` and `nice -n 19` when they are installed), and a run that exceeds `vexor.index_timeout_sec` is killed together with its child processes. A failed run is retried after the next interval and its error shows in the status. To reindex at once, call `POST /api/retrieve/vexor-index` (202 when the run starts, 409 while a run is going, 503 when Vexor is not installed). `GET /api/retrieve/status` reports the state under `vexor_index`. The dashboard shows the state and a "Reindex now" button in Settings → "Code index (Vexor)" and in Wiki → "Code & rules".
 
 ---
@@ -423,7 +472,9 @@ orchestration/      Phase state machine of the earlier spec + bug workflows (his
 flow/               Flow tracker: steps, Superpowers progress, Wiki page at the end
 api/                HTTP server, all REST routes, WebSocket hub, SPA handler
 mcp/                MCP stdio server (JSON-RPC, 18 tools) — thin HTTP proxy
-hooks/              Hook handlers: phase_guard, watcher, session_start, agent_activity, inbox, session_end
+hooks/              Hook handlers: phase_guard, agent_guard, release_guard, watcher, session_start, agent_activity, ask_question, inbox, session_end
+roles/              Roles table (model and effort per role and difficulty), the role instruction, the launch line parser
+release/            Detects push, merge and deploy commands for rule 3
 terminal/           PTY session management + WebSocket I/O (creack/pty + xterm.js)
 vexor/              CLI wrapper for Vexor code embedding
 frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)

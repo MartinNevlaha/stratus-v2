@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
 func newTestServer() *Server {
@@ -70,6 +72,17 @@ func TestInitialize_GivesInstructions(t *testing.T) {
 		if !strings.Contains(instructions, want) {
 			t.Errorf("instructions do not mention %s: %q", want, instructions)
 		}
+	}
+}
+
+func TestInitialize_GivesRoleInstruction(t *testing.T) {
+	r := result(t, call(t, newTestServer(), 1, "initialize", `{"protocolVersion":"2025-06-18"}`))
+	instructions, _ := r["instructions"].(string)
+	if want := roles.Instruction(roles.Default()); !strings.Contains(instructions, want) {
+		t.Errorf("instructions lack the role instruction with the default table: %q", instructions)
+	}
+	if !strings.Contains(instructions, "Agenti rolí Stratusu: navrh-a-plan (Návrh a plán), diagnostika") {
+		t.Errorf("instructions lack the first sentence of the role instruction: %q", instructions)
 	}
 }
 

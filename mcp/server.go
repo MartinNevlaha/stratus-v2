@@ -10,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"sort"
+
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
 // protocolVersions are the MCP revisions this server speaks, newest first. A client is
@@ -18,12 +20,13 @@ import (
 var protocolVersions = []string{"2025-06-18", "2024-11-05"}
 
 // instructions reach the model with the tool list (Claude Code shows them as server
-// instructions), so they say when to use which tool, not how each one works.
-const instructions = `Stratus tracks this project's flows (larger changes done with Superpowers skills), memory, governance docs, and wiki.
+// instructions), so they say when to use which tool, not how each one works. They carry the
+// role instruction with the default table; the SessionStart hook gives the effective one.
+var instructions = `Stratus tracks this project's flows (larger changes done with Superpowers skills), memory, governance docs, and wiki.
 - For a larger change, call flow_start once with a title, the steps you chose and why; when you change the steps, call flow_steps with the reason. Stratus follows the rest from the skills you run and the files they write.
 - In the plan, give each task a line ` + "`**Náročnosť:** jednoduchá|bežná|náročná — <reason in one line>`" + ` (simple: 1–2 files with exact steps; normal: several files fitting into existing code; hard: design decisions, concurrency, security or data migration). When the plan is written, call flow_approve with the flow id (or your session_id) and a one-sentence summary before implementing; Claude Code asks the user to approve it.
 - Before planning, implementing or reviewing, use retrieve for code, governance and wiki context; search, timeline and get_observations recall past decisions.
-` + commsInstructions
+` + roles.Instruction(roles.Default()) + "\n" + commsInstructions
 
 // Server handles MCP JSON-RPC communication over stdio.
 type Server struct {

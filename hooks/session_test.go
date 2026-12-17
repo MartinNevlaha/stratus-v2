@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
 // fakeAPI serves the running flows and records every POST.
@@ -105,8 +107,8 @@ func TestSessionStart_AllowsWhenAPIIsDown(t *testing.T) {
 
 	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s9", Cwd: t.TempDir()})
 
-	if !decision.Continue || decision.Context != wantFlowInstruction {
-		t.Fatalf("got %+v, want allow with the flow instruction only", decision)
+	if want := wantFlowInstruction + "\n\n" + roles.Instruction(roles.Default()); !decision.Continue || decision.Context != want {
+		t.Fatalf("got %+v, want allow with the flow instruction and the default roles table only", decision)
 	}
 }
 

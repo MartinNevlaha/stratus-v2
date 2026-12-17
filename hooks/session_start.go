@@ -11,9 +11,10 @@ import (
 )
 
 // SessionStart registers the session with Stratus and tells it how Stratus flows work and
-// which running flow it takes part in, so a new, resumed, cleared or compacted session
-// knows where the work stands. Fail-open: an unreachable API adds no flow line and blocks
-// nothing.
+// which running flow it takes part in, and gives it the role agents with their model and
+// effort, so a new, resumed, cleared or compacted session knows where the work stands.
+// Fail-open: an unreachable API adds no flow line, falls back to the default roles table
+// and blocks nothing.
 func SessionStart(event HookEvent) Decision {
 	registerSession(event)
 	var parts []string
@@ -21,7 +22,7 @@ func SessionStart(event HookEvent) Decision {
 	if notice := mcpDisabledNotice(candidateProjectDirs(event)); notice != "" {
 		parts = append(parts, notice)
 	}
-	parts = append(parts, flowContext(event))
+	parts = append(parts, flowContext(event), rolesContext())
 	if comms := commsContext(event); comms != "" {
 		parts = append(parts, comms)
 	}
