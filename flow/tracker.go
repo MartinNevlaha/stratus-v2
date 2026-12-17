@@ -298,9 +298,9 @@ func (t *Tracker) RecordRaise(sessionID string, change, reason string) error {
 	return nil
 }
 
-// GrantRelease lets push, merge and deploy commands of the flow through without asking
-// until it ends. A flow that has ended conflicts (ErrConflict).
-func (t *Tracker) GrantRelease(id string) (*Flow, error) {
+// GrantRelease lets the flow's release commands of one kind through without asking until
+// it ends. A flow that has ended conflicts (ErrConflict).
+func (t *Tracker) GrantRelease(id string, kind release.Kind) (*Flow, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	f, err := t.Get(id)
@@ -308,7 +308,7 @@ func (t *Tracker) GrantRelease(id string) (*Flow, error) {
 		return nil, fmt.Errorf("grant release: %w", err)
 	}
 	at := t.stamp()
-	if err := f.GrantRelease(at); err != nil {
+	if err := f.GrantRelease(kind, at); err != nil {
 		return nil, fmt.Errorf("grant release: %w", err)
 	}
 	if err := t.save(f, at); err != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/release"
 	"github.com/MartinNevlaha/stratus-v2/waits"
 )
 
@@ -119,13 +120,16 @@ func TestReleaseCheck_AllowWithFlowGrant(t *testing.T) {
 	if v := checkRelease(t, h, releaseCheckBody("s1", "push", "default")); v.Decision != "ask" {
 		t.Fatalf("before the grant: %+v, want ask", v)
 	}
-	if _, err := s.flows.GrantRelease(f.ID); err != nil {
+	if _, err := s.flows.GrantRelease(f.ID, release.Deploy); err != nil {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"default", "bypassPermissions"} {
 		if v := checkRelease(t, h, releaseCheckBody("s1", "deploy", mode)); v.Decision != "allow" || v.WaitID != "" {
 			t.Errorf("mode %q with a grant: %+v, want allow", mode, v)
 		}
+	}
+	if v := checkRelease(t, h, releaseCheckBody("s1", "push", "default")); v.Decision != "ask" {
+		t.Errorf("push with only a deploy grant: %+v, want ask", v)
 	}
 	if v := checkRelease(t, h, releaseCheckBody("other", "push", "default")); v.Decision != "ask" {
 		t.Errorf("another session: %+v, want ask", v)
@@ -202,11 +206,14 @@ func TestWaitsDecide_FlowGrantsTheFlow(t *testing.T) {
 		t.Fatalf("result = %+v, want decision flow", res)
 	}
 	got, err := s.flows.Get(f.ID)
-	if err != nil || got.ReleaseGrant == nil {
-		t.Fatalf("flow grant = %+v, %v", got, err)
+	if _, ok := got.ReleaseGrants[release.Push]; err != nil || !ok || len(got.ReleaseGrants) != 1 {
+		t.Fatalf("flow grants = %+v, %v, want push only", got.ReleaseGrants, err)
 	}
 	if v := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions")); v.Decision != "allow" {
-		t.Errorf("after the grant: %+v, want allow", v)
+		t.Errorf("push after the grant: %+v, want allow", v)
+	}
+	if v := checkRelease(t, h, releaseCheckBody("s1", "deploy", "default")); v.Decision != "ask" {
+		t.Errorf("deploy after a push grant: %+v, want ask", v)
 	}
 }
 
@@ -264,8 +271,8 @@ func TestWaitsDecide_FailedDecideGrantsNothing(t *testing.T) {
 	if w := doWait(h, "POST", "/api/waits/nope/decide", `{"decision":"flow"}`); w.Code != http.StatusNotFound {
 		t.Errorf("unknown wait: flow = %d, want 404", w.Code)
 	}
-	if got, err := s.flows.Get(f.ID); err != nil || got.ReleaseGrant != nil {
-		t.Fatalf("flow grant = %+v (%v), want none after refused decisions", got.ReleaseGrant, err)
+	if got, err := s.flows.Get(f.ID); err != nil || len(got.ReleaseGrants) != 0 {
+		t.Fatalf("flow grants = %+v (%v), want none after refused decisions", got.ReleaseGrants, err)
 	}
 }
 
@@ -286,8 +293,8 @@ func TestWaitsDecide_FlowOnEndedFlowAllowsOnce(t *testing.T) {
 	if res := recvResult(t, ch); res.Decision != "flow" {
 		t.Fatalf("result = %+v, want decision flow (the hook allows this one command)", res)
 	}
-	if got, err := s.flows.Get(f.ID); err != nil || got.ReleaseGrant != nil {
-		t.Errorf("ended flow got a grant: %+v (%v)", got.ReleaseGrant, err)
+	if got, err := s.flows.Get(f.ID); err != nil || len(got.ReleaseGrants) != 0 {
+		t.Errorf("ended flow got a grant: %+v (%v)", got.ReleaseGrants, err)
 	}
 }
 
@@ -295,18 +302,33 @@ func TestReleaseGrant_EndedFlow409(t *testing.T) {
 	s, h := releaseTestServer(t)
 	f := startFlow(t, s, "Vydanie", "s1")
 
-	w := doWait(h, "POST", "/api/flows/"+f.ID+"/release-grant", "")
+	for name, body := range map[string]string{
+		"unknown kind": `{"kind":"rebase"}`,
+		"no kind":      `{}`,
+		"no body":      ``,
+	} {
+		if w := doWait(h, "POST", "/api/flows/"+f.ID+"/release-grant", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d %s, want 400", name, w.Code, w.Body.String())
+		}
+	}
+	w := doWait(h, "POST", "/api/flows/"+f.ID+"/release-grant", `{"kind":"merge-main"}`)
 	var got flow.Flow
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.ReleaseGrant == nil {
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
 		t.Fatalf("grant = %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := got.ReleaseGrants[release.MergeMain]; !ok || len(got.ReleaseGrants) != 1 {
+		t.Fatalf("grants = %+v, want merge-main only", got.ReleaseGrants)
+	}
+	if v := checkRelease(t, h, releaseCheckBody("s1", "merge-main", "default")); v.Decision != "allow" {
+		t.Errorf("merge-main after its grant: %+v, want allow", v)
 	}
 	if _, err := s.flows.Close(f.ID); err != nil {
 		t.Fatal(err)
 	}
-	if w := doWait(h, "POST", "/api/flows/"+f.ID+"/release-grant", ""); w.Code != http.StatusConflict {
+	if w := doWait(h, "POST", "/api/flows/"+f.ID+"/release-grant", `{"kind":"push"}`); w.Code != http.StatusConflict {
 		t.Errorf("ended flow = %d %s, want 409", w.Code, w.Body.String())
 	}
-	if w := doWait(h, "POST", "/api/flows/nope/release-grant", ""); w.Code != http.StatusNotFound {
+	if w := doWait(h, "POST", "/api/flows/nope/release-grant", `{"kind":"push"}`); w.Code != http.StatusNotFound {
 		t.Errorf("unknown flow = %d, want 404", w.Code)
 	}
 }

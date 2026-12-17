@@ -88,8 +88,9 @@ type Flow struct {
 	DifficultyOverrides map[int]Difficulty `json:"difficulty_overrides,omitempty"`
 
 	Approval *Approval `json:"approval,omitempty"`
-	// ReleaseGrant lets push, merge and deploy commands through without asking (rule 3).
-	ReleaseGrant *Grant `json:"release_grant,omitempty"`
+	// ReleaseGrants lets the release commands of each granted kind through without
+	// asking (rule 3).
+	ReleaseGrants map[release.Kind]Grant `json:"release_grants,omitempty"`
 
 	// Worktree is the root of the checkout the flow works in and Branch its
 	// git branch; both are empty until a ledger or plan names the checkout.
@@ -416,18 +417,21 @@ func (f *Flow) RecordRaise(change, reason, at string) {
 	f.UpdatedAt = at
 }
 
-// GrantRelease records the user's permission for push, merge and deploy until the flow
-// ends. An ended flow conflicts (ErrConflict); granting again changes nothing.
-func (f *Flow) GrantRelease(at string) error {
+// GrantRelease records the user's permission for the release commands of one kind until
+// the flow ends. An ended flow conflicts (ErrConflict); granting a kind again changes nothing.
+func (f *Flow) GrantRelease(kind release.Kind, at string) error {
 	if f.Status != "running" {
 		return fmt.Errorf("%w: grant release: flow %s has already ended", ErrConflict, f.ID)
 	}
-	if f.ReleaseGrant != nil {
+	if _, ok := f.ReleaseGrants[kind]; ok {
 		return nil
 	}
-	f.ReleaseGrant = &Grant{At: at, By: "používateľ"}
+	if f.ReleaseGrants == nil {
+		f.ReleaseGrants = map[release.Kind]Grant{}
+	}
+	f.ReleaseGrants[kind] = Grant{At: at, By: "používateľ"}
 	f.History = append(f.History, HistoryEntry{At: at, By: "používateľ",
-		Change: "Pravidlo 3: push, zlúčenie a nasadenie povolené do konca flow"})
+		Change: "Pravidlo 3: " + kind.Label() + " povolené do konca flow"})
 	f.UpdatedAt = at
 	return nil
 }

@@ -8,32 +8,47 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/release"
 )
 
-func TestTrackerGrantRelease_RecordsGrantAndHistory(t *testing.T) {
+func TestTrackerGrantRelease_RecordsGrantPerKind(t *testing.T) {
 	tr, s, _, notified := newTestTracker(t)
 	f := mustStart(t, tr, "Vydanie", "s1", "plan", "implement")
 	before := notified.Load()
 
-	got, err := tr.GrantRelease(f.ID)
+	got, err := tr.GrantRelease(f.ID, release.Push)
 	if err != nil {
 		t.Fatalf("GrantRelease: %v", err)
 	}
 	st := storedFlow(t, s, f.ID)
-	if st.ReleaseGrant == nil || st.ReleaseGrant.By != "používateľ" || st.ReleaseGrant.At == "" || got.ReleaseGrant == nil {
-		t.Fatalf("grant = %+v (returned %+v)", st.ReleaseGrant, got.ReleaseGrant)
+	g, ok := st.ReleaseGrants[release.Push]
+	if !ok || g.By != "používateľ" || g.At == "" || len(got.ReleaseGrants) != 1 {
+		t.Fatalf("grants = %+v (returned %+v)", st.ReleaseGrants, got.ReleaseGrants)
+	}
+	if _, ok := st.ReleaseGrants[release.Deploy]; ok {
+		t.Error("a push grant also granted deploy")
 	}
 	last := st.History[len(st.History)-1]
-	if last.By != "používateľ" || last.Change != "Pravidlo 3: push, zlúčenie a nasadenie povolené do konca flow" {
+	if last.By != "používateľ" || last.Change != "Pravidlo 3: push povolené do konca flow" {
 		t.Errorf("history = %+v", last)
 	}
 	if notified.Load() != before+1 {
 		t.Errorf("notified %d times, want 1", notified.Load()-before)
 	}
 
-	if _, err := tr.GrantRelease(f.ID); err != nil {
+	if _, err := tr.GrantRelease(f.ID, release.Push); err != nil {
 		t.Fatalf("second GrantRelease: %v", err)
 	}
 	if n := len(storedFlow(t, s, f.ID).History); n != len(st.History) {
-		t.Errorf("a second grant added history: %d entries, want %d", n, len(st.History))
+		t.Errorf("a second push grant added history: %d entries, want %d", n, len(st.History))
+	}
+
+	if _, err := tr.GrantRelease(f.ID, release.MergeMain); err != nil {
+		t.Fatalf("GrantRelease merge-main: %v", err)
+	}
+	st = storedFlow(t, s, f.ID)
+	if len(st.ReleaseGrants) != 2 {
+		t.Errorf("grants = %+v, want push and merge-main", st.ReleaseGrants)
+	}
+	if got := st.History[len(st.History)-1].Change; got != "Pravidlo 3: zlúčenie do hlavnej vetvy povolené do konca flow" {
+		t.Errorf("merge-main change = %q", got)
 	}
 }
 
@@ -43,10 +58,10 @@ func TestTrackerGrantRelease_EndedFlowConflicts(t *testing.T) {
 	if _, err := tr.Close(f.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tr.GrantRelease(f.ID); !errors.Is(err, ErrConflict) {
+	if _, err := tr.GrantRelease(f.ID, release.Push); !errors.Is(err, ErrConflict) {
 		t.Errorf("err = %v, want ErrConflict", err)
 	}
-	if _, err := tr.GrantRelease("nope"); !errors.Is(err, ErrNotFound) {
+	if _, err := tr.GrantRelease("nope", release.Push); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown flow: err = %v, want ErrNotFound", err)
 	}
 }

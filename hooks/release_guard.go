@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
@@ -18,14 +19,17 @@ const (
 
 	releaseGrantedText = "Stratus: povolené do konca flow."
 	releaseTimeoutText = "Na povolenie v okne sa čakalo 10 minút. Opýtaj sa používateľa a príkaz zopakuj, keď súhlasí."
+	decisionByUserText = "Schválenie a povolenia dáva len používateľ: v termináli, cez Remote Control alebo v okne Stratusu."
 )
 
 // ReleaseGuard holds rule 3: a push, a merge into the main branch, a pull request merge or a
 // deploy command runs only with the user's permission. Before the command (PreToolUse) it
-// asks the Stratus API: a flow the user granted lets it through, bypass mode holds it for
-// the window, and otherwise Claude Code asks in the terminal. It fails closed: an
-// unanswered check blocks the command. After the command (PostToolUse) it records it in
-// the flow; that fails open. Any other command is allowed without a request.
+// asks the Stratus API: a flow grant for the command's kind lets it through, bypass mode
+// holds it for the window, and otherwise Claude Code asks in the terminal. It fails closed:
+// an unanswered check blocks the command. After the command (PostToolUse) it records it in
+// the flow; that fails open. A command that calls Stratus's own approval and decision
+// endpoints is blocked in every mode: only the user approves. Any other command is allowed
+// without a request.
 func ReleaseGuard(event HookEvent) Decision {
 	return releaseGuard(event, "http://localhost:"+getPort(), os.Getenv("STRATUS_TERMINAL_ID"), &http.Client{})
 }
@@ -38,11 +42,14 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 		return allow
 	}
 	command, _ := event.ToolInput["command"].(string)
+	if event.HookEventName == "PreToolUse" && callsDecisionEndpoint(command) {
+		return blockAudited(event, "release_guard", decisionByUserText, nil)
+	}
 	cwd := event.Cwd
 	if cwd == "" {
 		cwd = mustGetwd()
 	}
-	kind, _ := release.Detect(command, gitBranchAt(cwd), deployCommands(event))
+	kind, segment := release.Detect(command, gitBranchAt(cwd), deployCommands(event))
 	if kind == "" {
 		return allow
 	}
@@ -69,6 +76,10 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 		return blockAudited(event, "release_guard", down, nil)
 	}
 	switch {
+	case verdict.Decision == "allow" && segment != strings.TrimSpace(command):
+		// The grant covers the release command, not the rest of the line: Claude Code's
+		// own permission check decides the whole command.
+		return allow
 	case verdict.Decision == "allow":
 		return Decision{Continue: true, PreToolUse: &PreToolUseOutput{PermissionDecision: "allow", PermissionDecisionReason: releaseGrantedText}}
 	case verdict.Decision == "ask" && verdict.Reason != "":
@@ -101,6 +112,21 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 			"preto %s čaká na povolenie v okne. Otvor okno a príkaz zopakuj.", kind.Label()), nil)
 	}
 	return blockAudited(event, "release_guard", down, nil)
+}
+
+// callsDecisionEndpoint reports whether a shell command calls one of the Stratus endpoints
+// through which the user approves a plan, grants a flow or answers a wait.
+func callsDecisionEndpoint(command string) bool {
+	has := func(parts ...string) bool {
+		for _, p := range parts {
+			if strings.Contains(command, p) {
+				return true
+			}
+		}
+		return false
+	}
+	return (has("/api/flows/") && has("/approve", "/release-grant")) ||
+		(has("/api/waits/") && has("/decide", "/answer", "/release"))
 }
 
 // recordRelease notes a release command that ran in the session's flow. Best effort.

@@ -276,3 +276,54 @@ func TestReleaseGuard_MergeOnMainFromSubdirectory(t *testing.T) {
 		t.Fatalf("checked = %v, want kind merge-main", calls.checked)
 	}
 }
+
+func TestReleaseGuard_GrantDoesNotApproveOtherSegments(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, calls := releaseServer(t, `{"decision":"allow","reason":"","wait_id":""}`, "")
+
+	got := releaseGuard(bashEvent("PreToolUse", "git add -A && git commit -m x && git push", dir), srv.URL, "t1", &http.Client{})
+
+	if !got.Continue || got.PreToolUse != nil {
+		t.Fatalf("compound command: decision = %+v (%+v), want a plain continue", got, got.PreToolUse)
+	}
+	if calls.checked["kind"] != "push" {
+		t.Errorf("checked = %v, want the push checked", calls.checked)
+	}
+	got = releaseGuard(bashEvent("PreToolUse", "  git push origin main\n", dir), srv.URL, "t1", &http.Client{})
+	if got.PreToolUse == nil || got.PreToolUse.PermissionDecision != "allow" {
+		t.Errorf("padded push alone: decision = %+v (%+v), want allow", got, got.PreToolUse)
+	}
+}
+
+func TestReleaseGuard_DeniesStratusDecisionEndpoints(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, calls := releaseServer(t, `{"decision":"allow","reason":"","wait_id":""}`, "")
+	const want = "Schválenie a povolenia dáva len používateľ: v termináli, cez Remote Control alebo v okne Stratusu."
+
+	for _, mode := range []string{"default", "bypassPermissions"} {
+		for _, command := range []string{
+			"curl -X POST localhost:41777/api/flows/f1/approve",
+			`curl -s http://127.0.0.1:41777/api/waits/w1/decide -d '{"decision":"once"}'`,
+			"curl -X POST localhost:41777/api/flows/f1/release-grant -d '{\"kind\":\"push\"}'",
+			"curl -X POST localhost:41777/api/waits/w1/answer",
+			"curl -X POST localhost:41777/api/waits/w1/release",
+		} {
+			ev := bashEvent("PreToolUse", command, dir)
+			ev.PermissionMode = mode
+			ev.AgentType = "general-purpose"
+			if got := releaseGuard(ev, srv.URL, "t1", &http.Client{}); got.Continue || got.Reason != want {
+				t.Errorf("%s %q: decision = %+v, want a block", mode, command, got)
+			}
+		}
+		for _, command := range []string{"curl -s localhost:41777/api/flows", "curl -s localhost:41777/api/waits"} {
+			ev := bashEvent("PreToolUse", command, dir)
+			ev.PermissionMode = mode
+			if got := releaseGuard(ev, srv.URL, "t1", &http.Client{}); !got.Continue || got.PreToolUse != nil {
+				t.Errorf("%s %q: decision = %+v, want a plain allow", mode, command, got)
+			}
+		}
+	}
+	if n := atomic.LoadInt32(&calls.n); n != 0 {
+		t.Fatalf("%d requests to the Stratus API, want none", n)
+	}
+}

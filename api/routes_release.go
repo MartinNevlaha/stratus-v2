@@ -31,7 +31,7 @@ func (s *Server) deployCommands() []string {
 }
 
 // POST /api/release/check answers rule 3 for a release command the release_guard hook
-// found: allow when the session's running flow holds a grant, hold it for the window in
+// found: allow when the session's running flow holds a grant for its kind, hold it for the window in
 // bypass mode (Claude Code would ask nothing there), else ask in the terminal.
 func (s *Server) handleReleaseCheck(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -68,7 +68,7 @@ func (s *Server) handleReleaseCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	verdict := map[string]string{"decision": "ask", "reason": "", "wait_id": ""}
 	switch {
-	case f != nil && f.ReleaseGrant != nil:
+	case f != nil && hasGrant(f, kind):
 		verdict["decision"] = "allow"
 	case in.PermissionMode == "bypassPermissions":
 		wait := s.waits.OpenRelease(in.SessionID, in.AgentID, in.TerminalID, kind, in.Command)
@@ -109,9 +109,27 @@ func (s *Server) handleReleaseRecord(w http.ResponseWriter, r *http.Request) {
 	json200(w, map[string]bool{"ok": true})
 }
 
-// POST /api/flows/{id}/release-grant lets the flow's release commands through until it ends.
+// hasGrant reports whether the user let the flow's release commands of kind through.
+func hasGrant(f *flow.Flow, kind release.Kind) bool {
+	_, ok := f.ReleaseGrants[kind]
+	return ok
+}
+
+// POST /api/flows/{id}/release-grant lets the flow's release commands of one kind through
+// until it ends. Body: {"kind":"push|merge-main|pr-merge|deploy"}.
 func (s *Server) handleReleaseGrant(w http.ResponseWriter, r *http.Request) {
-	f, err := s.flows.GrantRelease(r.PathValue("id"))
+	var in struct {
+		Kind string `json:"kind"`
+	}
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	kind := release.Kind(in.Kind)
+	if !releaseKinds[kind] {
+		jsonErr(w, http.StatusBadRequest, "kind must be push, merge-main, pr-merge or deploy")
+		return
+	}
+	f, err := s.flows.GrantRelease(r.PathValue("id"), kind)
 	if err != nil {
 		flowError(w, "grant release", err)
 		return

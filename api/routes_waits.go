@@ -254,8 +254,8 @@ func (s *Server) handleReleaseWait(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/waits/{id}/decide answers a held release command: once, flow (also lets the
-// flow's release commands through until it ends) or deny. The wait is decided before the
-// flow is granted, so a refused decision grants nothing.
+// flow's release commands of the same kind through until it ends) or deny. The wait is
+// decided before the flow is granted, so a refused decision grants nothing.
 func (s *Server) handleDecideWait(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, waitsBodyLimit)
 	var in struct {
@@ -267,13 +267,14 @@ func (s *Server) handleDecideWait(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	var flowID string
+	var kind release.Kind
 	if in.Decision == "flow" {
 		wait, ok := s.waits.Get(id)
 		if ok && wait.Kind == waits.KindRelease && wait.FlowID == "" {
 			jsonErr(w, http.StatusConflict, "the wait belongs to no flow; decide once or deny")
 			return
 		}
-		flowID = wait.FlowID
+		flowID, kind = wait.FlowID, release.Kind(wait.ReleaseKind)
 	}
 	err := s.waits.Decide(id, in.Decision)
 	switch {
@@ -293,7 +294,7 @@ func (s *Server) handleDecideWait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Decision == "flow" {
-		if _, err := s.flows.GrantRelease(flowID); err != nil {
+		if _, err := s.flows.GrantRelease(flowID, kind); err != nil {
 			if !errors.Is(err, flow.ErrConflict) && !errors.Is(err, flow.ErrNotFound) {
 				log.Printf("waits: decide %s: %v", id, err)
 				jsonErr(w, http.StatusInternalServerError, "the command is allowed once; saving the flow grant failed")
