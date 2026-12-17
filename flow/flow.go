@@ -197,6 +197,25 @@ func (f *Flow) ApplyPlan(path, rel, content string) {
 	}
 	if len(f.Tasks) == 0 {
 		f.warn(warnNoTasks)
+	} else {
+		f.unwarn(warnNoTasks)
+	}
+	// Keep done tasks only the ledger knew about (above the plan's last task).
+	last := 0
+	for _, t := range f.Tasks {
+		if t.Index > last {
+			last = t.Index
+		}
+	}
+	extra := false
+	for _, o := range old {
+		if o.Status == "done" && o.Index > last {
+			f.Tasks = append(f.Tasks, o)
+			extra = true
+		}
+	}
+	if extra {
+		sort.SliceStable(f.Tasks, func(a, b int) bool { return f.Tasks[a].Index < f.Tasks[b].Index })
 	}
 }
 
@@ -205,7 +224,9 @@ func (f *Flow) ApplyPlan(path, rel, content string) {
 func (f *Flow) ApplyLedger(path, content string, mtime int64) {
 	f.LedgerPath, f.LedgerContent, f.LedgerMTime = path, content, mtime
 	l := ParseLedger(content)
-	if !l.Valid {
+	if l.Valid {
+		f.unwarn(warnForeignHead)
+	} else {
 		f.warn(warnForeignHead)
 	}
 	idxs := make([]int, 0, len(l.Done))
@@ -249,6 +270,16 @@ func (f *Flow) warn(w string) {
 		}
 	}
 	f.Warnings = append(f.Warnings, w)
+}
+
+func (f *Flow) unwarn(w string) {
+	kept := []string{}
+	for _, x := range f.Warnings {
+		if x != w {
+			kept = append(kept, x)
+		}
+	}
+	f.Warnings = kept
 }
 
 // LedgerGone finishes the running implement step: the executor deletes its

@@ -290,3 +290,50 @@ func TestEnd_AbandonedLeavesRunningStep(t *testing.T) {
 		t.Errorf("flow = %+v", f)
 	}
 }
+
+func TestFlowApplyPlan_ClearsNoTasksWarning(t *testing.T) {
+	f := newFlow()
+	f.ApplyPlan("p", "r", "# half written")
+	if len(f.Warnings) != 1 {
+		t.Fatalf("warnings = %q", f.Warnings)
+	}
+	f.ApplyPlan("p", "r", planMD)
+	if len(f.Warnings) != 0 {
+		t.Errorf("stale warning kept: %q", f.Warnings)
+	}
+	b, _ := json.Marshal(f)
+	if !strings.Contains(string(b), `"warnings":[]`) {
+		t.Errorf("warnings should marshal as []: %s", b)
+	}
+}
+
+func TestFlowApplyLedger_ClearsForeignHeaderWarning(t *testing.T) {
+	f := newFlow()
+	f.ApplyLedger("l", "# Something else\n", 1)
+	if len(f.Warnings) != 1 {
+		t.Fatalf("warnings = %q", f.Warnings)
+	}
+	f.ApplyLedger("l", "# SDD ledger — plan: p\n\nTask 1: complete (commits aaaaaaa..bbbbbbb, review clean)\n", 2)
+	if len(f.Warnings) != 0 {
+		t.Errorf("stale warning kept: %q", f.Warnings)
+	}
+	b, _ := json.Marshal(f)
+	if !strings.Contains(string(b), `"warnings":[]`) {
+		t.Errorf("warnings should marshal as []: %s", b)
+	}
+}
+
+func TestFlowApplyPlan_KeepsLedgerOnlyDoneTasks(t *testing.T) {
+	f := newFlow()
+	f.ApplyPlan("p", "r", planMD)
+	f.ApplyLedger("l", "# SDD ledger — plan: p\n\nTask 5: complete (commits aaaaaaa..bbbbbbb, review clean)\n", 1)
+	f.ApplyPlan("p", "r", planMD)
+	if len(f.Tasks) != 3 || f.Tasks[2].Index != 5 || f.Tasks[2].Status != "done" || f.Tasks[2].Commits != "aaaaaaa..bbbbbbb" {
+		t.Errorf("ledger-only task dropped: %+v", f.Tasks)
+	}
+	// a plan that now has the task takes its title
+	f.ApplyPlan("p", "r", planMD+"\n### Task 5: Five\n")
+	if len(f.Tasks) != 3 || f.Tasks[2].Title != "Five" || f.Tasks[2].Status != "done" {
+		t.Errorf("tasks = %+v", f.Tasks)
+	}
+}
