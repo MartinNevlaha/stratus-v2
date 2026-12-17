@@ -4,8 +4,9 @@
   import { wsClient } from '$lib/ws'
   import type { SuperpowersInstall, SuperpowersStatus, SuperpowersUpdateEvent } from '$lib/types'
 
+  const SUPERPOWERS_MARKETPLACE = 'superpowers-marketplace'
   const MARKETPLACE_ADD = 'claude plugin marketplace add obra/superpowers-marketplace'
-  const INSTALL = 'claude plugin install superpowers@superpowers-marketplace'
+  const INSTALL = `claude plugin install superpowers@${SUPERPOWERS_MARKETPLACE}`
 
   let status = $state<SuperpowersStatus | null>(null)
   let loadError = $state<string | null>(null)
@@ -78,11 +79,18 @@
   let unverified = $derived(
     status ? status.installed.some((i) => !status!.verified.includes(i.version)) : false,
   )
-  // One note per marketplace, not per install.
+  // uninstall defaults to the user scope; a project or local install needs its scope.
+  const uninstall = (i: SuperpowersInstall) =>
+    `claude plugin uninstall ${i.scope && i.scope !== 'user' ? `--scope ${i.scope} ` : ''}superpowers@${i.marketplace}`
+
+  // One note per marketplace, not per install; it lists the uninstall of each scope once.
   let behind = $derived.by(() => {
-    const seen = new Map<string, string>()
+    const seen = new Map<string, { offers: string; uninstalls: string[] }>()
     for (const i of status?.installed ?? []) {
-      if (i.marketplace_behind && !seen.has(i.marketplace)) seen.set(i.marketplace, i.marketplace_offers)
+      if (!i.marketplace_behind) continue
+      const note = seen.get(i.marketplace) ?? { offers: i.marketplace_offers, uninstalls: [] }
+      if (!note.uninstalls.includes(uninstall(i))) note.uninstalls.push(uninstall(i))
+      seen.set(i.marketplace, note)
     }
     return [...seen]
   })
@@ -125,12 +133,16 @@
     {#if unverified}
       <div class="note warn" role="status">Stratus túto verziu Superpowers nepozná; čítanie plánov a záznamov môže zlyhať.</div>
     {/if}
-    {#each behind as [mkt, offers]}
+    {#each behind as [mkt, note]}
       <div class="note" role="status">
-        Marketplace {mkt} zatiaľ ponúka {offers || 'neznámu verziu'}.
-        Verziu {status.latest} má marketplace obra/superpowers-marketplace: pridaj ho príkazom <code>{MARKETPLACE_ADD}</code>,
-        nainštaluj z neho Superpowers príkazom <code>{INSTALL}</code> a starú inštaláciu odstráň príkazom
-        <code>claude plugin uninstall superpowers@{mkt}</code>.
+        Marketplace {mkt} zatiaľ ponúka {note.offers || 'neznámu verziu'}.
+        <!-- Superpowers from its own marketplace is already installed: installing it again does nothing, uninstalling removes it. -->
+        {#if mkt !== SUPERPOWERS_MARKETPLACE}
+          Verziu {status.latest} má marketplace obra/superpowers-marketplace: pridaj ho príkazom <code>{MARKETPLACE_ADD}</code>,
+          nainštaluj z neho Superpowers príkazom <code>{INSTALL}</code> a starú inštaláciu odstráň
+          {note.uninstalls.length > 1 ? 'príkazmi' : 'príkazom'}
+          {#each note.uninstalls as cmd, k}{#if k > 0}, {/if}<code>{cmd}</code>{/each}.
+        {/if}
       </div>
     {/each}
   {/if}

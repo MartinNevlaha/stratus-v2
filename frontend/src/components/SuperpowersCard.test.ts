@@ -79,6 +79,33 @@ it('should name the marketplace that has the latest version', async () => {
   } finally { await cleanup() }
 })
 
+it('should give no install or uninstall command when superpowers-marketplace itself is behind', async () => {
+  getSuperpowers.mockResolvedValue(status({
+    installed: [{ ...install, marketplace: 'superpowers-marketplace', marketplace_behind: true, marketplace_offers: '7.0.2' }],
+  }))
+  const { target, cleanup } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Marketplace superpowers-marketplace zatiaľ ponúka 7.0.2.'))
+    const note = target.querySelector('.note')
+    expect(note?.querySelectorAll('code').length).toBe(0)
+    expect(note?.textContent).not.toContain('claude plugin')
+  } finally { await cleanup() }
+})
+
+it('should give the uninstall the install scope when the old install is in a project', async () => {
+  getSuperpowers.mockResolvedValue(status({
+    installed: [{
+      ...install, scope: 'project', project_path: '/home/me/app', marketplace_behind: true, marketplace_offers: 'commit 22f0b46',
+    }],
+  }))
+  const { target, cleanup } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('.note')).not.toBeNull())
+    const codes = [...target.querySelectorAll('.note code')].map((c) => c.textContent)
+    expect(codes).toContain('claude plugin uninstall --scope project superpowers@claude-plugins-official')
+  } finally { await cleanup() }
+})
+
 it('should start the update when the user clicks Aktualizovať', async () => {
   getSuperpowers.mockResolvedValue(status())
   updateSuperpowers.mockResolvedValue({ accepted: true })
