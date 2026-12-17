@@ -1,6 +1,7 @@
 # Compiled binaries
 /stratus
 /stratus-v2-bin
+/stratus-app
 /stratus-linux-*
 /stratus-darwin-*
 /stratus-windows-*
