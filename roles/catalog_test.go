@@ -1,0 +1,176 @@
+package roles
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/MartinNevlaha/stratus-v2/flow"
+)
+
+func TestParseInitialize_Fixture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/initialize.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	models, err := ParseInitialize(raw)
+	if err != nil {
+		t.Fatalf("ParseInitialize: %v", err)
+	}
+	byAlias := map[string]Model{}
+	for _, m := range models {
+		if _, dup := byAlias[m.Alias]; dup {
+			t.Errorf("alias %s listed twice", m.Alias)
+		}
+		byAlias[m.Alias] = m
+	}
+	for _, alias := range []string{"opus", "sonnet"} {
+		if len(byAlias[alias].Efforts) == 0 {
+			t.Errorf("model %s = %+v, want efforts", alias, byAlias[alias])
+		}
+	}
+	for alias := range byAlias {
+		switch alias {
+		case "fable", "opus", "sonnet", "haiku":
+		default:
+			t.Errorf("alias %q is none of the four", alias)
+		}
+	}
+}
+
+func TestParseInitialize_DropsUnknownModels(t *testing.T) {
+	raw := `{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{"models":[
+		{"value":"default","resolvedModel":"claude-opus-5-5","supportedEffortLevels":["low"]},
+		{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","supportedEffortLevels":["low","high"]},
+		{"value":"gpt-5","resolvedModel":"gpt-5","supportedEffortLevels":["low"]},
+		{"value":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001"}]}}}`
+	models, err := ParseInitialize([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseInitialize: %v", err)
+	}
+	got := map[string][]string{}
+	for _, m := range models {
+		got[m.Alias] = m.Efforts
+	}
+	if len(got) != 3 || len(got["opus"]) != 1 || len(got["sonnet"]) != 2 {
+		t.Errorf("models = %+v, want opus (from the default entry), sonnet and haiku only", models)
+	}
+	if efforts, ok := got["haiku"]; !ok || len(efforts) != 0 {
+		t.Errorf("haiku = %v, %v, want listed without efforts", efforts, ok)
+	}
+}
+
+func TestParseInitialize_NoModels(t *testing.T) {
+	for _, raw := range []string{`not json`, `{"response":{"response":{}}}`} {
+		if _, err := ParseInitialize([]byte(raw)); err == nil {
+			t.Errorf("ParseInitialize(%q) = nil error, want one", raw)
+		}
+	}
+}
+
+func TestStaticCatalog_Aliases(t *testing.T) {
+	got := map[string]int{}
+	for _, m := range StaticCatalog() {
+		got[m.Alias] = len(m.Efforts)
+	}
+	want := map[string]int{"fable": 5, "opus": 5, "sonnet": 5, "haiku": 0}
+	for alias, n := range want {
+		if got[alias] != n {
+			t.Errorf("static %s has %d efforts, want %d", alias, got[alias], n)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("static catalog = %v, want only %v", got, want)
+	}
+}
+
+func TestValidate_RejectsEffortTheModelLacks(t *testing.T) {
+	catalog := []Model{{Alias: "haiku"}, {Alias: "opus", Efforts: []string{"low", "high"}}}
+	bad := Table{Agents: map[Role]map[flow.Difficulty]Setting{Implement: {flow.Hard: {Model: "haiku", Effort: "xhigh"}}}}
+	err := Validate(bad, catalog)
+	if err == nil || !strings.Contains(err.Error(), "implement.hard") {
+		t.Fatalf("Validate = %v, want an error naming implement.hard", err)
+	}
+	ok := Table{Agents: map[Role]map[flow.Difficulty]Setting{Implement: {flow.Hard: {Model: "haiku", Effort: ""}}}}
+	if err := Validate(ok, catalog); err != nil {
+		t.Errorf("haiku with no effort: %v", err)
+	}
+}
+
+func TestValidate_RejectsUnknownModel(t *testing.T) {
+	catalog := StaticCatalog()
+	bad := Table{Agents: map[Role]map[flow.Difficulty]Setting{Review: {flow.Simple: {Model: "gpt-5", Effort: "low"}}}}
+	if err := Validate(bad, catalog); err == nil || !strings.Contains(err.Error(), "review.simple") {
+		t.Errorf("Validate = %v, want an error naming review.simple", err)
+	}
+	if err := Validate(Table{Lead: &Setting{Model: "gpt-5"}}, catalog); err == nil || !strings.Contains(err.Error(), "lead") {
+		t.Errorf("Validate lead = %v, want an error naming lead", err)
+	}
+	if err := Validate(Table{Coordinator: &Setting{Model: "opus", Effort: "turbo"}}, catalog); err == nil || !strings.Contains(err.Error(), "coordinator") {
+		t.Errorf("Validate coordinator = %v, want an error naming coordinator", err)
+	}
+}
+
+func TestValidate_RejectsUnknownDifficulty(t *testing.T) {
+	bad := Table{Agents: map[Role]map[flow.Difficulty]Setting{Plan: {"extreme": {Model: "opus", Effort: "low"}}}}
+	if err := Validate(bad, StaticCatalog()); err == nil || !strings.Contains(err.Error(), "extreme") {
+		t.Errorf("Validate = %v, want an error naming extreme", err)
+	}
+}
+
+func TestValidate_RejectsUnknownRole(t *testing.T) {
+	bad := Table{Agents: map[Role]map[flow.Difficulty]Setting{"cook": {flow.Simple: {Model: "opus", Effort: "low"}}}}
+	if err := Validate(bad, StaticCatalog()); err == nil || !strings.Contains(err.Error(), "cook") {
+		t.Errorf("Validate = %v, want an error naming cook", err)
+	}
+}
+
+func TestValidate_AcceptsDefault(t *testing.T) {
+	if err := Validate(Default(), StaticCatalog()); err != nil {
+		t.Errorf("Validate(Default) = %v", err)
+	}
+}
+
+func fakeClaude(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestFetchCatalog_ReadsTheInitializeAnswer(t *testing.T) {
+	fixture, err := filepath.Abs("testdata/initialize.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := fakeClaude(t, `read -r line
+echo "not json"
+echo '{"type":"system"}'
+cat "`+fixture+`"
+exec sleep 30
+`)
+	models, err := FetchCatalog(context.Background(), bin, t.TempDir())
+	if err != nil {
+		t.Fatalf("FetchCatalog: %v", err)
+	}
+	if len(models) < 2 {
+		t.Errorf("models = %+v, want the catalog of the fixture", models)
+	}
+}
+
+func TestFetchCatalog_ClaudeExitsWithoutAnswer(t *testing.T) {
+	bin := fakeClaude(t, "read -r line\nexit 1\n")
+	if _, err := FetchCatalog(context.Background(), bin, t.TempDir()); err == nil {
+		t.Error("FetchCatalog = nil error, want one")
+	}
+}
+
+func TestFetchCatalog_MissingBinary(t *testing.T) {
+	if _, err := FetchCatalog(context.Background(), filepath.Join(t.TempDir(), "nope"), t.TempDir()); err == nil {
+		t.Error("FetchCatalog = nil error, want one")
+	}
+}

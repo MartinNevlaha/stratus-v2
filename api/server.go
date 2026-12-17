@@ -22,6 +22,7 @@ import (
 	wiki_engine "github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
 	"github.com/MartinNevlaha/stratus-v2/internal/wikihost"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
 	"github.com/MartinNevlaha/stratus-v2/waits"
@@ -34,18 +35,26 @@ type Server struct {
 	// does not toast every time; its zero value is ready to use.
 	idleThrottle waitingThrottle
 
-	db            *db.DB
-	coordinator   *orchestration.Coordinator
-	vexor         *vexor.Client
-	hub           *Hub
-	flows         *flow.Tracker
-	waits         *waits.Store // open questions and permission requests
-	clientCount   func() int   // dashboards connected; nil means hub.ClientCount (a test seam)
-	terminal      *terminal.Manager
-	terminals     terminalControl        // termMgr, or a fake in tests; nil without a manager
-	terminalsMu   sync.Mutex             // one terminal create at a time, so labels stay unique
-	lookClaude    func() (string, error) // finds the claude binary for a lead terminal
-	projectRoot   string
+	db          *db.DB
+	coordinator *orchestration.Coordinator
+	vexor       *vexor.Client
+	hub         *Hub
+	flows       *flow.Tracker
+	waits       *waits.Store // open questions and permission requests
+	clientCount func() int   // dashboards connected; nil means hub.ClientCount (a test seam)
+	terminal    *terminal.Manager
+	terminals   terminalControl        // termMgr, or a fake in tests; nil without a manager
+	terminalsMu sync.Mutex             // one terminal create at a time, so labels stay unique
+	lookClaude  func() (string, error) // finds the claude binary for a lead terminal
+	projectRoot string
+
+	// rolesCatalog reads the model catalog; nil means asking claude. modelCatalog keeps a
+	// successful answer for an hour.
+	rolesCatalog  func(ctx context.Context) ([]roles.Model, error)
+	rolesMu       sync.Mutex
+	rolesCached   []roles.Model
+	rolesCachedAt time.Time
+
 	sttEndpoint   string
 	sttModel      string
 	sttStart      func()     // starts the shared STT container; nil disables recovery
@@ -297,6 +306,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Flows
 	s.registerFlowRoutes(mux)
+	s.registerRolesRoutes(mux)
 
 	// Waits: open questions and permission requests
 	s.registerWaitsRoutes(mux)

@@ -1,0 +1,143 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"path/filepath"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/roles"
+)
+
+// maxRolesBody caps the body of PUT /api/roles; a full table is a few KB.
+const maxRolesBody = 1 << 16
+
+// rolesCatalogTTL is how long a catalog read from claude is reused.
+const rolesCatalogTTL = time.Hour
+
+func (s *Server) registerRolesRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/roles", s.handleGetRoles)
+	mux.HandleFunc("PUT /api/roles", s.handlePutRoles)
+}
+
+// stratusJSONPath is the project's config file, which holds the project layer.
+func (s *Server) stratusJSONPath() string {
+	return filepath.Join(s.projectRoot, ".stratus.json")
+}
+
+// loadRoleLayers reads the global and project layers.
+func (s *Server) loadRoleLayers() (global, project roles.Table, err error) {
+	path := roles.GlobalPath()
+	if path == "" {
+		return roles.Table{}, roles.Table{}, fmt.Errorf("load roles: the home directory is unknown")
+	}
+	if global, err = roles.LoadGlobal(path); err != nil {
+		return roles.Table{}, roles.Table{}, fmt.Errorf("load roles: %w", err)
+	}
+	if project, err = roles.LoadProject(s.stratusJSONPath()); err != nil {
+		return roles.Table{}, roles.Table{}, fmt.Errorf("load roles: %w", err)
+	}
+	return global, project, nil
+}
+
+// effectiveRoles is the table the dispatch and the lead terminal run with.
+func (s *Server) effectiveRoles() (roles.Table, error) {
+	global, project, err := s.loadRoleLayers()
+	if err != nil {
+		return roles.Table{}, err
+	}
+	eff, _ := roles.Effective(global, project)
+	return eff, nil
+}
+
+// modelCatalog is the catalog GET /api/roles shows and PUT validates against: the
+// one claude reports, kept for an hour, else the static one with the error text.
+func (s *Server) modelCatalog(ctx context.Context) (catalog []roles.Model, catalogErr string) {
+	s.rolesMu.Lock()
+	defer s.rolesMu.Unlock()
+	if s.rolesCached != nil && time.Since(s.rolesCachedAt) < rolesCatalogTTL {
+		return s.rolesCached, ""
+	}
+	fetch := s.rolesCatalog
+	if fetch == nil {
+		fetch = func(ctx context.Context) ([]roles.Model, error) {
+			claude, err := s.lookClaude()
+			if err != nil {
+				return nil, fmt.Errorf("find claude: %w", err)
+			}
+			return roles.FetchCatalog(ctx, claude, s.projectRoot)
+		}
+	}
+	models, err := fetch(ctx)
+	if err != nil {
+		log.Printf("roles: model catalog: %v", err)
+		return roles.StaticCatalog(), err.Error()
+	}
+	s.rolesCached, s.rolesCachedAt = models, time.Now()
+	return models, ""
+}
+
+// rolesView answers GET /api/roles and, after a save, PUT /api/roles.
+func (s *Server) rolesView(w http.ResponseWriter, r *http.Request) {
+	global, project, err := s.loadRoleLayers()
+	if err != nil {
+		log.Printf("roles: %v", err)
+		jsonErr(w, http.StatusInternalServerError, "load roles failed")
+		return
+	}
+	catalog, catalogErr := s.modelCatalog(r.Context())
+	eff, sources := roles.Effective(global, project)
+	labels := map[string]string{}
+	for _, role := range roles.AgentRoles {
+		labels[string(role)] = role.Label()
+	}
+	json200(w, map[string]any{
+		"table": eff, "global": global, "project": project, "sources": sources,
+		"catalog": catalog, "catalog_error": catalogErr, "labels": labels,
+	})
+}
+
+func (s *Server) handleGetRoles(w http.ResponseWriter, r *http.Request) {
+	s.rolesView(w, r)
+}
+
+// handlePutRoles replaces the global or the project layer with the body.
+func (s *Server) handlePutRoles(w http.ResponseWriter, r *http.Request) {
+	scope := r.URL.Query().Get("scope")
+	if scope != "global" && scope != "project" {
+		jsonErr(w, http.StatusBadRequest, "scope must be global or project")
+		return
+	}
+	var t roles.Table
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRolesBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&t); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	catalog, _ := s.modelCatalog(r.Context())
+	if err := roles.Validate(t, catalog); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var err error
+	if scope == "global" {
+		path := roles.GlobalPath()
+		if path == "" {
+			err = fmt.Errorf("the home directory is unknown")
+		} else {
+			err = roles.SaveGlobal(path, t)
+		}
+	} else {
+		err = roles.SaveProject(s.stratusJSONPath(), t)
+	}
+	if err != nil {
+		log.Printf("roles: save %s: %v", scope, err)
+		jsonErr(w, http.StatusInternalServerError, "save roles failed")
+		return
+	}
+	s.rolesView(w, r)
+}

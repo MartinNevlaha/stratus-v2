@@ -245,3 +245,24 @@ func TestSaveProject_EmptyTableRemovesKey(t *testing.T) {
 		t.Errorf("want roles gone and port kept:\n%s", raw)
 	}
 }
+
+func TestEffective_EmptyModelCellFallsThrough(t *testing.T) {
+	global := Table{
+		Agents: map[Role]map[flow.Difficulty]Setting{Implement: {flow.Hard: {Model: "opus", Effort: "max"}}},
+		Lead:   &Setting{Model: "", Effort: "low"},
+	}
+	project := Table{
+		Agents:      map[Role]map[flow.Difficulty]Setting{Implement: {flow.Hard: {Model: "", Effort: "low"}}},
+		Coordinator: &Setting{Model: "", Effort: "low"},
+	}
+	eff, sources := Effective(global, project)
+	if got := eff.For(Implement, flow.Hard); got != (Setting{"opus", "max"}) || sources["implement.hard"] != SourceGlobal {
+		t.Errorf("implement.hard = %+v from %s, want the global cell opus max", got, sources["implement.hard"])
+	}
+	if *eff.Lead != (Setting{"opus", "high"}) || sources["lead"] != SourceDefault {
+		t.Errorf("lead = %+v from %s, want the default", *eff.Lead, sources["lead"])
+	}
+	if *eff.Coordinator != (Setting{"opus", "medium"}) || sources["coordinator"] != SourceDefault {
+		t.Errorf("coordinator = %+v from %s, want the default", *eff.Coordinator, sources["coordinator"])
+	}
+}

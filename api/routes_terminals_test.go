@@ -18,6 +18,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
 	"github.com/MartinNevlaha/stratus-v2/waits"
@@ -54,6 +55,7 @@ func (f *fakeTerminals) Close(id string) error {
 func newTerminalsServer(t *testing.T, root string) (*Server, *fakeTerminals) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fake := &fakeTerminals{}
 	s := &Server{
 		db: setupTestDB(t), hub: NewHub(), terminals: fake, projectRoot: root,
@@ -93,11 +95,41 @@ func drainHub(ch chan Message) []Message {
 }
 
 func TestLeadCommand_VedenieModelEffortModeAndRemoteControl(t *testing.T) {
-	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop", "plan")
+	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop", "plan", roles.Setting{Model: "opus", Effort: "high"})
 	want := []string{"/u/.local/bin/claude", "--model", "opus", "--effort", "high", "--permission-mode", "plan",
 		"--allow-dangerously-skip-permissions", "--remote-control", "Vedenie · shop", "--name", "Vedenie · shop"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("leadCommand = %q, want %q", got, want)
+	}
+}
+
+func TestLeadCommand_UsesTable(t *testing.T) {
+	got := leadCommand("/c", "rc", "plan", roles.Setting{Model: "fable", Effort: "high"})
+	if got[1] != "--model" || got[2] != "fable" || got[3] != "--effort" || got[4] != "high" {
+		t.Errorf("leadCommand = %q, want --model fable --effort high", got)
+	}
+	got = leadCommand("/c", "rc", "plan", roles.Setting{Model: "haiku"})
+	if slices.Contains(got, "--effort") || got[2] != "haiku" {
+		t.Errorf("leadCommand = %q, want --model haiku and no --effort", got)
+	}
+}
+
+func TestHandleCreateTerminal_LeadReadsTheRolesTable(t *testing.T) {
+	root := t.TempDir()
+	s, fake := newTerminalsServer(t, root)
+	table := roles.Table{Lead: &roles.Setting{Model: "fable", Effort: "max"}}
+	if err := roles.SaveProject(filepath.Join(root, ".stratus.json"), table); err != nil {
+		t.Fatal(err)
+	}
+	if w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"plan"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	cmd := fake.created[0].Command
+	if i := slices.Index(cmd, "--model"); i < 0 || cmd[i+1] != "fable" {
+		t.Errorf("Command = %q, want --model fable", cmd)
+	}
+	if i := slices.Index(cmd, "--effort"); i < 0 || cmd[i+1] != "max" {
+		t.Errorf("Command = %q, want --effort max", cmd)
 	}
 }
 

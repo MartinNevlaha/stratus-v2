@@ -202,7 +202,7 @@ const (
 )
 
 // Effective merges the layers cell by cell: the project's cell, else the
-// global one, else the default. It returns a full table and the layer of each
+// global one, else the default. A cell without a model counts as unset. It returns a full table and the layer of each
 // cell, keyed "implement.hard", "lead" and "coordinator".
 func Effective(global, project Table) (Table, map[string]Source) {
 	eff := Default()
@@ -215,7 +215,7 @@ func Effective(global, project Table) (Table, map[string]Source) {
 				t   Table
 				src Source
 			}{{global, SourceGlobal}, {project, SourceProject}} {
-				if s, ok := layer.t.Agents[r][d]; ok {
+				if s, ok := layer.t.Agents[r][d]; ok && s.Model != "" {
 					eff.Agents[r][d] = s
 					sources[key] = layer.src
 				}
@@ -224,11 +224,11 @@ func Effective(global, project Table) (Table, map[string]Source) {
 	}
 	single := func(key string, dst **Setting, g, p *Setting) {
 		sources[key] = SourceDefault
-		if g != nil {
+		if g != nil && g.Model != "" {
 			s := *g
 			*dst, sources[key] = &s, SourceGlobal
 		}
-		if p != nil {
+		if p != nil && p.Model != "" {
 			s := *p
 			*dst, sources[key] = &s, SourceProject
 		}

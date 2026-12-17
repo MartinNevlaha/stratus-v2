@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 )
 
@@ -67,9 +68,13 @@ func blocksRemoteControl(name, value string) bool {
 }
 
 // leadCommand is the command line of a lead terminal.
-func leadCommand(claudeBin, rcName, mode string) []string {
-	return []string{claudeBin, "--model", "opus", "--effort", "high", "--permission-mode", mode,
-		"--allow-dangerously-skip-permissions", "--remote-control", rcName, "--name", rcName}
+func leadCommand(claudeBin, rcName, mode string, lead roles.Setting) []string {
+	cmd := []string{claudeBin, "--model", lead.Model}
+	if lead.Effort != "" {
+		cmd = append(cmd, "--effort", lead.Effort)
+	}
+	return append(cmd, "--permission-mode", mode,
+		"--allow-dangerously-skip-permissions", "--remote-control", rcName, "--name", rcName)
 }
 
 // leadUnset returns the variables of env that a lead terminal must not get.
@@ -273,8 +278,15 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 		rcName := label + " · " + filepath.Base(s.projectRoot)
 		var unset []string
 		unset, warnings = s.leadLaunch()
+		lead := *roles.Default().Lead
+		if table, err := s.effectiveRoles(); err != nil {
+			log.Printf("terminals: %v", err)
+			warnings = append(warnings, "Tabuľku rolí sa nepodarilo načítať, Vedenie beží s predvoleným modelom.")
+		} else {
+			lead = *table.Lead
+		}
 		opts = terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: in.PermissionMode,
-			Command: leadCommand(claude, rcName, in.PermissionMode), Unset: unset}
+			Command: leadCommand(claude, rcName, in.PermissionMode, lead), Unset: unset}
 	} else {
 		opts = terminal.CreateOptions{Kind: terminal.KindShell, Label: nextLabel(shellLabel, liveOfKind(live, terminal.KindShell))}
 	}
