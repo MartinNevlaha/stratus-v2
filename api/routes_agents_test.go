@@ -158,3 +158,36 @@ func TestHandleCreateAgent_WritesOnlyClaudeCodeAgent(t *testing.T) {
 		t.Errorf("list response = %s", w.Body.String())
 	}
 }
+
+// isolation and disallowedTools are frontmatter the dashboard does not show; saving an agent
+// must not drop them.
+func TestHandleUpdateAgent_KeepsIsolationAndDisallowedTools(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".claude", "agents")
+	for _, name := range []string{"diagnostika", "Explore"} {
+		src, err := os.ReadFile(filepath.Join("..", "cmd", "stratus", "agents", name+".md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, name+".md"), string(src))
+	}
+	server := &Server{projectRoot: root}
+
+	for name, want := range map[string]string{"diagnostika": "isolation: worktree", "Explore": "disallowedTools: Edit, Write, NotebookEdit"} {
+		body := `{"name":"` + name + `","description":"New","tools":["Read"],"skills":[],"body":"# X\n"}`
+		req := httptest.NewRequest(http.MethodPut, "/api/agents/"+name, strings.NewReader(body))
+		req.SetPathValue("name", name)
+		w := httptest.NewRecorder()
+		server.handleUpdateAgent(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", name, w.Code, w.Body.String())
+		}
+		data, err := os.ReadFile(filepath.Join(dir, name+".md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), want) {
+			t.Errorf("%s: updated file lacks %q:\n%s", name, want, data)
+		}
+	}
+}

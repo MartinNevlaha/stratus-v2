@@ -2,7 +2,7 @@
 name: explain-architecture
 description: "Explain the architecture of the project or a specific component. Read-only — consults docs and code, never modifies."
 context: fork
-agent: delivery-system-architect
+agent: navrh-a-plan
 ---
 
 # Explain Architecture
@@ -32,7 +32,7 @@ Explain the architectural concept of "$ARGUMENTS".
 5. **Highlight risks and constraints**
    - Known limitations of this design
    - Things that must stay true for the design to hold
-   - Areas under active evolution
+   - Areas under active development
 
 ## Output Format
 
