@@ -274,6 +274,30 @@ func TestHandleOpenPermission(t *testing.T) {
 	}
 }
 
+func TestHandleOpenPermission_AnnotatesFlow(t *testing.T) {
+	s, h := waitsTestServer(t)
+	f, err := s.flows.Start(flow.StartInput{Title: "Add search", Reason: "r", SessionID: "s1", Steps: []string{"plan"}})
+	if err != nil {
+		t.Fatalf("start flow: %v", err)
+	}
+	for _, session := range []string{"s1", "other"} {
+		body := `{"session_id":"` + session + `","tool_name":"Bash","detail":"ls"}`
+		if w := doWait(h, "POST", "/api/waits/permissions", body); w.Code != http.StatusCreated {
+			t.Fatalf("open permission = %d %s", w.Code, w.Body.String())
+		}
+	}
+	list := s.waits.List()
+	if len(list) != 2 {
+		t.Fatalf("waits = %d, want 2", len(list))
+	}
+	if list[0].FlowID != f.ID || list[0].FlowTitle != "Add search" {
+		t.Errorf("flow annotation = %q/%q, want %q/Add search", list[0].FlowID, list[0].FlowTitle, f.ID)
+	}
+	if list[1].FlowID != "" {
+		t.Errorf("permission of a session without a flow got flow %q", list[1].FlowID)
+	}
+}
+
 func TestHandleListWaits(t *testing.T) {
 	_, h := waitsTestServer(t)
 	if got := strings.TrimSpace(doWait(h, "GET", "/api/waits", "").Body.String()); got != `{"waits":[]}` {

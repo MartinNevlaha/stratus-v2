@@ -78,6 +78,22 @@ func (s *Server) closeWaitsForEvent(event, sessionID, agentID, toolName string) 
 	}
 }
 
+// annotateWithFlow records the session's running flow (id and title) on a wait. Best effort:
+// a failed lookup only leaves the wait without a flow.
+func (s *Server) annotateWithFlow(waitID, sessionID string) {
+	if s.flows == nil {
+		return
+	}
+	f, err := s.flows.RunningForSession(sessionID)
+	if err != nil {
+		log.Printf("waits: flow of session %s: %v", sessionID, err)
+		return
+	}
+	if f != nil {
+		s.waits.Annotate(waitID, f.ID, f.Title)
+	}
+}
+
 // GET /api/waits
 func (s *Server) handleListWaits(w http.ResponseWriter, r *http.Request) {
 	json200(w, map[string]any{"waits": s.openWaits()})
@@ -113,14 +129,7 @@ func (s *Server) handleOpenQuestion(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, "open question failed")
 		return
 	}
-	if s.flows != nil {
-		f, err := s.flows.RunningForSession(in.SessionID)
-		if err != nil {
-			log.Printf("waits: flow of session %s: %v", in.SessionID, err)
-		} else if f != nil {
-			s.waits.Annotate(wait.ID, f.ID, f.Title)
-		}
-	}
+	s.annotateWithFlow(wait.ID, in.SessionID)
 	w.WriteHeader(http.StatusCreated)
 	json200(w, map[string]any{"id": wait.ID, "hold": hold, "wait_seconds": waitSeconds})
 }
@@ -148,6 +157,7 @@ func (s *Server) handleOpenPermission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wait := s.waits.OpenPermission(in.SessionID, in.AgentID, in.TerminalID, in.ToolName, in.Detail)
+	s.annotateWithFlow(wait.ID, in.SessionID)
 	w.WriteHeader(http.StatusCreated)
 	json200(w, map[string]any{"id": wait.ID})
 }

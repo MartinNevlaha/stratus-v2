@@ -429,3 +429,45 @@ func TestAgentActivity_PermissionRequestOpensWait(t *testing.T) {
 		t.Errorf("body = %v", b)
 	}
 }
+
+func TestToolSummary_UsesSummaryInputWhenNothingMoreSpecific(t *testing.T) {
+	got := toolSummary(HookEvent{ToolName: "mcp__stratus__flow_approve",
+		ToolInput: map[string]any{"flow_id": "f1", "summary": "Add a retry to the uploader"}})
+	if got != "Add a retry to the uploader" {
+		t.Errorf("toolSummary = %q, want the summary input", got)
+	}
+	got = toolSummary(HookEvent{ToolName: "Bash",
+		ToolInput: map[string]any{"command": "ls", "summary": "ignored"}})
+	if got != "ls" {
+		t.Errorf("toolSummary = %q, want the more specific command", got)
+	}
+	long := strings.Repeat("x", maxToolSummary+40)
+	got = toolSummary(HookEvent{ToolInput: map[string]any{"summary": long}})
+	if len(got) != maxToolSummary {
+		t.Errorf("summary length = %d, want it cut to %d", len(got), maxToolSummary)
+	}
+}
+
+func TestAgentActivity_PermissionRequestForAskUserQuestionOpensNoWait(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+
+	d := AgentActivity(HookEvent{
+		HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "AskUserQuestion",
+		ToolInput: map[string]any{"questions": []any{}},
+	})
+	if !d.Continue {
+		t.Errorf("decision = %+v, want allow", d)
+	}
+	if len(paths) != 0 {
+		t.Errorf("posts = %v, want none: the question has its own wait", paths)
+	}
+}

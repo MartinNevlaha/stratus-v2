@@ -24,7 +24,8 @@ func AgentActivity(event HookEvent) Decision {
 	if payload, ok := sessionEvent(event, os.Getenv("STRATUS_TERMINAL_ID")); ok {
 		postJSON(client, "/api/claude-sessions/events", payload)
 	}
-	if event.HookEventName == "PermissionRequest" && event.SessionID != "" {
+	// AskUserQuestion is asked through its own wait (PreToolUse); a permission card would duplicate it.
+	if event.HookEventName == "PermissionRequest" && event.SessionID != "" && event.ToolName != "AskUserQuestion" {
 		postJSON(client, "/api/waits/permissions", map[string]any{
 			"session_id": event.SessionID, "agent_id": event.AgentID, "terminal_id": os.Getenv("STRATUS_TERMINAL_ID"),
 			"tool_name": event.ToolName, "detail": toolSummary(event),
@@ -185,7 +186,7 @@ func notificationMeansWaiting(t string) bool {
 
 // toolSummary is a short human-readable description of what a tool call touched.
 func toolSummary(event HookEvent) string {
-	for _, key := range []string{"file_path", "notebook_path", "command", "pattern", "path", "query", "url"} {
+	for _, key := range []string{"file_path", "notebook_path", "command", "pattern", "path", "query", "url", "summary"} {
 		if v, _ := event.ToolInput[key].(string); v != "" {
 			if len(v) > maxToolSummary {
 				return v[:maxToolSummary]
