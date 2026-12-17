@@ -17,12 +17,20 @@
 # dashboard (a raw WebSocket client) and answered through the API, the same question without a
 # dashboard handed back to the terminal, and a permission request opened and closed by hooks.
 #
+# Stage 4a: the roles table (GET/PUT /api/roles, the project layer), rule 1 (the agent_guard hook),
+# rule 2 (phase_guard for kontrola) and rule 3 (release_guard: ask in the terminal, a hold released
+# through the API, a hold with no dashboard window). The global roles table lives in the temp dir
+# (XDG_CONFIG_HOME), and the `stratus serve` processes of the machine are listed before and after
+# to show that none of them was touched.
+#
 # Needs bash, curl, jq and go. Touches nothing but its own temp dir and the server it starts.
 # Usage: bash scripts/flow-smoke.sh   (prints OK on success, exits non-zero on the first failure)
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
+# the servers of the machine, to prove at the end that this script left them alone
+serves_before=$(pgrep -f 'stratus serve' | sort -n || true)
 server_pid=""
 ws_pid=""
 cleanup() {
@@ -78,13 +86,13 @@ go build -C "$repo" -o "$work/stratus" ./cmd/stratus
 # A clean environment: no Claude Code session variables, no port of another server, and a PATH
 # without docker (and without vexor) so this server never touches the shared speech-to-text
 # container of the machine.
-mkdir -p "$work/nobin"
+mkdir -p "$work/nobin" "$work/config"
 clean_env() {
-	env -i PATH="$work/nobin" HOME="${HOME:-$work}" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" "$@"
+	env -i PATH="$work/nobin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" "$@"
 }
 
 # exec, so that $! is the server itself and not a wrapper shell that the kill would miss
-(cd "$proj" && exec env -i PATH="$work/nobin" HOME="${HOME:-$work}" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" \
+(cd "$proj" && exec env -i PATH="$work/nobin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" \
 	"$work/stratus" serve >"$work/server.log" 2>&1) &
 server_pid=$!
 
@@ -244,12 +252,14 @@ post_tool_event() { # post_tool_event <tool> <input json>
 		'{session_id:$s, cwd:$c, hook_event_name:"PostToolUse", tool_name:$t, tool_input:$i}'
 }
 run_ask_hook() { # run_ask_hook <output file>: the real ask_question hook, bounded by a timeout
-	(cd "$proj" && ask_event | timeout 30 env -i PATH="$work/nobin" HOME="${HOME:-$work}" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" \
+	(cd "$proj" && ask_event | timeout 30 env -i PATH="$work/nobin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" \
 		"$work/stratus" hook ask_question >"$1")
 }
 
-# a dashboard client: a raw WebSocket upgrade on /api/ws, kept open until killed by its PID
-python3 -I -c '
+# start_ws: a dashboard client, a raw WebSocket upgrade on /api/ws, kept open until killed by ws_pid
+start_ws() {
+	rm -f "$work/ws.ready"
+	python3 -I -c '
 import socket, sys, time
 s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
 s.sendall(("GET /api/ws HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -259,13 +269,20 @@ if b" 101 " not in s.recv(4096).split(b"\r\n")[0] + b" ":
 open(sys.argv[2], "w").close()  # the upgrade went through: the server counts this client
 time.sleep(300)
 ' "$port" "$work/ws.ready" &
-ws_pid=$!
-for _ in $(seq 1 25); do
-	[ -f "$work/ws.ready" ] && break
-	kill -0 "$ws_pid" 2>/dev/null || fail "the WebSocket client exited before the upgrade"
-	sleep 0.2
-done
-[ -f "$work/ws.ready" ] || fail "the WebSocket client did not connect within 5 s"
+	ws_pid=$!
+	for _ in $(seq 1 25); do
+		[ -f "$work/ws.ready" ] && break
+		kill -0 "$ws_pid" 2>/dev/null || fail "the WebSocket client exited before the upgrade"
+		sleep 0.2
+	done
+	[ -f "$work/ws.ready" ] || fail "the WebSocket client did not connect within 5 s"
+}
+stop_ws() {
+	kill "$ws_pid" 2>/dev/null || true
+	wait "$ws_pid" 2>/dev/null || true
+	ws_pid=""
+}
+start_ws
 
 # the held question: the hook runs in the background, the "dashboard" answers through the API
 run_ask_hook "$work/ask1.out" &
@@ -288,9 +305,7 @@ jq -e '.hookSpecificOutput.permissionDecision == "allow" and .hookSpecificOutput
 	"$work/ask1.out" >/dev/null || fail "the hook did not hand the answer to Claude Code" "$(cat "$work/ask1.out")"
 
 # no dashboard: the question goes back to the terminal at once
-kill "$ws_pid" 2>/dev/null || true
-wait "$ws_pid" 2>/dev/null || true
-ws_pid=""
+stop_ws
 started_at=$(date +%s%N)
 run_ask_hook "$work/ask2.out" || fail "the ask_question hook failed without a dashboard" "$(cat "$work/ask2.out")"
 elapsed_ms=$((($(date +%s%N) - started_at) / 1000000))
@@ -316,5 +331,112 @@ hook "$(post_tool_event Bash "$(jq -nc --arg m "$perm_cmd" '{command:$m}')")"
 sleep 0.3
 list=$(waits_json) || fail "GET /api/waits failed"
 jq -e '.waits | length == 0' <<<"$list" >/dev/null || fail "the permission wait stayed open after the tool call" "$list"
+
+# stage 4a: the roles table
+roles=$(curl -sf "$api/api/roles") || fail "GET /api/roles failed"
+jq -e '(.table.agents | keys | length) == 4 and (.table.lead.model != "")' <<<"$roles" >/dev/null ||
+	fail "GET /api/roles has no 4 roles and the lead" "$roles"
+put_roles() { # put_roles <scope> <json>: the status code, the body in resp.json
+	curl -s -o "$work/resp.json" -w '%{http_code}' -X PUT "$api/api/roles?scope=$1" -H 'Content-Type: application/json' -d "$2"
+}
+code=$(put_roles project '{"agents":{"implement":{"hard":{"model":"sonnet","effort":"bogus"}}}}')
+[ "$code" = 400 ] || fail "PUT /api/roles with an invalid effort answered $code, want 400" "$(cat "$work/resp.json")"
+code=$(put_roles project '{"agents":{"implement":{"hard":{"model":"sonnet","effort":"max"}}}}')
+[ "$code" = 200 ] || fail "PUT /api/roles scope=project answered $code" "$(cat "$work/resp.json")"
+roles=$(curl -sf "$api/api/roles") || fail "GET /api/roles failed"
+jq -e '.sources["implement.hard"] == "project" and .table.agents.implement.hard.effort == "max" and .sources["review.hard"] == "default"' \
+	<<<"$roles" >/dev/null || fail "GET /api/roles does not show implement.hard from the project" "$roles"
+[ ! -e "$work/config/stratus/roles.json" ] || fail "a project save wrote the global roles file"
+
+# run_hook <name> <payload>: the real hook from the project directory; sets hook_rc, hook_out, hook_err
+run_hook() {
+	hook_rc=0
+	(cd "$proj" && printf '%s' "$2" | timeout 30 env -i PATH="$work/nobin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" \
+		STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" "$work/stratus" hook "$1" >"$work/hook.out" 2>"$work/hook.err") || hook_rc=$?
+	hook_out=$(cat "$work/hook.out")
+	hook_err=$(cat "$work/hook.err")
+}
+expect_block() { # expect_block <what> <text the reason must contain>
+	[ "$hook_rc" = 2 ] || fail "$1: exit $hook_rc, want 2" "$hook_out $hook_err"
+	grep -qF -- "$2" <<<"$hook_err" || fail "$1: the reason lacks \"$2\"" "$hook_err"
+}
+expect_allow() { # expect_allow <what>
+	[ "$hook_rc" = 0 ] || fail "$1: exit $hook_rc, want 0" "$hook_out $hook_err"
+	jq -e '.continue == true' <<<"$hook_out" >/dev/null || fail "$1: no {\"continue\":true}" "$hook_out"
+}
+
+# rule 1: agent_guard
+asession="$session-a"
+agent_event() { # agent_event <subagent_type> <prompt> <model> <effort>
+	jq -nc --arg s "$asession" --arg c "$proj" --arg a "$1" --arg p "$2" --arg m "$3" --arg e "$4" \
+		'{session_id:$s, cwd:$c, hook_event_name:"PreToolUse", tool_name:"Agent", tool_use_id:"toolu_smoke",
+		  tool_input:{subagent_type:$a, description:"smoke", prompt:$p, model:$m, effort:$e}}'
+}
+run_hook agent_guard "$(agent_event implementacia $'Do the task.\nStratus: difficulty normal' sonnet medium)"
+expect_block "implementacia without a flow" "Implementácia beží len vo flow so schváleným plánom."
+run_hook agent_guard "$(agent_event kontrola $'Review it.\nStratus: difficulty hard' opus high)"
+expect_allow "kontrola, hard, opus high"
+run_hook agent_guard "$(agent_event kontrola $'Review it.\nStratus: difficulty hard' sonnet high)"
+expect_block "kontrola, hard, sonnet high" "model opus, úroveň high"
+run_hook agent_guard '{not json'
+expect_block "agent_guard with malformed stdin" "nedá prečítať"
+
+# rule 3: release_guard
+rsession="$session-r"
+bash_pre_event() { # bash_pre_event <command> <permission mode>
+	jq -nc --arg s "$rsession" --arg c "$proj" --arg m "$1" --arg p "$2" \
+		'{session_id:$s, cwd:$c, hook_event_name:"PreToolUse", tool_name:"Bash", permission_mode:$p, tool_input:{command:$m}}'
+}
+run_hook release_guard "$(bash_pre_event 'git push' default)"
+[ "$hook_rc" = 0 ] || fail "release_guard git push in default mode: exit $hook_rc" "$hook_out $hook_err"
+jq -e '.hookSpecificOutput.permissionDecision == "ask"' <<<"$hook_out" >/dev/null ||
+	fail "git push in default mode is not an ask" "$hook_out"
+run_hook release_guard "$(bash_pre_event 'echo "git push"' default)"
+expect_allow "echo \"git push\""
+
+# bypass mode with a dashboard: a release wait the "window" decides through the API
+start_ws
+(cd "$proj" && bash_pre_event 'git push' bypassPermissions | timeout 30 env -i PATH="$work/nobin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" \
+	STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" "$work/stratus" hook release_guard >"$work/rel1.out" 2>"$work/rel1.err") &
+hook_pid=$!
+wait_id=""
+for _ in $(seq 1 25); do
+	wait_id=$(waits_json | jq -r '[.waits[] | select(.kind == "release" and .state == "held")] | first | .id // empty') || true
+	[ -n "$wait_id" ] && break
+	sleep 0.2
+done
+if [ -z "$wait_id" ]; then
+	kill "$hook_pid" 2>/dev/null || true
+	fail "no held release wait within 5 s" "$(waits_json || true)"
+fi
+code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/waits/$wait_id/decide" \
+	-H 'Content-Type: application/json' -d '{"decision":"once"}')
+[ "$code" = 200 ] || { kill "$hook_pid" 2>/dev/null || true; fail "POST decide answered $code" "$(cat "$work/resp.json")"; }
+hook_rc=0
+wait "$hook_pid" || hook_rc=$?
+[ "$hook_rc" = 0 ] || fail "the release hold ended with exit $hook_rc after once" "$(cat "$work/rel1.out" "$work/rel1.err")"
+jq -e '.hookSpecificOutput.permissionDecision == "allow"' "$work/rel1.out" >/dev/null ||
+	fail "the release hold did not allow after once" "$(cat "$work/rel1.out")"
+
+# bypass mode without a dashboard: the hold is released after about a second and blocks
+stop_ws
+started_at=$(date +%s%N)
+run_hook release_guard "$(bash_pre_event 'git push' bypassPermissions)"
+elapsed_ms=$((($(date +%s%N) - started_at) / 1000000))
+expect_block "git push in bypass mode without a window" "okno Stratusu nie je otvorené"
+[ "$elapsed_ms" -lt 5000 ] || fail "the release hold without a window took $elapsed_ms ms, want under 5000"
+list=$(waits_json) || fail "GET /api/waits failed"
+jq -e '[.waits[] | select(.kind == "release" and .state == "held")] | length == 0' <<<"$list" >/dev/null ||
+	fail "a release wait stayed held after its hook ended" "$list"
+
+# rule 2: phase_guard, kontrola writes nothing
+run_hook phase_guard "$(jq -nc --arg s "$asession" --arg c "$proj" \
+	'{session_id:$s, cwd:$c, hook_event_name:"PreToolUse", tool_name:"Write", agent_type:"kontrola", agent_id:"agent-smoke",
+	  tool_input:{file_path:($c + "/note.md"), content:"x"}}')"
+expect_block "kontrola writes a file" "Kontrola nič nezapisuje."
+
+# no server of the machine was stopped, signalled or started by this script
+serves_after=$(pgrep -f 'stratus serve' | grep -vx "$server_pid" | sort -n || true)
+[ "$serves_before" = "$serves_after" ] || fail "the stratus serve processes changed: before [$serves_before], after [$serves_after]"
 
 echo OK
