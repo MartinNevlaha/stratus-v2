@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -26,7 +27,12 @@ const (
 	superpowersCacheTTL   = 6 * time.Hour
 	superpowersRetryAfter = time.Minute // how long a failed GitHub lookup is not repeated
 	superpowersCmdTimeout = 5 * time.Minute
+	// superpowersWaitDelay bounds the wait for descendants (git, ...) that keep the output pipe open
+	// after the claude process was killed.
+	superpowersWaitDelay = 10 * time.Second
 )
+
+var marketplaceNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // superpowersInstall is one installation of the Superpowers plugin from
 // ~/.claude/plugins/installed_plugins.json. MarketplaceOffers and MarketplaceBehind
@@ -265,8 +271,9 @@ func (s *Server) runSuperpowersUpdate(installs []superpowersInstall) {
 		if len(failures) > 0 {
 			done["error"] = strings.Join(failures, "; ")
 		}
-		s.hub.BroadcastJSON("superpowers_update", done)
+		// Release first: a client that reloads on done must not see the update still running.
 		s.superpowersUpdating.Store(false)
+		s.hub.BroadcastJSON("superpowers_update", done)
 	}()
 	say := func(msg string) { s.hub.BroadcastJSON("superpowers_update", map[string]any{"msg": msg}) }
 
@@ -294,27 +301,49 @@ func (s *Server) runSuperpowersUpdate(installs []superpowersInstall) {
 		}
 	}
 
-	seen := map[string]bool{}
+	var runnable []superpowersInstall
 	for _, in := range installs {
+		switch {
+		case in.Scope != "user" && in.Scope != "project" && in.Scope != "local":
+			say(fmt.Sprintf("Preskakujem inštaláciu s neznámym rozsahom %q.", in.Scope))
+			log.Printf("superpowers: skip install with scope %q", in.Scope)
+		case !marketplaceNameRE.MatchString(in.Marketplace):
+			say(fmt.Sprintf("Preskakujem marketplace s neplatným názvom %q.", in.Marketplace))
+			log.Printf("superpowers: skip marketplace %q", in.Marketplace)
+		default:
+			runnable = append(runnable, in)
+		}
+	}
+
+	seen := map[string]bool{}
+	for _, in := range runnable {
 		if !seen[in.Marketplace] {
 			seen[in.Marketplace] = true
 			step([]string{"plugin", "marketplace", "update", in.Marketplace}, "")
 		}
 	}
-	for _, in := range installs {
-		dir := ""
-		if in.Scope == "project" {
-			dir = in.ProjectPath
+	for _, in := range runnable {
+		if in.Scope != "user" && in.ProjectPath == "" {
+			failures = append(failures, fmt.Sprintf("%s scope install of %s has no project path", in.Scope, in.Marketplace))
+			say(fmt.Sprintf("Inštalácia (%s, %s) nemá cestu projektu, preskakujem.", in.Scope, in.Marketplace))
+			continue
 		}
-		step([]string{"plugin", "update", superpowersPluginKey + in.Marketplace, "--scope", in.Scope, "--json"}, dir)
+		step([]string{"plugin", "update", superpowersPluginKey + in.Marketplace, "--scope", in.Scope, "--json"}, in.ProjectPath)
 	}
 }
 
 // runClaudeCommand runs the claude binary and passes each line of its output to onLine.
 func runClaudeCommand(name string, args []string, dir string, onLine func(string)) error {
-	ctx, cancel := context.WithTimeout(context.Background(), superpowersCmdTimeout)
+	return runClaudeCommandLimited(superpowersCmdTimeout, superpowersWaitDelay, name, args, dir, onLine)
+}
+
+// runClaudeCommandLimited kills the command after timeout and gives up on output still held open by
+// its descendants waitDelay later, so a hung update cannot keep the update lock forever.
+func runClaudeCommandLimited(timeout, waitDelay time.Duration, name string, args []string, dir string, onLine func(string)) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = waitDelay
 	cmd.Dir = dir
 	cmd.Env = claudeUpdateEnv(os.Environ())
 	pr, pw := io.Pipe()

@@ -106,3 +106,43 @@ it('should show the error when the update ends with one', async () => {
     expect(target.textContent).not.toContain('Reštartuj relácie Claude')
   } finally { await cleanup() }
 })
+
+it('should enable the button again when a reload says no update is running, even without a done event', async () => {
+  getSuperpowers.mockResolvedValueOnce(status({ updating: true }))
+  getSuperpowers.mockResolvedValue(status({ updating: false }))
+  const { target, cleanup } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Aktualizujem…'))
+    expect(target.querySelector('button')?.disabled).toBe(true)
+
+    emit({ type: 'connected' })
+    await vi.waitFor(() => expect(target.querySelector('button')?.textContent).toContain('Aktualizovať'))
+    expect(target.querySelector('button')?.disabled).toBe(false)
+  } finally { await cleanup() }
+})
+
+it('should ignore a load that started before the update when it answers late', async () => {
+  let release!: (s: SuperpowersStatus) => void
+  getSuperpowers.mockResolvedValueOnce(status())
+  getSuperpowers.mockReturnValueOnce(new Promise<SuperpowersStatus>((r) => { release = r }))
+  updateSuperpowers.mockResolvedValue({ accepted: true })
+  const { target, cleanup } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('button:not(:disabled)')).not.toBeNull())
+    emit({ type: 'connected' }) // a load is now in flight
+    const button = [...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Aktualizovať'))!
+    button.click()
+    await vi.waitFor(() => expect(updateSuperpowers).toHaveBeenCalled())
+    release(status({ updating: false })) // answers late, from before the update started
+    await new Promise((r) => setTimeout(r, 20))
+    expect(target.querySelector('button')?.textContent).toContain('Aktualizujem…')
+  } finally { await cleanup() }
+})
+
+it('should label a local install with its project path', async () => {
+  getSuperpowers.mockResolvedValue(status({ installed: [{ ...install, scope: 'local', project_path: '/home/me/app' }] }))
+  const { target, cleanup } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('lokálne /home/me/app'))
+  } finally { await cleanup() }
+})

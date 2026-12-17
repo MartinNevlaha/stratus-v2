@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -459,5 +460,136 @@ func TestRunClaudeCommand_StreamsOutputAndReportsExit(t *testing.T) {
 	}
 	if strings.Join(lines, ",") != "one,two" {
 		t.Errorf("lines = %v, want one,two", lines)
+	}
+}
+
+func TestRunClaudeCommandLimited_ReturnsWhenDescendantHoldsOutput(t *testing.T) {
+	start := time.Now()
+	err := runClaudeCommandLimited(200*time.Millisecond, 200*time.Millisecond, "sh",
+		[]string{"-c", "sleep 5 & sleep 5"}, t.TempDir(), func(string) {})
+	if err == nil {
+		t.Error("want an error for a command that was killed")
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("took %v, want the timeout plus the wait delay (well under the 5 s the descendant sleeps)", took)
+	}
+}
+
+func TestSuperpowersUpdate_ReleasesLockBeforeDone(t *testing.T) {
+	home := t.TempDir()
+	writeInstalled(t, home, `{"plugins": {"superpowers@m": [{"scope": "user", "version": "7.0.2"}]}}`)
+	s := spServer(t, home, "")
+	s.lookClaude = func() (string, error) { return "/bin/claude", nil }
+	gh, _ := fakeGitHub(t, 500, "")
+	s.superpowersReleaseURL = gh.URL
+	ch := hubTap(s.hub)
+
+	// The last command takes the hub's lock and keeps it, so the done broadcast cannot go out
+	// until the test lets it. The guard must already be released by then.
+	var held atomic.Bool
+	unlock := func() {
+		if held.CompareAndSwap(true, false) {
+			s.hub.mu.Unlock()
+		}
+	}
+	s.runCommand = func(name string, args []string, dir string, onLine func(string)) error {
+		if args[1] == "update" {
+			s.hub.mu.Lock()
+			held.Store(true)
+		}
+		return nil
+	}
+	t.Cleanup(unlock)
+
+	postUpdate(s)
+	deadline := time.Now().Add(2 * time.Second)
+	for getStatus(t, s).Updating {
+		if time.Now().After(deadline) {
+			t.Fatal("status.updating still true while the done broadcast is pending")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	unlock()
+	waitDone(t, ch)
+}
+
+func TestReadSuperpowersInstalls_LocalScope(t *testing.T) {
+	home := t.TempDir()
+	writeInstalled(t, home, `{"plugins": {"superpowers@m": [{"scope": "local", "projectPath": "/p", "version": "7.1.0"}]}}`)
+	got, err := readSuperpowersInstalls(home)
+	if err != nil || len(got) != 1 || got[0].Scope != "local" || got[0].ProjectPath != "/p" {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+func runUpdateFor(t *testing.T, installed string) (calls []string, msgs []map[string]any) {
+	t.Helper()
+	home := t.TempDir()
+	writeInstalled(t, home, installed)
+	rec := &spRecorder{}
+	s := spServer(t, home, "")
+	s.lookClaude = func() (string, error) { return "/bin/claude", nil }
+	s.runCommand = rec.run
+	ch := hubTap(s.hub)
+	postUpdate(s)
+	msgs = waitDone(t, ch)
+	return rec.snapshot(), msgs
+}
+
+func allText(msgs []map[string]any) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		fmt.Fprintf(&b, "%v\n", m)
+	}
+	return b.String()
+}
+
+func TestSuperpowersUpdate_LocalScopeRunsInProjectDir(t *testing.T) {
+	calls, msgs := runUpdateFor(t, `{"plugins": {"superpowers@m": [{"scope": "local", "projectPath": "/home/me/app", "version": "7.1.0"}]}}`)
+	want := []string{
+		"/bin/claude plugin marketplace update m ",
+		"/bin/claude plugin update superpowers@m --scope local --json /home/me/app",
+	}
+	if strings.Join(calls, "|") != strings.Join(want, "|") {
+		t.Errorf("calls = %q, want %q", calls, want)
+	}
+	if _, hasErr := msgs[len(msgs)-1]["error"]; hasErr {
+		t.Errorf("unexpected error: %v", msgs[len(msgs)-1])
+	}
+}
+
+func TestSuperpowersUpdate_SkipsUnknownScope(t *testing.T) {
+	calls, msgs := runUpdateFor(t, `{"plugins": {"superpowers@m": [{"scope": "managed", "version": "7.1.0"}]}}`)
+	if len(calls) != 0 {
+		t.Errorf("calls = %q, want none", calls)
+	}
+	if !strings.Contains(allText(msgs), "managed") {
+		t.Errorf("no log line naming the skipped scope: %v", msgs)
+	}
+}
+
+func TestSuperpowersUpdate_SkipsInvalidMarketplaceName(t *testing.T) {
+	calls, msgs := runUpdateFor(t, `{"plugins": {"superpowers@--evil flag": [{"scope": "user", "version": "7.1.0"}], "superpowers@ok": [{"scope": "user", "version": "7.1.0"}]}}`)
+	want := []string{
+		"/bin/claude plugin marketplace update ok ",
+		"/bin/claude plugin update superpowers@ok --scope user --json ",
+	}
+	if strings.Join(calls, "|") != strings.Join(want, "|") {
+		t.Errorf("calls = %q, want %q", calls, want)
+	}
+	if !strings.Contains(allText(msgs), "--evil flag") {
+		t.Errorf("no log line naming the skipped marketplace: %v", msgs)
+	}
+}
+
+func TestSuperpowersUpdate_ProjectWithoutPathFails(t *testing.T) {
+	calls, msgs := runUpdateFor(t, `{"plugins": {"superpowers@m": [{"scope": "project", "version": "7.1.0"}]}}`)
+	for _, c := range calls {
+		if strings.Contains(c, "plugin update") {
+			t.Errorf("must not run an update without a project path: %q", calls)
+		}
+	}
+	if e, _ := msgs[len(msgs)-1]["error"].(string); !strings.Contains(e, "no project path") {
+		t.Errorf("done = %v, want an error about the missing path", msgs[len(msgs)-1])
 	}
 }

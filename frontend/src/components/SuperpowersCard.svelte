@@ -22,7 +22,7 @@
       const res = await getSuperpowers()
       if (mine !== latestLoad) return
       status = res
-      updating = updating || res.updating
+      updating = res.updating
       loadError = null
     } catch (e) {
       if (mine !== latestLoad) return
@@ -31,6 +31,8 @@
   }
 
   async function update() {
+    // Drop loads still in flight: they started before this update and would report it as not running.
+    latestLoad++
     updating = true
     finished = false
     updateError = null
@@ -69,7 +71,8 @@
     }
   })
 
-  const where = (i: SuperpowersInstall) => (i.scope === 'project' ? `projekt ${i.project_path}` : 'používateľ')
+  const where = (i: SuperpowersInstall) =>
+    i.scope === 'project' ? `projekt ${i.project_path}` : i.scope === 'local' ? `lokálne ${i.project_path}` : 'používateľ'
 
   let unverified = $derived(
     status ? status.installed.some((i) => !status!.verified.includes(i.version)) : false,
