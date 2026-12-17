@@ -221,3 +221,81 @@ func TestHandleSessionEvent_UnknownEventClosesNothing(t *testing.T) {
 		t.Fatalf("waits = %d, want 1 kept", n)
 	}
 }
+
+func TestHandleSessionEvent_SubagentStopClosesThatAgentsWaits(t *testing.T) {
+	s := waitsSessionsServer(t)
+	openWaitQuestion(t, s, "s1", "")
+	s.waits.OpenPermission("s1", "a1", "t1", "Bash", "ls")
+	keepAgent := s.waits.OpenPermission("s1", "a2", "t1", "Bash", "pwd")
+	openWaitQuestion(t, s, "s2", "a1")
+
+	if w := postSessionEvent(s, `{"event":"subagent_stop","session_id":"s1","agent_id":"a1"}`); w.Code != http.StatusOK {
+		t.Fatalf("code = %d %s", w.Code, w.Body.String())
+	}
+	var got []string
+	for _, w := range s.waits.List() {
+		got = append(got, w.SessionID+"/"+w.AgentID)
+	}
+	if len(got) != 3 {
+		t.Fatalf("waits after subagent_stop = %v, want the main agent's, a2's and the other session's", got)
+	}
+	for _, w := range s.waits.List() {
+		if w.SessionID == "s1" && w.AgentID == "a1" {
+			t.Errorf("a1's wait left: %+v", w)
+		}
+		if w.ID == keepAgent.ID {
+			return
+		}
+	}
+	t.Error("a2's permission was closed")
+}
+
+func TestHandleSessionEvent_SubagentStopKeepsLeadSessionState(t *testing.T) {
+	s := waitsSessionsServer(t)
+	ch := listenHub(s.hub)
+	const waiting = `{"event":"waiting","session_id":"s1","terminal_id":"t1","waiting_type":"permission_prompt","message":"m"}`
+	if w := postSessionEvent(s, waiting); w.Code != http.StatusOK {
+		t.Fatalf("code = %d", w.Code)
+	}
+	drainHub(ch)
+	before, err := s.db.ListClaudeSessions(time.Now().Add(-time.Hour))
+	if err != nil || len(before) != 1 {
+		t.Fatalf("sessions = %+v, %v", before, err)
+	}
+
+	w := postSessionEvent(s, `{"event":"subagent_stop","session_id":"s1","agent_id":"a1"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d %s", w.Code, w.Body.String())
+	}
+	if got := strings.TrimSpace(w.Body.String()); got != `{"changed":false}` {
+		t.Errorf("body = %s, want changed false", got)
+	}
+	after, err := s.db.ListClaudeSessions(time.Now().Add(-time.Hour))
+	if err != nil || len(after) != 1 {
+		t.Fatalf("sessions = %+v, %v", after, err)
+	}
+	if after[0] != before[0] {
+		t.Errorf("session changed by subagent_stop:\nbefore %+v\nafter  %+v", before[0], after[0])
+	}
+	if msgs := drainHub(ch); len(msgs) != 0 {
+		t.Errorf("broadcast %+v, want none", msgs)
+	}
+}
+
+func TestHandleSessionEvent_SubagentStopWithoutAgentClosesNothing(t *testing.T) {
+	s := waitsSessionsServer(t)
+	openWaitQuestion(t, s, "s1", "")
+	if w := postSessionEvent(s, `{"event":"subagent_stop","session_id":"s1"}`); w.Code != http.StatusOK {
+		t.Fatalf("code = %d %s", w.Code, w.Body.String())
+	}
+	if n := len(s.waits.List()); n != 1 {
+		t.Fatalf("waits = %d, want the main agent's question kept", n)
+	}
+}
+
+func TestHandleSessionEvent_SubagentStopRequiresSessionID(t *testing.T) {
+	s := waitsSessionsServer(t)
+	if w := postSessionEvent(s, `{"event":"subagent_stop","agent_id":"a1"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400", w.Code)
+	}
+}

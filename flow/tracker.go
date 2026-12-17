@@ -435,6 +435,7 @@ func (t *Tracker) resolve(o Observation, paths []string, at string) (*Flow, stri
 		if err := t.attach(f, o.SessionID); err != nil {
 			return nil, "", err
 		}
+		delete(t.pre, o.SessionID) // the flow now owns what the session does; nothing is left to carry over
 		return f, row.StateJSON, nil
 	}
 

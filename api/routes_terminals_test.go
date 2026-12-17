@@ -20,6 +20,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
+	"github.com/MartinNevlaha/stratus-v2/waits"
 )
 
 // fakeTerminals is a terminalControl that starts nothing and records the options.
@@ -515,5 +516,29 @@ func TestNewServer_ReconcilesSessionsWithLiveTerminals(t *testing.T) {
 	}
 	if len(left) != 1 || left[0].SessionID != "free" {
 		t.Fatalf("sessions = %+v, want only the unbound one", left)
+	}
+}
+
+func TestOnTerminalExit_ClosesItsWaits(t *testing.T) {
+	s, _ := newTerminalsServer(t, "/p/shop")
+	s.waits = waits.NewStore(time.Now)
+	now := time.Now()
+	for _, ev := range []db.SessionEvent{
+		{Event: db.SessionEventPrompt, SessionID: "s1", TerminalID: "t1"},
+		{Event: db.SessionEventPrompt, SessionID: "s2", TerminalID: "t2"},
+	} {
+		if _, _, err := s.db.ApplySessionEvent(ev, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.waits.OpenPermission("s1", "", "t1", "Bash", "ls")        // by session and terminal
+	s.waits.OpenPermission("gone", "ag", "t1", "Bash", "pwd")   // by terminal only
+	keep := s.waits.OpenPermission("s2", "", "t2", "Bash", "x") // another terminal
+
+	s.onTerminalExit("t1")
+
+	list := s.waits.List()
+	if len(list) != 1 || list[0].ID != keep.ID {
+		t.Fatalf("waits after terminal exit = %+v, want only the other terminal's", list)
 	}
 }

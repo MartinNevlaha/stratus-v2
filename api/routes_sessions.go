@@ -11,6 +11,9 @@ const (
 	sessionEventBodyLimit = 64 << 10
 	sessionIDMaxBytes     = 200
 	sessionListWindow     = 24 * time.Hour
+
+	// eventSubagentStop is a session event only for the waits: it never reaches the session row.
+	eventSubagentStop = "subagent_stop"
 )
 
 // sessionEventInput is posted by the Claude Code hooks.
@@ -35,7 +38,7 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
 		return
 	}
-	if !db.ValidSessionEvent(in.Event) {
+	if in.Event != eventSubagentStop && !db.ValidSessionEvent(in.Event) {
 		jsonErr(w, http.StatusBadRequest, "unknown event")
 		return
 	}
@@ -45,6 +48,12 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(in.SessionID) > sessionIDMaxBytes {
 		jsonErr(w, http.StatusBadRequest, "session_id is too long")
+		return
+	}
+	if in.Event == eventSubagentStop {
+		// A subagent ended: what it still waited for is over. The lead session's state is untouched.
+		s.closeWaitsForEvent(in.Event, in.SessionID, in.AgentID, "")
+		json200(w, map[string]any{"changed": false})
 		return
 	}
 	session, changed, err := s.db.ApplySessionEvent(db.SessionEvent{

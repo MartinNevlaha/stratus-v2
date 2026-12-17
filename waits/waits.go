@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -97,6 +98,7 @@ type Store struct {
 	entries  map[string]*entry
 	seq      uint64
 	onChange func()
+	awaiting atomic.Int32 // Awaits that have registered with an entry; tests wait on it
 }
 
 // NewStore returns an empty store. now supplies the clock for ids and CreatedAt.
@@ -300,6 +302,7 @@ func (s *Store) Await(ctx context.Context, id string, timeout time.Duration) (Re
 		s.mu.Unlock()
 		return Result{Released: true}, nil
 	}
+	s.awaiting.Add(1) // under the lock: a close after this point finds the Await registered
 	s.mu.Unlock()
 
 	timer := time.NewTimer(timeout)
@@ -380,6 +383,23 @@ func (s *Store) CloseTurn(sessionID string) {
 // CloseSession closes all of the session's waits.
 func (s *Store) CloseSession(sessionID string) {
 	s.closeWhere(func(w Wait) bool { return w.SessionID == sessionID })
+}
+
+// CloseTerminal closes all waits opened from one terminal. An empty id closes nothing.
+func (s *Store) CloseTerminal(terminalID string) {
+	if terminalID == "" {
+		return
+	}
+	s.closeWhere(func(w Wait) bool { return w.TerminalID == terminalID })
+}
+
+// CloseAgent closes the waits of one subagent of a session. The main agent (empty
+// agentID) is not a subagent: its waits end with its turn.
+func (s *Store) CloseAgent(sessionID, agentID string) {
+	if agentID == "" {
+		return
+	}
+	s.closeWhere(func(w Wait) bool { return w.SessionID == sessionID && w.AgentID == agentID })
 }
 
 // closeWhere removes the matching waits and wakes their Awaits with a release.

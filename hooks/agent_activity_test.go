@@ -235,7 +235,7 @@ func TestSessionEvent_MapsHookEvents(t *testing.T) {
 		{"stop failure", HookEvent{HookEventName: "StopFailure"}, "stop_failure", "", "", true},
 		{"session end", HookEvent{HookEventName: "SessionEnd"}, "session_end", "", "", true},
 		{"subagent start", HookEvent{HookEventName: "SubagentStart", AgentID: "a1"}, "subagent_start", "", "", true},
-		{"subagent stop", HookEvent{HookEventName: "SubagentStop", AgentID: "a1"}, "", "", "", false},
+		{"subagent stop", HookEvent{HookEventName: "SubagentStop", AgentID: "a1"}, "subagent_stop", "", "", true},
 		{"unrelated event", HookEvent{HookEventName: "PreCompact"}, "", "", "", false},
 	}
 	for _, tt := range tests {
@@ -382,6 +382,10 @@ func TestSessionEvent_CarriesToolAndAgent(t *testing.T) {
 	}
 	if _, has := got["tool_name"]; has {
 		t.Errorf("payload = %v, only tool events carry tool_name", got)
+	}
+	got, ok = sessionEvent(HookEvent{HookEventName: "SubagentStop", SessionID: "s1", AgentID: "a3"}, "")
+	if !ok || got["event"] != "subagent_stop" || got["agent_id"] != "a3" {
+		t.Errorf("payload = %v, ok %v, want subagent_stop with agent_id a3", got, ok)
 	}
 	if _, ok := sessionEvent(HookEvent{HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "Bash"}, ""); ok {
 		t.Error("PermissionRequest is not a session event")

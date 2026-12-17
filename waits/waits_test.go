@@ -70,6 +70,19 @@ func recv(t *testing.T, ch <-chan awaitOut) awaitOut {
 // waitBlocked gives a started Await goroutine time to block.
 func waitBlocked() { time.Sleep(30 * time.Millisecond) }
 
+// waitAwaiters blocks until n Awaits have registered with the store, so a test
+// can act on a wait knowing its Await is already waiting.
+func waitAwaiters(t *testing.T, s *Store, n int32) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for s.awaiting.Load() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d awaiters registered", s.awaiting.Load(), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func stateOf(t *testing.T, s *Store, id string) string {
 	t.Helper()
 	for _, w := range s.List() {
@@ -407,11 +420,92 @@ func TestStoreCloseSession_ClosesAgentsToo(t *testing.T) {
 	}
 }
 
+func TestStoreCloseTerminal_ClosesOnlyThatTerminal(t *testing.T) {
+	s := newStore()
+	var changes atomic.Int32
+	s.SetOnChange(func() { changes.Add(1) })
+	// mustOpen binds its questions to terminal "term-1".
+	mustOpen(t, s, "s1", "", oneQ("Q1"))
+	s.OpenPermission("s2", "ag", "term-1", "Bash", "x")
+	keepPerm := s.OpenPermission("s3", "", "term-2", "Bash", "y")
+	before := changes.Load()
+	s.CloseTerminal("term-1")
+	l := s.List()
+	if len(l) != 1 || l[0].ID != keepPerm.ID {
+		t.Errorf("List = %+v, want only the wait of term-2", l)
+	}
+	if got := changes.Load() - before; got != 1 {
+		t.Errorf("onChange calls = %d, want 1", got)
+	}
+	s.CloseTerminal("term-1") // nothing left: no change callback
+	if got := changes.Load() - before; got != 1 {
+		t.Errorf("onChange after no-op close = %d, want 1", got)
+	}
+}
+
+func TestStoreCloseTerminal_EmptyIDClosesNothing(t *testing.T) {
+	s := newStore()
+	s.OpenPermission("s", "", "", "Bash", "x")
+	s.CloseTerminal("")
+	if n := len(s.List()); n != 1 {
+		t.Errorf("%d waits left, want 1", n)
+	}
+}
+
+func TestStoreCloseTerminal_WakesHeldAwait(t *testing.T) {
+	s := newStore()
+	w := mustOpen(t, s, "s", "", oneQ("Q"))
+	out := startAwait(context.Background(), s, w.ID, 5*time.Second)
+	waitAwaiters(t, s, 1)
+	s.CloseTerminal("term-1")
+	if o := recv(t, out); o.err != nil || !o.res.Released {
+		t.Errorf("result = %+v err=%v", o.res, o.err)
+	}
+}
+
+func TestStoreCloseAgent_ClosesOnlyThatAgent(t *testing.T) {
+	s := newStore()
+	mustOpen(t, s, "s1", "", oneQ("main"))
+	s.OpenPermission("s1", "ag1", "t", "Bash", "x")
+	mustOpen(t, s, "s1", "ag1", oneQ("Q-ag1"))
+	keepAgent := s.OpenPermission("s1", "ag2", "t", "Bash", "y")
+	keepSession := s.OpenPermission("s2", "ag1", "t", "Bash", "z")
+	s.CloseAgent("s1", "ag1")
+	var ids []string
+	for _, w := range s.List() {
+		ids = append(ids, w.ID)
+	}
+	if len(ids) != 3 {
+		t.Fatalf("List = %+v, want main wait, ag2 and other-session waits", s.List())
+	}
+	for _, w := range s.List() {
+		if w.AgentID == "ag1" && w.SessionID == "s1" {
+			t.Errorf("wait of closed agent left: %+v", w)
+		}
+	}
+	found := map[string]bool{}
+	for _, id := range ids {
+		found[id] = true
+	}
+	if !found[keepAgent.ID] || !found[keepSession.ID] {
+		t.Errorf("wrong waits kept: %v", ids)
+	}
+}
+
+func TestStoreCloseAgent_EmptyAgentClosesNothing(t *testing.T) {
+	s := newStore()
+	mustOpen(t, s, "s", "", oneQ("main"))
+	s.CloseAgent("s", "")
+	if n := len(s.List()); n != 1 {
+		t.Errorf("%d waits left, want 1 (main agent is not a subagent)", n)
+	}
+}
+
 func TestStoreAwait_ClosedWhileAwaitingReleases(t *testing.T) {
 	s := newStore()
 	w := mustOpen(t, s, "s", "", oneQ("Q"))
 	out := startAwait(context.Background(), s, w.ID, 5*time.Second)
-	waitBlocked()
+	waitAwaiters(t, s, 1)
 	s.CloseSession("s")
 	o := recv(t, out)
 	if o.err != nil || !o.res.Released {
@@ -510,16 +604,23 @@ func TestStore_ConcurrentAnswerAndClose(t *testing.T) {
 func TestStoreAwait_TwoAwaitersDoNotDeadlock(t *testing.T) {
 	s := newStore()
 	w := mustOpen(t, s, "s", "", oneQ("Q"))
-	first := startAwait(context.Background(), s, w.ID, 2*time.Second)
-	waitBlocked()
+	// The awaiter that does not take the answer returns when its timeout passes.
+	first := startAwait(context.Background(), s, w.ID, 300*time.Millisecond)
+	second := startAwait(context.Background(), s, w.ID, 300*time.Millisecond)
+	waitAwaiters(t, s, 2)
 	if err := s.Answer(w.ID, map[string]string{"Q": "A"}); err != nil {
 		t.Fatal(err)
 	}
-	_ = recv(t, first)
-	// The wait is gone now; a second Await must answer, not hang on the store lock.
-	second := startAwait(context.Background(), s, w.ID, 50*time.Millisecond)
-	if o := recv(t, second); !errors.Is(o.err, ErrNotFound) {
-		t.Errorf("second Await err = %v, want ErrNotFound", o.err)
+	// One awaiter takes the answer; the other must still return, not hang on the store lock.
+	a, b := recv(t, first), recv(t, second)
+	got := 0
+	for _, o := range []awaitOut{a, b} {
+		if o.err == nil && o.res.Answers["Q"] == "A" {
+			got++
+		}
+	}
+	if got < 1 {
+		t.Errorf("no awaiter got the answer: %+v %+v", a, b)
 	}
 	if n := len(s.List()); n != 0 {
 		t.Errorf("%d waits left", n)

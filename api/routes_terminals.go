@@ -329,6 +329,12 @@ func (s *Server) onTerminalExit(id string) {
 	}
 	for _, se := range ended {
 		s.hub.BroadcastJSON("session_state", se)
+		if s.waits != nil {
+			s.waits.CloseSession(se.SessionID)
+		}
+	}
+	if s.waits != nil {
+		s.waits.CloseTerminal(id) // waits whose session row is already gone
 	}
 	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
 }

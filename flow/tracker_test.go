@@ -366,6 +366,33 @@ func TestTrackerStart_JoinedSessionDetachesInsteadOfReplacing(t *testing.T) {
 	}
 }
 
+func TestTrackerObserve_JoiningAFlowForgetsPreFlowMemory(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	a := mustStart(t, tr, "Flow A", "sA", "clarify", "plan")
+	spec := filepath.Join(root, "docs/superpowers/specs/a-design.md")
+	writeFile(t, spec, "# A\n")
+	mustObserve(t, tr, Observation{SessionID: "sA", Kind: "file", Paths: []string{spec}})
+	mustObserve(t, tr, Observation{SessionID: "sB", Kind: "skill", Skill: "superpowers:brainstorming"})
+	if _, ok := tr.pre["sB"]; !ok {
+		t.Fatal("session B's earlier work was not remembered")
+	}
+
+	joined := mustObserve(t, tr, Observation{SessionID: "sB", Kind: "skill", Skill: "superpowers:writing-plans",
+		Args: "plan docs/superpowers/specs/a-design.md"})
+	if joined == nil || joined.ID != a.ID {
+		t.Fatalf("session B did not join: %+v", joined)
+	}
+	if _, kept := tr.pre["sB"]; kept {
+		t.Fatal("joining a flow left the session's pre-flow memory behind")
+	}
+
+	b := mustStart(t, tr, "Flow B", "sB", "clarify", "plan")
+	if stepOf(b, Clarify).Status != "pending" {
+		t.Fatalf("later Start took stale pre-flow work: clarify = %+v", stepOf(b, Clarify))
+	}
+}
+
 func TestTrackerStart_FinishedSessionFlowEndsDone(t *testing.T) {
 	tr, s, d, _ := newTestTracker(t)
 	root := t.TempDir()

@@ -90,6 +90,8 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 		p["event"] = "session_end"
 	case "SubagentStart":
 		p["event"] = "subagent_start"
+	case "SubagentStop":
+		p["event"] = "subagent_stop" // closes the subagent's waits; the session state does not change
 	default:
 		return nil, false
 	}

@@ -71,6 +71,8 @@ func (s *Server) closeWaitsForEvent(event, sessionID, agentID, toolName string) 
 		s.waits.CloseTool(sessionID, agentID, toolName)
 	case "stop", "prompt", "stop_failure":
 		s.waits.CloseTurn(sessionID)
+	case eventSubagentStop:
+		s.waits.CloseAgent(sessionID, agentID)
 	case "session_end":
 		s.waits.CloseSession(sessionID)
 	}
