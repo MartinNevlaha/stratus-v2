@@ -199,11 +199,11 @@ func TestHandleListClaudeSessions_ReturnsStoredSessions(t *testing.T)  // after 
 - Consumes: `POST /api/claude-sessions/events` and the event names from Task 1.
 - Produces: `func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool)`.
 
-Mapping (hook event → `event`): SessionStart → `session_start`; UserPromptSubmit → `prompt`; PreToolUse with tool `AskUserQuestion` → `waiting`, `waiting_type` `ask_user_question`, `message` = first question text (the extraction `waitingEvent` already does); PostToolUse → `tool`; Notification with `notificationMeansWaiting(type)` → `waiting`, `waiting_type` = the notification type or `notification` when empty, `message` = `message`; other Notification types → none; Stop → `stop`; StopFailure → `stop_failure` with `error`; SessionEnd → `session_end`; SubagentStart → `subagent_start`; SubagentStop and the rest → none. Every payload carries `session_id` (missing → none), `terminal_id` from env `STRATUS_TERMINAL_ID`, and `permission_mode` when present.
+Mapping (hook event → `event`): SessionStart → `session_start`; UserPromptSubmit → `prompt`; PreToolUse with tool `AskUserQuestion` → `waiting`, `waiting_type` `ask_user_question`, `message` = first question text (the extraction `waitingEvent` already does); PostToolUse and PostToolUseFailure → `tool` (a tool call that ran after an approved permission prompt ends the wait even when it fails, e.g. a Bash command exiting non-zero; PostToolUseFailure's free-text `error` is not forwarded); Notification with `notificationMeansWaiting(type)` → `waiting`, `waiting_type` = the notification type or `notification` when empty, `message` = `message`; other Notification types → none; Stop → `stop`; StopFailure → `stop_failure` with `error`; SessionEnd → `session_end`; SubagentStart → `subagent_start`; SubagentStop and the rest → none. Every payload carries `session_id` (missing → none), `terminal_id` from env `STRATUS_TERMINAL_ID`, and `permission_mode` when present.
 
 `AgentActivity` posts the workflow-agent event when `buildAgentEvent` yields one, as today, and then the session event to `/api/claude-sessions/events` when `sessionEvent` yields one, with the same 1 s client; it always allows.
 
-hooks.json: add `{"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}` to `UserPromptSubmit`, `Stop`, `SessionStart`, `SessionEnd` and a new `StopFailure` key, keeping every existing entry.
+hooks.json: add `{"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}` to `UserPromptSubmit`, `Stop`, `SessionStart`, `SessionEnd` and new `StopFailure` and `PostToolUseFailure` keys, keeping every existing entry.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -212,7 +212,7 @@ func TestSessionEvent_MapsHookEvents(t *testing.T) // table over the mapping abo
 func TestSessionEvent_CarriesModeTerminalAndError(t *testing.T) // StopFailure {permission_mode "auto", error "rate_limit"}, terminalID "lead-1" → payload "error" "rate_limit", "permission_mode" "auto", "terminal_id" "lead-1"
 func TestAgentActivity_PostsSessionEventWithTerminalID(t *testing.T) // httptest server; t.Setenv("STRATUS_PORT", port); t.Setenv("STRATUS_TERMINAL_ID", "lead-1"); UserPromptSubmit → one POST to /api/claude-sessions/events with "event":"prompt","terminal_id":"lead-1"; Decision.Continue true
 // cmd/stratus/writehooks_test.go
-func TestPluginHooks_FeedSessionState(t *testing.T) // UserPromptSubmit, Stop, StopFailure, SessionStart, SessionEnd, Notification, PostToolUse each have an entry running "stratus hook agent_activity"
+func TestPluginHooks_FeedSessionState(t *testing.T) // UserPromptSubmit, Stop, StopFailure, SessionStart, SessionEnd, Notification, PostToolUse, PostToolUseFailure each have an entry running "stratus hook agent_activity"
 ```
 
 - [ ] **Step 2: Run** — `go test ./hooks/ ./cmd/stratus/ -run 'SessionEvent|PostsSessionEvent|FeedSessionState' -v` → FAIL
@@ -473,20 +473,24 @@ it('should ask before closing a terminal') // confirm false → no DELETE
 **Files:**
 - Create: `frontend/src/components/ModeMenu.svelte`, `frontend/src/components/ModeMenu.test.ts`
 - Modify: `frontend/src/lib/terminals.ts`, `frontend/src/lib/terminals.test.ts`
-- Modify: `frontend/src/components/TerminalTabs.svelte` (lead badge → `ModeMenu`), `TerminalTabs.test.ts`, `__mocks__/Terminal.svelte` (export a `sendKeys` spy that records into `globalThis.__sentKeys`)
+- Modify: `frontend/src/components/TerminalTabs.svelte` (lead badge → `ModeMenu`), `TerminalTabs.test.ts`, `__mocks__/Terminal.svelte` (export a `sendKeys` spy that records into `globalThis.__sentKeys`, and `visibleLines()` returning `globalThis.__visibleLines ?? []`)
+- Modify: `frontend/src/components/Terminal.svelte` (export `visibleLines()`)
 
 **Interfaces:**
 - Consumes: Task 6 types, `Terminal.sendKeys`.
 - Produces:
 ```ts
 export const SHIFT_TAB = '\x1b[Z'
+export function terminalShowsDialog(lines: string[]): boolean // true when any line matches /❯\s*\d+\.\s/ (Claude Code's selected numbered option, e.g. "❯ 1. Yes")
+// Terminal.svelte
+export function visibleLines(): string[] // the rows of xterm's active buffer viewport, translateToString(true) each
 export function shiftTabPresses(from: string, to: PermissionMode): number | null // steps forward in MODE_CYCLE; null when normalizeMode(from) is not in it
 export function modeSwitchLocked(s: SessionInfo | null): boolean // s.state === 'waiting' && s.waiting_type !== 'idle_prompt'
 export interface PendingMode { expected: PermissionMode; from: string }
 export function resolvePending(p: PendingMode, reported: string): 'confirmed' | 'mismatch' | 'pending' // normalized reported === expected → confirmed; === from → pending; else mismatch
 ```
   ModeMenu props `{ terminal: TerminalInfo; pending: PendingMode | null; mismatch: { expected: string; actual: string } | null; onSwitch: (target: PermissionMode) => void }`.
-- TerminalTabs on switch: `n = shiftTabPresses(currentMode(t), target)`; `n === null` → show "Tento režim sa nedá prepnúť klávesou." and send nothing; `n === 0` → close; else `sendKeys(SHIFT_TAB.repeat(n))` and `pending[id] = { expected: target, from: currentMode(t) }`. On `session_state` for that terminal with a non-empty `permission_mode`: `confirmed` clears pending; `mismatch` moves it to `mismatch[id]`; `pending` keeps it. Opening the menu again clears a mismatch.
+- TerminalTabs on switch: first, if `terminalShowsDialog(terminalRef.visibleLines())` → show "V termináli je otvorená otázka alebo žiadosť o povolenie. Odpovedz na ňu a potom prepni režim." and send nothing. The hook state alone can miss an open dialog (another subagent's tool event can mark the session working while one subagent's permission prompt is open), and Shift+Tab inside Claude Code's edit permission prompt picks "Yes, allow all edits during this session". Then `n = shiftTabPresses(currentMode(t), target)`; `n === null` → show "Tento režim sa nedá prepnúť klávesou." and send nothing; `n === 0` → close; else `sendKeys(SHIFT_TAB.repeat(n))` and `pending[id] = { expected: target, from: currentMode(t) }`. On `session_state` for that terminal with a non-empty `permission_mode`: `confirmed` clears pending; `mismatch` moves it to `mismatch[id]`; `pending` keeps it. Opening the menu again clears a mismatch.
 
 ModeMenu copy (from the Režim mockup):
 - Badge button (`aria-haspopup="true"`): current mode; pending → `→ {label}…`, title "Čaká sa na potvrdenie z hooku. Príde s ďalšou udalosťou relácie."; mismatch → border `#d29922`, title "Režim nesedí: čakal sa {expected}, relácia hlási {actual}."; locked → lock icon, disabled, title "Keď je otvorená otázka alebo žiadosť o povolenie, štítok je zamknutý a menu sa neotvorí."
@@ -518,11 +522,17 @@ describe('resolvePending', () => {
   it('should stay pending while the hook still reports the old mode')
   it('should report a mismatch for any other mode')
 })
+describe('terminalShowsDialog', () => {
+  it('should detect a permission prompt') // ['Do you want to make this edit to a.go?', '❯ 1. Yes', '  2. Yes, allow all edits during this session (shift+tab)'] → true
+  it('should detect a question with the second option selected') // ['  1. Ano', '❯ 2. Nie'] → true
+  it('should ignore the mode footer and an empty prompt') // ['⏵⏵ accept edits on (shift+tab to cycle)', '❯ '] → false
+})
 // ModeMenu.test.ts
 it('should call onSwitch with plan when plán is chosen')
 it('should not open while the session waits on a permission prompt')
 // TerminalTabs.test.ts
 it('should send two Shift+Tab presses when switching from default to plan') // __sentKeys == ['\x1b[Z\x1b[Z']
+it('should send nothing while the terminal shows a permission prompt') // __visibleLines = ['❯ 1. Yes'] → __sentKeys empty, the "V termináli je otvorená otázka…" text shown
 ```
 
 - [ ] **Step 2: Run** — `cd frontend && npx vitest run src/lib/terminals.test.ts src/components/ModeMenu.test.ts src/components/TerminalTabs.test.ts` → FAIL
