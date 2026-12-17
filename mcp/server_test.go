@@ -66,7 +66,7 @@ func TestInitialize_NegotiatesProtocolVersion(t *testing.T) {
 func TestInitialize_GivesInstructions(t *testing.T) {
 	r := result(t, call(t, newTestServer(), 1, "initialize", `{"protocolVersion":"2025-06-18"}`))
 	instructions, _ := r["instructions"].(string)
-	for _, want := range []string{"register_workflow", "transition_phase", "retrieve"} {
+	for _, want := range []string{"flow_start", "flow_steps", "retrieve"} {
 		if !strings.Contains(instructions, want) {
 			t.Errorf("instructions do not mention %s: %q", want, instructions)
 		}
@@ -110,7 +110,7 @@ func TestToolsList_SortedAndReadOnlyAnnotated(t *testing.T) {
 			t.Errorf("%s should carry readOnlyHint", name)
 		}
 	}
-	for _, name := range []string{"transition_phase", "register_workflow", "save_memory", "wiki_query"} {
+	for _, name := range []string{"flow_start", "flow_steps", "save_memory", "wiki_query"} {
 		if readOnly[name] {
 			t.Errorf("%s changes state and must not carry readOnlyHint", name)
 		}

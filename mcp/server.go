@@ -19,9 +19,8 @@ var protocolVersions = []string{"2025-06-18", "2024-11-05"}
 
 // instructions reach the model with the tool list (Claude Code shows them as server
 // instructions), so they say when to use which tool, not how each one works.
-const instructions = `Stratus tracks this project's spec/bug workflows, memory, governance docs, and wiki.
-- Register a workflow with register_workflow before delegating to any delivery-* agent, and pass its workflow_id with every delegation.
-- Move between phases only with transition_phase; the server rejects transitions the workflow's state machine does not allow.
+const instructions = `Stratus tracks this project's flows (larger changes done with Superpowers skills), memory, governance docs, and wiki.
+- For a larger change, call flow_start once with a title, the steps you chose and why; when you change the steps, call flow_steps with the reason. Stratus follows the rest from the skills you run and the files they write.
 - Before planning, implementing or reviewing, use retrieve for code, governance and wiki context; search, timeline and get_observations recall past decisions.
 ` + commsInstructions
 

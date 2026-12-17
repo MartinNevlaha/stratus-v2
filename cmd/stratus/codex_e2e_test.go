@@ -164,7 +164,7 @@ func TestCodexE2E_DisableLeavesLegacyUsable(t *testing.T) {
 		t.Fatal("legacy assets changed")
 	}
 	legacy := f.mcp(t, "")
-	legacy.tool(t, "register_workflow", map[string]any{"id": "spec-after-disable", "type": "spec", "title": "Legacy", "session_id": "legacy"})
+	legacy.tool(t, "list_workflows", map[string]any{})
 }
 func TestCodexE2E_CLITargetMatrix(t *testing.T) {
 	f := newCodexE2E(t)
