@@ -47,6 +47,39 @@ export function modeLabel(mode: string): string {
   return MODE_LABELS[mode] ?? mode
 }
 
+// What the terminal receives for one step of the Shift+Tab cycle.
+export const SHIFT_TAB = '\x1b[Z'
+
+// Shift+Tab presses from one mode to another, or null when the session's mode is outside the cycle.
+export function shiftTabPresses(from: string, to: PermissionMode): number | null {
+  const a = MODE_CYCLE.indexOf(normalizeMode(from) as PermissionMode)
+  const b = MODE_CYCLE.indexOf(to)
+  if (a < 0 || b < 0) return null
+  return (b - a + MODE_CYCLE.length) % MODE_CYCLE.length
+}
+
+// A session waiting on a question or permission prompt must not receive keys; idle_prompt is only the empty input.
+export function modeSwitchLocked(s: SessionInfo | null): boolean {
+  return s?.state === 'waiting' && s.waiting_type !== 'idle_prompt'
+}
+
+export interface PendingMode {
+  expected: PermissionMode
+  from: string
+}
+
+export function resolvePending(p: PendingMode, reported: string): 'confirmed' | 'mismatch' | 'pending' {
+  const mode = normalizeMode(reported)
+  if (mode === p.expected) return 'confirmed'
+  if (mode === normalizeMode(p.from)) return 'pending'
+  return 'mismatch'
+}
+
+// Claude Code marks the selected numbered option of a question or permission prompt with "❯ 1. ".
+export function terminalShowsDialog(lines: string[]): boolean {
+  return lines.some((line) => /❯\s*\d+\.\s/.test(line))
+}
+
 export function applySessionState(list: TerminalInfo[], s: SessionInfo): TerminalInfo[] {
   return list.map((t) => (t.id === s.terminal_id ? { ...t, session: s.state === 'ended' ? null : s } : t))
 }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import Terminal from './Terminal.svelte'
+  import ModeMenu from './ModeMenu.svelte'
   import { setActiveTab } from '$lib/store'
   import { wsClient } from '$lib/ws'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
@@ -12,6 +13,13 @@
     applySessionState,
     currentMode,
     modeLabel,
+    normalizeMode,
+    modeSwitchLocked,
+    resolvePending,
+    shiftTabPresses,
+    terminalShowsDialog,
+    SHIFT_TAB,
+    type PendingMode,
     type PermissionMode,
     type SessionInfo,
     type TerminalInfo,
@@ -32,6 +40,11 @@
   let preflightError = $state<string | null>(null)
   // Pre-start warnings of the last launch, shown until the next one.
   let launchWarnings = $state<string[]>([])
+  // A mode switch the user asked for and the hook has not confirmed yet, per terminal id.
+  let pending = $state<Record<string, PendingMode>>({})
+  let mismatch = $state<Record<string, { expected: string; actual: string }>>({})
+  // Mounted terminals by id: a switch goes to the terminal whose badge was used, not the selected tab.
+  const terminalRefs: Record<string, { sendKeys(data: string): boolean; visibleLines(): string[] } | undefined> = {}
   let menuEl: HTMLDivElement | undefined = $state()
   let plusEl: HTMLButtonElement | undefined = $state()
 
@@ -84,11 +97,59 @@
       wsClient.on('terminals_changed', () => refresh()),
       wsClient.on('connected', () => refresh()),
       wsClient.on('session_state', (msg) => {
-        terminals = applySessionState(terminals, msg.payload as SessionInfo)
+        const s = msg.payload as SessionInfo
+        terminals = applySessionState(terminals, s)
+        confirmMode(s)
       }),
     ]
     return () => offs.forEach((off) => off())
   })
+
+  function dropEntry<T>(record: Record<string, T>, id: string): Record<string, T> {
+    const { [id]: _gone, ...rest } = record
+    return rest
+  }
+
+  // The hook's next event settles a requested switch.
+  function confirmMode(s: SessionInfo) {
+    const p = pending[s.terminal_id]
+    if (!p) return
+    if (s.state === 'ended') {
+      pending = dropEntry(pending, s.terminal_id)
+      return
+    }
+    if (!s.permission_mode) return
+    const outcome = resolvePending(p, s.permission_mode)
+    if (outcome === 'pending') return
+    pending = dropEntry(pending, s.terminal_id)
+    if (outcome === 'mismatch') {
+      mismatch = { ...mismatch, [s.terminal_id]: { expected: p.expected, actual: normalizeMode(s.permission_mode) } }
+    }
+  }
+
+  function switchMode(t: TerminalInfo, target: PermissionMode) {
+    const ref = terminalRefs[t.id]
+    if (!ref) return
+    error = null
+    // The hook state alone can miss an open dialog, so the screen is read as well.
+    if (modeSwitchLocked(t.session) || terminalShowsDialog(ref.visibleLines())) {
+      error = 'V termináli je otvorená otázka alebo žiadosť o povolenie. Odpovedz na ňu a potom prepni režim.'
+      return
+    }
+    // Keys already sent and not yet confirmed count as the mode the terminal is in.
+    const from = pending[t.id]?.expected ?? currentMode(t)
+    const presses = shiftTabPresses(from, target)
+    if (presses === null) {
+      error = 'Tento režim sa nedá prepnúť klávesou.'
+      return
+    }
+    if (presses === 0) return
+    if (!ref.sendKeys(SHIFT_TAB.repeat(presses))) {
+      error = 'Tento terminál je otvorený v inom okne.'
+      return
+    }
+    pending = { ...pending, [t.id]: { expected: target, from: pending[t.id]?.from ?? from } }
+  }
 
   async function toggleMenu() {
     menuOpen = !menuOpen
@@ -157,7 +218,6 @@
   <div class="tab-bar">
     <div class="tabs-scroll" role="tablist" aria-label="Terminály">
     {#each terminals as t (t.id)}
-      {@const mode = currentMode(t)}
       {@const dot = t.session ? DOT[t.session.state] : undefined}
       <div class="tab" class:selected={t.id === selected}>
         <button
@@ -167,14 +227,21 @@
           onclick={() => select(t.id)}
         >
           <span class="label" class:lead={t.kind === 'lead'}>{t.label}</span>
-          {#if t.kind === 'lead'}
-            <span class="mode-badge" class:bypass={mode === 'bypassPermissions'} title="Režim: {modeLabel(mode)}">{modeLabel(mode)}</span>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" aria-label="Remote Control"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
-          {/if}
-          {#if dot}
-            <span class="dot" style:background={dot.color} title={dot.title}></span>
-          {/if}
         </button>
+        <!-- The badge is a button of its own, so it sits beside the tab button, not inside it. -->
+        {#if t.kind === 'lead'}
+          <ModeMenu
+            terminal={t}
+            pending={pending[t.id] ?? null}
+            mismatch={mismatch[t.id] ?? null}
+            onSwitch={(target) => switchMode(t, target)}
+            onOpen={() => (mismatch = dropEntry(mismatch, t.id))}
+          />
+          <svg class="status" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" aria-label="Remote Control"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
+        {/if}
+        {#if dot}
+          <span class="dot status" style:background={dot.color} title={dot.title}></span>
+        {/if}
         <button class="close" aria-label="Zavrieť terminál" onclick={() => close(t)}>×</button>
       </div>
     {/each}
@@ -237,7 +304,7 @@
   <div class="panes">
     {#each terminals as t (t.id)}
       <div class="pane" style:display={t.id === selected ? 'flex' : 'none'}>
-        <Terminal id={t.id} active={t.id === selected} onGone={refresh} />
+        <Terminal bind:this={terminalRefs[t.id]} id={t.id} active={t.id === selected} onGone={refresh} />
       </div>
     {/each}
     {#if loaded && terminals.length === 0}
@@ -316,22 +383,8 @@
   .label { color: #c9d1d9; }
   .label.lead { color: #58a6ff; font-weight: 600; }
 
-  .mode-badge {
-    padding: 0 5px;
-    border: 1px solid #30363d;
-    border-radius: 9px;
-    color: #c9d1d9;
-    font-size: 11px;
-    line-height: 14px;
-  }
-
-  .mode-badge.bypass {
-    border-color: #b62324;
-    background: #b62324;
-    color: #ffffff;
-    font-weight: 600;
-    line-height: 14px;
-  }
+  .tab > :global(.mode-badge) { margin-left: 5px; }
+  .status { margin-left: 5px; flex: none; }
 
   .dot {
     width: 7px;

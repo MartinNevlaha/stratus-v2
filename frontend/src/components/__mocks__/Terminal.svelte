@@ -1,6 +1,18 @@
 <script lang="ts">
+  type Globals = { __sentKeys?: string[]; __visibleLines?: string[]; __keysAccepted?: boolean }
+  const g = globalThis as Globals
+
   let { id }: { id: string; active: boolean; onGone: () => void } = $props()
-  export function sendKeys(_data: string): void {}
+
+  // Test hooks: sent keys are recorded; __keysAccepted = false simulates a terminal taken by another window.
+  export function sendKeys(data: string): boolean {
+    if (g.__keysAccepted === false) return false
+    ;(g.__sentKeys ??= []).push(data)
+    return true
+  }
+  export function visibleLines(): string[] {
+    return g.__visibleLines ?? []
+  }
 </script>
 
 <div data-terminal={id}></div>

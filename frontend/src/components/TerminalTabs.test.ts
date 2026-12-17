@@ -39,8 +39,14 @@ function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
   }))
 }
 
+type Globals = { __sentKeys?: string[]; __visibleLines?: string[]; __keysAccepted?: boolean }
+const g = globalThis as Globals
+
 beforeEach(() => {
   sessionStorage.clear()
+  g.__sentKeys = []
+  g.__visibleLines = []
+  g.__keysAccepted = true
 })
 
 afterEach(() => {
@@ -175,8 +181,10 @@ it('should press the default mode chip again each time the menu opens', async ()
     await vi.waitFor(() => expect(target.querySelector('.menu')).toBeNull())
     openMenu(target)
     await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
-    expect(button(target, 'predvolený').getAttribute('aria-pressed')).toBe('true')
-    expect(button(target, 'bez povolení').getAttribute('aria-pressed')).toBe('false')
+    // The lead's own badge also reads "predvolený", so look inside the launcher menu.
+    const menu = target.querySelector('.menu') as HTMLElement
+    expect(button(menu, 'predvolený').getAttribute('aria-pressed')).toBe('true')
+    expect(button(menu, 'bez povolení').getAttribute('aria-pressed')).toBe('false')
   } finally {
     await unmount(app)
   }
@@ -191,6 +199,64 @@ it('should show the pre-start warnings of a launch under the tab bar', async () 
     await vi.waitFor(() => expect(target.querySelector('.launch-warnings')).not.toBeNull())
     const lines = [...target.querySelectorAll('.launch-warnings div')].map((d) => d.textContent)
     expect(lines).toEqual(['ANTHROPIC_API_KEY je nastavený', 'CLAUDECODE je nastavený'])
+  } finally {
+    await unmount(app)
+  }
+})
+
+async function chooseMode(target: HTMLElement, label: string) {
+  await vi.waitFor(() => expect(target.querySelector('button.mode-badge')).not.toBeNull())
+  ;(target.querySelector('button.mode-badge') as HTMLButtonElement).click()
+  await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
+  const row = [...target.querySelectorAll('fieldset label')].find((l) => l.textContent?.includes(label))!
+  ;(row.querySelector('input') as HTMLInputElement).click()
+}
+
+it('should send two Shift+Tab presses when switching from default to plan', async () => {
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await chooseMode(target, 'plán')
+    expect(g.__sentKeys).toEqual(['\x1b[Z\x1b[Z'])
+    await vi.waitFor(() => expect(target.querySelector('button.mode-badge')?.textContent).toContain('→ plán…'))
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should send nothing while the terminal shows a permission prompt', async () => {
+  g.__visibleLines = ['❯ 1. Yes']
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await chooseMode(target, 'plán')
+    await vi.waitFor(() => expect(target.textContent).toContain('V termináli je otvorená otázka alebo žiadosť o povolenie. Odpovedz na ňu a potom prepni režim.'))
+    expect(g.__sentKeys).toEqual([])
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should say so and set no pending when the terminal is open in another window', async () => {
+  g.__keysAccepted = false
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await chooseMode(target, 'plán')
+    await vi.waitFor(() => expect(target.textContent).toContain('Tento terminál je otvorený v inom okne.'))
+    expect(target.querySelector('button.mode-badge')?.textContent).not.toContain('→')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should say the mode cannot be switched by key when the session is in dontAsk', async () => {
+  stubFetch([lead({ permission_mode: 'dontAsk' })])
+  const { target, app } = await render()
+  try {
+    await chooseMode(target, 'plán')
+    await vi.waitFor(() => expect(target.textContent).toContain('Tento režim sa nedá prepnúť klávesou.'))
+    expect(g.__sentKeys).toEqual([])
   } finally {
     await unmount(app)
   }

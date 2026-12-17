@@ -79,8 +79,23 @@
   }
 
   // Raw input for the parent (the mode switch sends Shift+Tab); not sanitized.
-  export function sendKeys(data: string): void {
+  // Returns whether the data was sent (false: socket not open, or another window has the terminal).
+  export function sendKeys(data: string): boolean {
+    if (!canSend()) return false
     send('input', { id, data })
+    return true
+  }
+
+  // Rows of the live screen (the bottom of the buffer, wherever the user has scrolled to),
+  // read to see whether a question or permission prompt is open.
+  export function visibleLines(): string[] {
+    if (!term) return []
+    const buffer = term.buffer.active
+    const lines: string[] = []
+    for (let y = buffer.baseY; y < buffer.baseY + term.rows; y++) {
+      lines.push(buffer.getLine(y)?.translateToString(true) ?? '')
+    }
+    return lines
   }
 
   function fitAndNotify() {
