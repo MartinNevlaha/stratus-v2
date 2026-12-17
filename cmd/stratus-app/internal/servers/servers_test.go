@@ -118,8 +118,10 @@ func newManager(t *testing.T, port *atomic.Int64) *Manager {
 		Stratus: "/opt/stratus/stratus",
 		Home:    home,
 		LogDir:  filepath.Join(home, ".stratus", "app", "logs"),
-		Env:     []string{"CLAUDECODE=1", "CLAUDE_CODE_ENTRYPOINT=cli", "PATH=/usr/bin", "HOME=" + home},
-		Run:     portRun(port),
+		Env: func() []string {
+			return []string{"CLAUDECODE=1", "CLAUDE_CODE_ENTRYPOINT=cli", "PATH=/usr/bin", "HOME=" + home, "PWD=/elsewhere"}
+		},
+		Run: portRun(port),
 		Spawn: func(cmd *exec.Cmd) error {
 			t.Errorf("unexpected start of %q", cmd.Args)
 			return errors.New("unexpected start")
@@ -205,7 +207,7 @@ func TestFindStratus_NotFoundFails(t *testing.T) {
 func TestServerEnv_DropsClaudeVarsAndAddsToolDirs(t *testing.T) {
 	base := []string{"CLAUDECODE=1", "CLAUDE_CODE_ENTRYPOINT=cli", "STRATUS_PORT=1", "PATH=/usr/bin", "HOME=/h"}
 
-	env := ServerEnv(base, "/opt/s/stratus", "/h")
+	env := ServerEnv(base, "/opt/s/stratus", "/h", "/work")
 
 	var paths []string
 	for _, kv := range env {
@@ -225,10 +227,24 @@ func TestServerEnv_DropsClaudeVarsAndAddsToolDirs(t *testing.T) {
 	}
 }
 
-func TestServerEnv_KeepsToolDirsAlreadyOnPath(t *testing.T) {
-	env := ServerEnv([]string{"PATH=/usr/bin:/h/go/bin"}, "/h/go/bin/stratus", "/h")
+func TestServerEnv_ReplacesPWDWithDir(t *testing.T) {
+	env := ServerEnv([]string{"PWD=/elsewhere", "PATH=/usr/bin", "HOME=/h"}, "/opt/s/stratus", "/h", "/work")
 
-	if want := []string{"PATH=/h/.local/bin:/usr/bin:/h/go/bin"}; !slices.Equal(env, want) {
+	var pwds []string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PWD=") {
+			pwds = append(pwds, kv)
+		}
+	}
+	if want := []string{"PWD=/work"}; !slices.Equal(pwds, want) {
+		t.Errorf("PWD entries = %q, want %q", pwds, want)
+	}
+}
+
+func TestServerEnv_KeepsToolDirsAlreadyOnPath(t *testing.T) {
+	env := ServerEnv([]string{"PATH=/usr/bin:/h/go/bin"}, "/h/go/bin/stratus", "/h", "/work")
+
+	if want := []string{"PATH=/h/.local/bin:/usr/bin:/h/go/bin", "PWD=/work"}; !slices.Equal(env, want) {
 		t.Errorf("ServerEnv = %q, want %q", env, want)
 	}
 }
@@ -288,9 +304,12 @@ func TestPort_DefaultRunUsesServerEnvInRoot(t *testing.T) {
 	writeFile(t, bin, "#!/bin/sh\n"+
 		`[ -z "$CLAUDECODE" ] && [ -z "$STRATUS_PORT" ] || { echo "leaked env" >&2; exit 1; }`+"\n"+
 		`[ "$(pwd -P)" = "`+root+`" ] || { echo "ran in $(pwd -P)" >&2; exit 1; }`+"\n"+
+		`[ "$PWD" = "`+root+`" ] || { echo "PWD is $PWD" >&2; exit 1; }`+"\n"+
 		`[ "$*" = port ] || { echo "ran with $*" >&2; exit 1; }`+"\n"+
 		"echo 43210\n", 0o755)
-	m := &Manager{Stratus: bin, Home: t.TempDir(), Env: []string{"CLAUDECODE=1", "STRATUS_PORT=1", "PATH=/usr/bin:/bin"}}
+	m := &Manager{Stratus: bin, Home: t.TempDir(), Env: func() []string {
+		return []string{"CLAUDECODE=1", "STRATUS_PORT=1", "PATH=/usr/bin:/bin", "PWD=/elsewhere"}
+	}}
 
 	port, err := m.Port(t.Context(), root)
 	if err != nil {
@@ -305,7 +324,7 @@ func TestPort_DefaultRunErrorIncludesStderr(t *testing.T) {
 	root := makeRoot(t)
 	bin := filepath.Join(t.TempDir(), "stratus")
 	writeFile(t, bin, "#!/bin/sh\necho 'cannot read config' >&2\nexit 3\n", 0o755)
-	m := &Manager{Stratus: bin, Home: t.TempDir(), Env: []string{"PATH=/usr/bin:/bin"}}
+	m := &Manager{Stratus: bin, Home: t.TempDir(), Env: func() []string { return []string{"PATH=/usr/bin:/bin"} }}
 
 	_, err := m.Port(t.Context(), root)
 	if err == nil || !strings.Contains(err.Error(), "cannot read config") {
@@ -420,7 +439,7 @@ func TestEnsure_StartsDetachedServerAndWaitsForHealth(t *testing.T) {
 				t.Errorf("Env keeps %s", kv)
 			}
 		}
-		if want := ServerEnv(m.Env, m.Stratus, m.Home); !slices.Equal(cmd.Env, want) {
+		if want := ServerEnv(m.Env(), m.Stratus, m.Home, root); !slices.Equal(cmd.Env, want) {
 			t.Errorf("Env = %q, want %q", cmd.Env, want)
 		}
 		if cmd.Stdin != nil {

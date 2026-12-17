@@ -10,6 +10,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -19,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -27,6 +29,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/desktop"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/icon"
+	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/loginenv"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/projects"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/servers"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/shell"
@@ -128,6 +131,13 @@ func executable() (string, error) {
 // runApp runs the window, the tray, the notifications, the shell server and
 // the watcher until the user quits from the tray.
 func runApp(hidden bool) error {
+	// Servers the window starts need what the user's login shell sets up (go,
+	// nvm's node, brew), which a window started from the menu or at login
+	// lacks. Resolve it in the background: the window does not wait for it,
+	// only the first server start or stratus command does.
+	loginEnv := resolveLoginEnv(os.Environ(), os.Getenv("SHELL"))
+	go loginEnv()
+
 	if err := desktop.DefaultWebKitEnv(os.Getenv, os.Setenv); err != nil {
 		return err
 	}
@@ -169,7 +179,7 @@ func runApp(hidden bool) error {
 		// reports every project as not running.
 		log.Print(err)
 	}
-	mgr := &servers.Manager{Stratus: stratusBin, Home: home, LogDir: filepath.Join(appDir, "logs")}
+	mgr := &servers.Manager{Stratus: stratusBin, Home: home, LogDir: filepath.Join(appDir, "logs"), Env: loginEnv}
 	watcher := &watch.Watcher{Fetch: watch.FetchFrom(mgr, nil), Projects: registry.List}
 	installed := &servers.VersionPoller{Read: mgr.InstalledVersion}
 
@@ -263,6 +273,26 @@ func runApp(hidden bool) error {
 		return fmt.Errorf("run the window: %w", err)
 	}
 	return nil
+}
+
+// resolveLoginEnv returns a function that gives the environment of the user's
+// login shell, resolved once on first call. When shell is empty or resolving
+// fails it logs one line and gives env, the app's own.
+func resolveLoginEnv(env []string, shell string) func() []string {
+	return sync.OnceValue(func() []string {
+		if shell == "" {
+			log.Print("login environment: $SHELL is not set; servers get the app's own")
+			return env
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		resolved, err := loginenv.Resolve(ctx, shell, env)
+		if err != nil {
+			log.Printf("login environment: %v; servers get the app's own", err)
+			return env
+		}
+		return resolved
+	})
 }
 
 // showWindow brings the window up. It looks the window up by name, so a

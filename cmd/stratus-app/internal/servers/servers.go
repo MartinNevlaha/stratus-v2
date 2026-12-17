@@ -48,13 +48,13 @@ var defaultClient = &http.Client{Timeout: 2 * time.Second}
 // Env, Client, the timeouts, Run and Spawn mean the defaults noted beside
 // them. A Manager must not be copied after first use.
 type Manager struct {
-	Stratus        string        // the stratus binary
-	Home           string        // the user's home directory
-	LogDir         string        // <home>/.stratus/app/logs
-	Env            []string      // base environment; nil means os.Environ()
-	Client         *http.Client  // nil: 2 s timeout
-	StartTimeout   time.Duration // 0: 20 s
-	RestartTimeout time.Duration // 0: 30 s
+	Stratus        string          // the stratus binary
+	Home           string          // the user's home directory
+	LogDir         string          // <home>/.stratus/app/logs
+	Env            func() []string // base environment; nil means os.Environ()
+	Client         *http.Client    // nil: 2 s timeout
+	StartTimeout   time.Duration   // 0: 20 s
+	RestartTimeout time.Duration   // 0: 30 s
 	// Run runs Stratus with args in dir and returns its trimmed stdout; nil
 	// runs m.Stratus with ServerEnv.
 	Run func(ctx context.Context, dir string, args ...string) (string, error)
@@ -93,18 +93,19 @@ func isExecutable(path string) bool {
 	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
 }
 
-// ServerEnv is the environment to run Stratus with: base without the CLAUDE*
-// variables of the session the app may run in and without STRATUS_PORT (which
-// would override every project's port), and with the directory of stratusBin,
+// ServerEnv is the environment to run Stratus with in dir: base without the
+// CLAUDE* variables of the session the app may run in, without STRATUS_PORT
+// (which would override every project's port) and without its PWD (replaced by
+// dir, where the process runs), and with the directory of stratusBin,
 // <home>/.local/bin and <home>/go/bin put in front of PATH when missing; an
 // app started from the desktop menu lacks them.
-func ServerEnv(base []string, stratusBin, home string) []string {
+func ServerEnv(base []string, stratusBin, home, dir string) []string {
 	env := make([]string, 0, len(base)+1)
 	path := ""
 	for _, kv := range base {
 		name, value, _ := strings.Cut(kv, "=")
 		switch {
-		case strings.HasPrefix(name, "CLAUDE"), name == "STRATUS_PORT":
+		case strings.HasPrefix(name, "CLAUDE"), name == "STRATUS_PORT", name == "PWD":
 		case name == "PATH":
 			path = value
 		default:
@@ -118,7 +119,7 @@ func ServerEnv(base []string, stratusBin, home string) []string {
 			front = append(front, dir)
 		}
 	}
-	return append(env, "PATH="+strings.Join(append(front, dirs...), string(os.PathListSeparator)))
+	return append(env, "PATH="+strings.Join(append(front, dirs...), string(os.PathListSeparator)), "PWD="+dir)
 }
 
 // LogPath is where the output of root's server goes: the project's name plus
@@ -288,7 +289,7 @@ func (m *Manager) startServer(root, logPath string) error {
 
 	cmd := exec.Command(m.Stratus, "serve")
 	cmd.Dir = root
-	cmd.Env = ServerEnv(m.env(), m.Stratus, m.Home)
+	cmd.Env = ServerEnv(m.env(), m.Stratus, m.Home, root)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -411,7 +412,7 @@ func (m *Manager) run(ctx context.Context, dir string, args ...string) (string, 
 	}
 	cmd := exec.CommandContext(ctx, m.Stratus, args...)
 	cmd.Dir = dir
-	cmd.Env = ServerEnv(m.env(), m.Stratus, m.Home)
+	cmd.Env = ServerEnv(m.env(), m.Stratus, m.Home, dir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -428,7 +429,7 @@ func (m *Manager) env() []string {
 	if m.Env == nil {
 		return os.Environ()
 	}
-	return m.Env
+	return m.Env()
 }
 
 func (m *Manager) client() *http.Client {

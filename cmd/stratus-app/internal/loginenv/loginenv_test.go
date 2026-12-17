@@ -1,0 +1,87 @@
+package loginenv
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+// fakeShell writes an executable #!/bin/sh script that ignores its arguments.
+func fakeShell(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "shell")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatalf("write fake shell: %v", err)
+	}
+	return path
+}
+
+func TestResolve_ReturnsEnvAfterMarker(t *testing.T) {
+	sh := fakeShell(t, `printf 'motd junk\n__STRATUS_APP_ENV__A=1\0PATH=/x\0\0noequals\0'`)
+
+	got, err := Resolve(context.Background(), sh, []string{"PATH=/usr/bin:/bin"})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if want := []string{"A=1", "PATH=/x"}; !slices.Equal(got, want) {
+		t.Errorf("Resolve = %q, want %q", got, want)
+	}
+}
+
+func TestResolve_MissingMarker(t *testing.T) {
+	sh := fakeShell(t, `printf 'A=1\0PATH=/x\0'`)
+
+	if got, err := Resolve(context.Background(), sh, nil); err == nil {
+		t.Errorf("Resolve = %q, want an error", got)
+	}
+}
+
+func TestResolve_ShellFails(t *testing.T) {
+	sh := fakeShell(t, `printf '__STRATUS_APP_ENV__PATH=/x\0'; exit 3`)
+
+	if got, err := Resolve(context.Background(), sh, nil); err == nil {
+		t.Errorf("Resolve = %q, want an error", got)
+	}
+}
+
+func TestResolve_NoPath(t *testing.T) {
+	sh := fakeShell(t, `printf '__STRATUS_APP_ENV__A=1\0'`)
+
+	if got, err := Resolve(context.Background(), sh, nil); err == nil {
+		t.Errorf("Resolve = %q, want an error", got)
+	}
+}
+
+func TestResolve_Timeout(t *testing.T) {
+	sh := fakeShell(t, `sleep 5`)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := Resolve(ctx, sh, nil)
+	if err == nil {
+		t.Fatal("Resolve returned no error for a shell that outlives the context")
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("Resolve took %s, want under 2s", took)
+	}
+}
+
+func TestResolve_RealBash(t *testing.T) {
+	if _, err := os.Stat("/bin/bash"); err != nil {
+		t.Skip("no /bin/bash")
+	}
+	// A temporary HOME keeps the developer's own rc files out of the test.
+	env := []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin", "STRATUS_PROBE=yes"}
+
+	got, err := Resolve(context.Background(), "/bin/bash", env)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if !slices.Contains(got, "STRATUS_PROBE=yes") {
+		t.Errorf("Resolve = %q, want it to contain STRATUS_PROBE=yes", got)
+	}
+}
