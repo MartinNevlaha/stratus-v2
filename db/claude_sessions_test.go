@@ -7,6 +7,22 @@ import (
 
 var sessionT0 = time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 
+// storedSession reads one session back through ListClaudeSessions.
+func storedSession(t *testing.T, d *DB, id string) ClaudeSession {
+	t.Helper()
+	list, err := d.ListClaudeSessions(sessionT0.Add(-48 * time.Hour))
+	if err != nil {
+		t.Fatalf("ListClaudeSessions: %v", err)
+	}
+	for _, s := range list {
+		if s.SessionID == id {
+			return s
+		}
+	}
+	t.Fatalf("session %s not stored", id)
+	return ClaudeSession{}
+}
+
 func mustApply(t *testing.T, d *DB, ev SessionEvent, now time.Time) (ClaudeSession, bool) {
 	t.Helper()
 	s, changed, err := d.ApplySessionEvent(ev, now)
@@ -66,6 +82,9 @@ func TestApplySessionEvent_ToolClearsWaiting(t *testing.T) {
 	if s.State != "working" || s.WaitingType != "" || s.Message != "" {
 		t.Fatalf("got %+v", s)
 	}
+	if got := storedSession(t, d, "s1"); got != s {
+		t.Fatalf("stored %+v differs from returned %+v", got, s)
+	}
 }
 
 func TestApplySessionEvent_ModeAndTerminalOnlyWhenPresent(t *testing.T) {
@@ -78,6 +97,26 @@ func TestApplySessionEvent_ModeAndTerminalOnlyWhenPresent(t *testing.T) {
 	s, _ = mustApply(t, d, SessionEvent{Event: SessionEventPrompt, SessionID: "s1", PermissionMode: "auto"}, sessionT0.Add(2*time.Second))
 	if s.PermissionMode != "auto" || s.TerminalID != "lead-1" {
 		t.Fatalf("got %+v", s)
+	}
+	if got := storedSession(t, d, "s1"); got != s {
+		t.Fatalf("stored %+v differs from returned %+v", got, s)
+	}
+}
+
+// A stale read must not put old mode/terminal values back. The BEFORE INSERT trigger runs
+// inside the upsert, after ApplySessionEvent has read the row, and plays the part of a
+// concurrent hook that stored a new mode and terminal in between.
+func TestApplySessionEvent_StaleReadDoesNotOverwriteModeOrTerminal(t *testing.T) {
+	d := openTestDB(t)
+	mustApply(t, d, SessionEvent{Event: SessionEventWaiting, SessionID: "s1", PermissionMode: "plan", TerminalID: "old"}, sessionT0)
+	if _, err := d.sql.Exec(`CREATE TRIGGER race BEFORE INSERT ON claude_sessions BEGIN
+		UPDATE claude_sessions SET permission_mode='auto', terminal_id='new' WHERE session_id=NEW.session_id; END`); err != nil {
+		t.Fatal(err)
+	}
+	mustApply(t, d, SessionEvent{Event: SessionEventPrompt, SessionID: "s1"}, sessionT0.Add(time.Second))
+	got := storedSession(t, d, "s1")
+	if got.State != "working" || got.PermissionMode != "auto" || got.TerminalID != "new" {
+		t.Fatalf("stored %+v, want working/auto/new", got)
 	}
 }
 
@@ -179,8 +218,12 @@ func TestDeleteSessionsNotInTerminals_KeepsLiveAndUnbound(t *testing.T) {
 		t.Fatalf("deleted %d err=%v, want 1", n, err)
 	}
 	list, _ := d.ListClaudeSessions(sessionT0.Add(-time.Hour))
-	if len(list) != 2 {
-		t.Fatalf("list = %+v, want s1 and s3", list)
+	ids := map[string]bool{}
+	for _, s := range list {
+		ids[s.SessionID] = true
+	}
+	if len(list) != 2 || !ids["s1"] || !ids["s3"] {
+		t.Fatalf("list = %+v, want exactly s1 and s3", list)
 	}
 }
 

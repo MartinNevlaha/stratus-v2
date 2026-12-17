@@ -74,7 +74,9 @@ func truncateRunes(s string, max int) string {
 //
 // There is deliberately no explicit transaction: in WAL mode a read-then-write
 // transaction that has to upgrade its lock fails with SQLITE_BUSY_SNAPSHOT (517)
-// under concurrent hooks. Racing events can at worst cause one extra broadcast.
+// under concurrent hooks. The state columns are last-writer-wins, so racing events can
+// cause one extra or one missed broadcast; terminal_id and permission_mode are merged
+// in SQL ("only when non-empty") so a stale read never puts an old value back.
 func (d *DB) ApplySessionEvent(ev SessionEvent, now time.Time) (ClaudeSession, bool, error) {
 	if !ValidSessionEvent(ev.Event) {
 		return ClaudeSession{}, false, fmt.Errorf("apply session event: unknown event %q", ev.Event)
@@ -125,11 +127,13 @@ func (d *DB) ApplySessionEvent(ev SessionEvent, now time.Time) (ClaudeSession, b
 	}
 	next.UpdatedAt = ts
 	_, err = d.sql.Exec(`INSERT INTO claude_sessions (`+claudeSessionCols+`) VALUES (?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(session_id) DO UPDATE SET terminal_id=excluded.terminal_id, state=excluded.state,
-		waiting_type=excluded.waiting_type, message=excluded.message, error=excluded.error,
-		permission_mode=excluded.permission_mode, updated_at=excluded.updated_at`,
-		next.SessionID, next.TerminalID, next.State, next.WaitingType, next.Message, next.Error,
-		next.PermissionMode, next.StartedAt, next.UpdatedAt)
+		ON CONFLICT(session_id) DO UPDATE SET
+		terminal_id=COALESCE(NULLIF(excluded.terminal_id, ''), claude_sessions.terminal_id),
+		state=excluded.state, waiting_type=excluded.waiting_type, message=excluded.message, error=excluded.error,
+		permission_mode=COALESCE(NULLIF(excluded.permission_mode, ''), claude_sessions.permission_mode),
+		updated_at=excluded.updated_at`,
+		next.SessionID, ev.TerminalID, next.State, next.WaitingType, next.Message, next.Error,
+		ev.PermissionMode, next.StartedAt, next.UpdatedAt)
 	if err != nil {
 		return ClaudeSession{}, false, fmt.Errorf("store session %s: %w", ev.SessionID, err)
 	}
