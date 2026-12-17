@@ -33,6 +33,10 @@ type clientMsg struct {
 type serverMsg struct {
 	Type string `json:"type"`
 	Data any    `json:"data,omitempty"`
+	// Replay marks the output message that carries the scrollback sent on
+	// attach, so a client can tell it from live output and not answer the
+	// terminal queries stored in it.
+	Replay bool `json:"replay,omitempty"`
 }
 
 type createData struct {
@@ -134,7 +138,7 @@ func (m *Manager) ServeWS(w http.ResponseWriter, r *http.Request) {
 				})
 				send(serverMsg{Type: MsgCreate, Data: map[string]string{"id": sess.id, "status": status}})
 				if len(replay) > 0 {
-					send(serverMsg{Type: MsgOutput, Data: string(replay)})
+					send(serverMsg{Type: MsgOutput, Data: string(replay), Replay: true})
 				}
 				gate.Unlock()
 			}

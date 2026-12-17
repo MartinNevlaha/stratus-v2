@@ -29,6 +29,9 @@
   let preflight = $state<{ warnings: string[]; next_lead_name: string }>({ warnings: [], next_lead_name: '' })
   let launching = $state(false)
   let error = $state<string | null>(null)
+  let preflightError = $state<string | null>(null)
+  // Pre-start warnings of the last launch, shown until the next one.
+  let launchWarnings = $state<string[]>([])
   let menuEl: HTMLDivElement | undefined = $state()
   let plusEl: HTMLButtonElement | undefined = $state()
 
@@ -90,10 +93,15 @@
   async function toggleMenu() {
     menuOpen = !menuOpen
     if (!menuOpen) return
+    menuMode = 'default'
+    error = null
+    preflightError = null
+    preflight = { warnings: [], next_lead_name: '' }
     try {
       preflight = await terminalPreflight()
-    } catch {
-      preflight = { warnings: [], next_lead_name: '' }
+    } catch (e) {
+      console.error('terminal preflight failed:', e)
+      preflightError = e instanceof Error ? e.message : 'neznáma chyba'
     }
   }
 
@@ -112,8 +120,10 @@
     if (launching) return
     launching = true
     error = null
+    launchWarnings = []
     try {
       const created = await createTerminal(kind, mode)
+      launchWarnings = created.warnings ?? []
       menuOpen = false
       await refresh()
       select(created.id)
@@ -144,7 +154,8 @@
 <svelte:window onclick={onWindowClick} onkeydown={onWindowKey} />
 
 <div class="tabs-root">
-  <div class="tab-bar" role="tablist" aria-label="Terminály">
+  <div class="tab-bar">
+    <div class="tabs-scroll" role="tablist" aria-label="Terminály">
     {#each terminals as t (t.id)}
       {@const mode = currentMode(t)}
       {@const dot = t.session ? DOT[t.session.state] : undefined}
@@ -167,6 +178,7 @@
         <button class="close" aria-label="Zavrieť terminál" onclick={() => close(t)}>×</button>
       </div>
     {/each}
+    </div>
     <button class="plus" bind:this={plusEl} aria-label="Nová záložka" aria-expanded={menuOpen} onclick={toggleMenu}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
     </button>
@@ -177,7 +189,9 @@
         <div class="menu-block">
           <div class="menu-title">Vedenie</div>
           <div class="menu-line">claude · fable · high</div>
-          <div class="menu-line">Remote Control „{preflight.next_lead_name}“</div>
+          {#if preflight.next_lead_name}
+            <div class="menu-line">Remote Control „{preflight.next_lead_name}“</div>
+          {/if}
           <div class="menu-label" id="mode-label">Režim</div>
           <div class="chips" role="group" aria-labelledby="mode-label">
             {#each CHIP_MODES as m}
@@ -192,6 +206,12 @@
           {#each preflight.warnings as w}
             <div class="warning">{w}</div>
           {/each}
+          {#if preflightError}
+            <div class="failure">Kontrola pred štartom zlyhala: {preflightError}</div>
+          {/if}
+          {#if error}
+            <div class="failure" role="alert">{error}</div>
+          {/if}
           <button class="primary" disabled={launching} onclick={() => launch('lead', menuMode)}>Spustiť Vedenie</button>
         </div>
         <button class="menu-block shell-block" disabled={launching} onclick={() => launch('shell')}>
@@ -202,8 +222,16 @@
     {/if}
   </div>
 
-  {#if error}
+  {#if error && !menuOpen}
     <div class="error" role="alert">{error}</div>
+  {/if}
+
+  {#if launchWarnings.length > 0}
+    <div class="launch-warnings">
+      {#each launchWarnings as w}
+        <div>{w}</div>
+      {/each}
+    </div>
   {/if}
 
   <div class="panes">
@@ -233,29 +261,41 @@
     min-width: 0;
   }
 
+  /* Not scrollable: the menu is positioned against it and must not be clipped. */
   .tab-bar {
     position: relative;
     display: flex;
     align-items: flex-end;
-    gap: 2px;
     padding: 0 8px;
     border-bottom: 1px solid #30363d;
     font-size: 13px;
+  }
+
+  /* Only the tabs scroll. The 1px negative margin lets the selected tab's own
+     bottom border cover the bar's border line without overflowing the scroller. */
+  .tabs-scroll {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    min-width: 0;
+    margin-bottom: -1px;
     overflow-x: auto;
+    overflow-y: hidden;
+    /* A visible scrollbar would push the tabs off the bar's border line. */
+    scrollbar-width: none;
   }
 
   .tab {
+    flex: none;
     display: flex;
     align-items: center;
     border: 1px solid transparent;
-    border-bottom: 0;
     border-radius: 6px 6px 0 0;
     color: #8b949e;
   }
 
   .tab.selected {
-    margin-bottom: -1px;
-    border-color: #30363d;
+    border-color: #30363d #30363d #161b22;
     background: #161b22;
     color: #e6edf3;
   }
@@ -386,6 +426,15 @@
   .chip.bypass[aria-pressed='true'] { background: #21262d; }
 
   .warning { color: #d29922; font-size: 12px; }
+  .failure { color: #f85149; font-size: 12px; }
+
+  .launch-warnings {
+    padding: 6px 12px;
+    background: #161b22;
+    border-bottom: 1px solid #30363d;
+    color: #d29922;
+    font-size: 12px;
+  }
 
   .primary, .secondary {
     padding: 5px 12px;

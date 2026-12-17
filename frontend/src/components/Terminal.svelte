@@ -22,6 +22,10 @@
   // Another window attached this terminal; ours is read-only until the user takes it back.
   let taken = $state(false)
   let destroyed = false
+  // Replayed scrollback can contain terminal queries (device attributes, colours,
+  // cursor position). xterm answers them through onData; those answers belong to
+  // the past and must not be typed into the live shell or Claude session.
+  let replaying = 0
   let gone = false
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let connected = $state(false)
@@ -231,6 +235,7 @@
     // Send input to server. Re-enable auto-scroll on user input so they
     // always see the response to what they typed.
     term.onData((data) => {
+      if (replaying > 0) return
       if (canSend()) {
         autoScroll = true
         send('input', { id, data })
@@ -400,7 +405,15 @@
       const msg = JSON.parse(e.data)
       switch (msg.type) {
         case 'output':
-          term.write(msg.data as string, () => { if (autoScroll) term.scrollToBottom() })
+          if (msg.replay) {
+            replaying++
+            term.write(msg.data as string, () => {
+              replaying--
+              if (autoScroll) term.scrollToBottom()
+            })
+          } else {
+            term.write(msg.data as string, () => { if (autoScroll) term.scrollToBottom() })
+          }
           break
         case 'exit':
           term.writeln('\r\n\x1b[33m[session ended]\x1b[0m')
@@ -411,6 +424,9 @@
           break
         case 'create':
           taken = false
+          // Resizes were suppressed while taken; the PTY still has the other
+          // window's size.
+          fitAndNotify()
           // The server replays its scrollback next; drop what is already shown.
           term.reset()
           break

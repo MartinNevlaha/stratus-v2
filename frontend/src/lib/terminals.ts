@@ -94,7 +94,8 @@ export async function closeTerminal(id: string): Promise<void> {
 
 export async function terminalPreflight(): Promise<{ warnings: string[]; next_lead_name: string }> {
   const res = await fetch('/api/terminals/preflight')
-  if (!res.ok) throw await failure(res, 'terminal preflight')
+  // The caller words the failure for the user, so only the server's message is thrown.
+  if (!res.ok) throw new Error(await errorMessage(res))
   const body = await res.json()
   return { warnings: body.warnings ?? [], next_lead_name: body.next_lead_name ?? '' }
 }

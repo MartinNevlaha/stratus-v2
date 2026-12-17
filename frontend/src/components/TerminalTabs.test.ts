@@ -13,15 +13,26 @@ function lead(over: Partial<TerminalInfo> = {}): TerminalInfo {
 interface Call { url: string; method: string; body?: string }
 let calls: Call[]
 
-function stubFetch(terminals: TerminalInfo[]) {
+interface StubOptions {
+  preflightStatus?: number
+  postStatus?: number
+  postBody?: unknown
+}
+
+function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
   calls = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
     calls.push({ url, method, body: init?.body as string | undefined })
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
-    if (url.endsWith('/api/terminals/preflight')) return json({ warnings: [], next_lead_name: 'Vedenie 2' })
-    if (url.endsWith('/api/terminals') && method === 'POST') return json({ id: 'lead-2', label: 'Vedenie 2', warnings: [] }, 201)
+    if (url.endsWith('/api/terminals/preflight')) {
+      if (opts.preflightStatus) return json({ error: 'preflight exploded' }, opts.preflightStatus)
+      return json({ warnings: [], next_lead_name: 'Vedenie 2' })
+    }
+    if (url.endsWith('/api/terminals') && method === 'POST') {
+      return json(opts.postBody ?? { id: 'lead-2', label: 'Vedenie 2', warnings: [] }, opts.postStatus ?? 201)
+    }
     if (url.endsWith('/api/terminals')) return json({ terminals })
     if (method === 'DELETE') return new Response(null, { status: 204 })
     return json({})
@@ -115,6 +126,71 @@ it('should close the terminal when the user confirms', async () => {
     await vi.waitFor(() => expect(target.querySelector('[aria-label="Zavrieť terminál"]')).not.toBeNull())
     ;(target.querySelector('[aria-label="Zavrieť terminál"]') as HTMLButtonElement).click()
     await vi.waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/api/terminals/lead-1'))).toBe(true))
+  } finally {
+    await unmount(app)
+  }
+})
+
+function openMenu(target: HTMLElement) {
+  ;(target.querySelector('[aria-label="Nová záložka"]') as HTMLButtonElement).click()
+}
+
+it('should show the launch failure inside the menu when the launch came from the menu', async () => {
+  stubFetch([lead()], { postStatus: 500, postBody: { error: 'claude nenájdený' } })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    button(target, 'Spustiť Vedenie').click()
+    await vi.waitFor(() => expect(target.querySelector('.menu')?.textContent).toContain('Terminál sa nepodarilo spustiť: claude nenájdený'))
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should show a failed pre-start check in the menu instead of an empty Remote Control name', async () => {
+  stubFetch([lead()], { preflightStatus: 500 })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')?.textContent).toContain('Kontrola pred štartom zlyhala: preflight exploded'))
+    expect(target.querySelector('.menu')?.textContent).not.toContain('Remote Control „“')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should press the default mode chip again each time the menu opens', async () => {
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    button(target, 'bez povolení').click()
+    await vi.waitFor(() => expect(button(target, 'bez povolení').getAttribute('aria-pressed')).toBe('true'))
+    openMenu(target) // closes
+    await vi.waitFor(() => expect(target.querySelector('.menu')).toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    expect(button(target, 'predvolený').getAttribute('aria-pressed')).toBe('true')
+    expect(button(target, 'bez povolení').getAttribute('aria-pressed')).toBe('false')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should show the pre-start warnings of a launch under the tab bar', async () => {
+  stubFetch([], { postBody: { id: 'lead-2', label: 'Vedenie', warnings: ['ANTHROPIC_API_KEY je nastavený', 'CLAUDECODE je nastavený'] } })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Žiadny terminál.'))
+    button(target, 'Nové Vedenie').click()
+    await vi.waitFor(() => expect(target.querySelector('.launch-warnings')).not.toBeNull())
+    const lines = [...target.querySelectorAll('.launch-warnings div')].map((d) => d.textContent)
+    expect(lines).toEqual(['ANTHROPIC_API_KEY je nastavený', 'CLAUDECODE je nastavený'])
   } finally {
     await unmount(app)
   }

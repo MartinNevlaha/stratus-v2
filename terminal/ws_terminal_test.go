@@ -313,3 +313,68 @@ func TestServeWS_Adopt_NoDetachedSession_CreatesWithGivenID(t *testing.T) {
 		t.Fatal("session fresh was not created")
 	}
 }
+
+// readOutputs reads server messages until pred returns true for the output seen
+// so far and returns every output message with its replay flag.
+func readOutputs(t *testing.T, conn *websocket.Conn, pred func(all string) bool) []struct {
+	Data   string
+	Replay bool
+} {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var outs []struct {
+		Data   string
+		Replay bool
+	}
+	var all string
+	for !pred(all) {
+		var msg struct {
+			Type   string `json:"type"`
+			Data   any    `json:"data"`
+			Replay bool   `json:"replay"`
+		}
+		if err := wsjson.Read(ctx, conn, &msg); err != nil {
+			t.Fatalf("read (output=%q): %v", all, err)
+		}
+		if s, ok := msg.Data.(string); ok && msg.Type == MsgOutput {
+			outs = append(outs, struct {
+				Data   string
+				Replay bool
+			}{s, msg.Replay})
+			all += s
+		}
+	}
+	return outs
+}
+
+func TestServeWS_AttachReplayIsMarkedAndLiveOutputIsNot(t *testing.T) {
+	m := newTestManager(t)
+	srv := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+	defer srv.Close()
+
+	c1 := dialTerminal(t, srv)
+	sendMsg(t, c1, MsgCreate, map[string]string{"id": "replay"})
+	readUntil(t, c1, func(s, _ string) bool { return s != "" })
+	sendMsg(t, c1, MsgInput, map[string]string{"id": "replay", "data": "echo old-output\n"})
+	readUntil(t, c1, func(_, o string) bool { return strings.Contains(o, "old-output") })
+	c1.Close(websocket.StatusNormalClosure, "bye")
+
+	c2 := dialTerminal(t, srv)
+	defer c2.Close(websocket.StatusNormalClosure, "bye")
+	sendMsg(t, c2, MsgCreate, map[string]string{"id": "replay"})
+	replay := readOutputs(t, c2, func(all string) bool { return strings.Contains(all, "old-output") })
+	for _, o := range replay {
+		if !o.Replay {
+			t.Fatalf("output after create has replay=false: %q", o.Data)
+		}
+	}
+
+	sendMsg(t, c2, MsgInput, map[string]string{"id": "replay", "data": "echo fresh-output\n"})
+	live := readOutputs(t, c2, func(all string) bool { return strings.Contains(all, "fresh-output") })
+	for _, o := range live {
+		if o.Replay {
+			t.Fatalf("live output has replay=true: %q", o.Data)
+		}
+	}
+}
