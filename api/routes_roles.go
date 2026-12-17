@@ -60,7 +60,10 @@ func (s *Server) effectiveRoles() (roles.Table, error) {
 // modelCatalog is the catalog GET /api/roles shows and PUT validates against: the
 // one claude reports, kept for an hour, else the static one with the error text, which
 // is kept for a minute so that a broken claude is not asked on every request.
-func (s *Server) modelCatalog(ctx context.Context) (catalog []roles.Model, catalogErr string) {
+//
+// The fetch does not use the request's context: a client that goes away must not leave
+// "context canceled" cached as a failure.
+func (s *Server) modelCatalog() (catalog []roles.Model, catalogErr string) {
 	s.rolesMu.Lock()
 	defer s.rolesMu.Unlock()
 	if s.rolesCached != nil && time.Since(s.rolesCachedAt) < rolesCatalogTTL {
@@ -76,10 +79,10 @@ func (s *Server) modelCatalog(ctx context.Context) (catalog []roles.Model, catal
 			if err != nil {
 				return nil, fmt.Errorf("find claude: %w", err)
 			}
-			return roles.FetchCatalog(ctx, claude, s.projectRoot)
+			return roles.FetchCatalog(ctx, claude)
 		}
 	}
-	models, err := fetch(ctx)
+	models, err := fetch(context.Background())
 	if err != nil {
 		log.Printf("roles: model catalog: %v", err)
 		s.rolesFailErr, s.rolesFailedAt = err.Error(), time.Now()
@@ -97,7 +100,7 @@ func (s *Server) rolesView(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, "load roles failed")
 		return
 	}
-	catalog, catalogErr := s.modelCatalog(r.Context())
+	catalog, catalogErr := s.modelCatalog()
 	eff, sources := roles.Effective(global, project)
 	labels := map[string]string{}
 	for _, role := range roles.AgentRoles {
@@ -127,7 +130,7 @@ func (s *Server) handlePutRoles(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
 		return
 	}
-	catalog, _ := s.modelCatalog(r.Context())
+	catalog, _ := s.modelCatalog()
 	if err := roles.Validate(t, catalog); err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return

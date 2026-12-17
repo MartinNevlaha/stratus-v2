@@ -2,6 +2,7 @@ package roles
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,7 +154,7 @@ echo '{"type":"system"}'
 cat "`+fixture+`"
 exec sleep 30
 `)
-	models, err := FetchCatalog(context.Background(), bin, t.TempDir())
+	models, err := FetchCatalog(context.Background(), bin)
 	if err != nil {
 		t.Fatalf("FetchCatalog: %v", err)
 	}
@@ -164,13 +165,44 @@ exec sleep 30
 
 func TestFetchCatalog_ClaudeExitsWithoutAnswer(t *testing.T) {
 	bin := fakeClaude(t, "read -r line\nexit 1\n")
-	if _, err := FetchCatalog(context.Background(), bin, t.TempDir()); err == nil {
+	if _, err := FetchCatalog(context.Background(), bin); err == nil {
 		t.Error("FetchCatalog = nil error, want one")
 	}
 }
 
 func TestFetchCatalog_MissingBinary(t *testing.T) {
-	if _, err := FetchCatalog(context.Background(), filepath.Join(t.TempDir(), "nope"), t.TempDir()); err == nil {
+	if _, err := FetchCatalog(context.Background(), filepath.Join(t.TempDir(), "nope")); err == nil {
 		t.Error("FetchCatalog = nil error, want one")
+	}
+}
+
+func TestFetchCatalog_RunsInAnEmptyScratchDirectoryThatIsRemoved(t *testing.T) {
+	fixture, err := filepath.Abs("testdata/initialize.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := filepath.Join(t.TempDir(), "cwd")
+	bin := fakeClaude(t, `read -r line
+pwd > "`+seen+`"
+ls -A | wc -l >> "`+seen+`"
+cat "`+fixture+`"
+`)
+	if _, err := FetchCatalog(context.Background(), bin); err != nil {
+		t.Fatalf("FetchCatalog: %v", err)
+	}
+	raw, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Fields(string(raw))
+	if len(lines) != 2 || lines[1] != "0" {
+		t.Fatalf("claude saw %q, want its directory and 0 entries", raw)
+	}
+	cwd, _ := os.Getwd()
+	if lines[0] == cwd || strings.HasPrefix(cwd, lines[0]) {
+		t.Errorf("claude ran in %s, want a scratch directory apart from the working directory %s", lines[0], cwd)
+	}
+	if _, err := os.Stat(lines[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("scratch directory %s still exists: %v", lines[0], err)
 	}
 }

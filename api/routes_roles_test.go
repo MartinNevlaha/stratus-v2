@@ -152,6 +152,31 @@ func TestRolesGet_CachesAFailedCatalogForAMinute(t *testing.T) {
 	}
 }
 
+func TestRolesGet_CanceledRequestDoesNotCacheAFailure(t *testing.T) {
+	s, _ := newRolesServer(t)
+	calls := 0
+	s.rolesCatalog = func(ctx context.Context) ([]roles.Model, error) {
+		calls++
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return roles.StaticCatalog(), nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	s.handleGetRoles(w, httptest.NewRequest(http.MethodGet, "/api/roles", nil).WithContext(ctx))
+	if out := decodeRoles(t, w); out.CatalogError != "" {
+		t.Errorf("catalog_error = %q after a canceled request, want none", out.CatalogError)
+	}
+	if out := decodeRoles(t, doRoles(s, http.MethodGet, "", "")); out.CatalogError != "" {
+		t.Errorf("next GET catalog_error = %q, want none", out.CatalogError)
+	}
+	if calls != 1 {
+		t.Errorf("catalog read %d times, want once (the success is cached)", calls)
+	}
+}
+
 func TestRolesPut_InvalidScope400(t *testing.T) {
 	s, _ := newRolesServer(t)
 	for _, q := range []string{"", "?scope=team"} {

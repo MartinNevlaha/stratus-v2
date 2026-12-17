@@ -94,10 +94,16 @@ func ParseInitialize(raw []byte) ([]Model, error) {
 	return out, nil
 }
 
-// FetchCatalog asks claude for its models: it starts claude headless in dir,
-// sends the initialize control request and reads the answer. No user message is
-// sent, so no model turn runs.
-func FetchCatalog(ctx context.Context, claudeBin, dir string) ([]Model, error) {
+// FetchCatalog asks claude for its models: it starts claude headless in a fresh
+// empty directory (never in a project, whose plugin hooks would run), sends the
+// initialize control request and reads the answer. No user message is sent, so
+// no model turn runs.
+func FetchCatalog(ctx context.Context, claudeBin string) ([]Model, error) {
+	dir, err := os.MkdirTemp("", "stratus-catalog-")
+	if err != nil {
+		return nil, fmt.Errorf("fetch model catalog: create scratch directory: %w", err)
+	}
+	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, claudeBin, "-p", "--input-format", "stream-json",
