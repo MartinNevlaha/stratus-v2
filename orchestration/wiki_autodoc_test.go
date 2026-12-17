@@ -313,3 +313,45 @@ func TestBuildAutodocContent_NilChangeSummary(t *testing.T) {
 		}
 	}
 }
+
+func TestFeatureSlugFromID_StripsFlowPrefix(t *testing.T) {
+	if got := featureSlugFromID("flow-oprava-pisma"); got != "oprava-pisma" {
+		t.Errorf("featureSlugFromID = %q, want oprava-pisma", got)
+	}
+}
+
+// chanAutodocStore reports every upsert on a channel.
+type chanAutodocStore struct{ ch chan *db.WikiPage }
+
+func (s *chanAutodocStore) UpsertWikiPageByWorkflow(ctx context.Context, workflowID, featureSlug string, page *db.WikiPage) (*db.WikiPage, error) {
+	s.ch <- page
+	return page, nil
+}
+
+func TestCoordinatorDocumentFlow_WritesWikiPage(t *testing.T) {
+	store := &chanAutodocStore{ch: make(chan *db.WikiPage, 1)}
+	coord := NewCoordinator(nil)
+	coord.SetWikiStore(store)
+
+	w := &WorkflowState{ID: "flow-oprava-pisma", Type: "flow", Title: "Oprava písma", PlanContent: "## Plán\n\nx"}
+	coord.DocumentFlow(w)
+	w.Title = "changed after the call" // the pipeline works on a copy
+
+	select {
+	case page := <-store.ch:
+		if page.Title != "Oprava písma" {
+			t.Errorf("page title = %q, want the flow title", page.Title)
+		}
+		if got := page.Metadata["source"]; got != "workflow:flow-oprava-pisma" {
+			t.Errorf("source = %v, want workflow:flow-oprava-pisma", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no wiki page written within 2s")
+	}
+}
+
+func TestCoordinatorDocumentFlow_NoWikiStore(t *testing.T) {
+	coord := NewCoordinator(nil)
+	coord.DocumentFlow(&WorkflowState{ID: "flow-x", Title: "X"}) // must not panic
+	time.Sleep(50 * time.Millisecond)
+}

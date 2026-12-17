@@ -325,17 +325,28 @@ func (c *Coordinator) Transition(id string, to Phase) (*WorkflowState, error) {
 	}
 
 	if to == PhaseComplete && from == PhaseLearn {
-		snapshot := *state
-		go RunLearnPipeline(context.Background(), LearnPipelineDeps{
-			State:      &snapshot,
-			WikiStore:  c.wikiStore,
-			Enricher:   c.enricher,
-			EventStore: c.learnEventStore,
-			Timeout:    c.learnPipelineTimeout,
-		})
+		c.startLearnPipeline(state)
 	}
 
 	return state, nil
+}
+
+// DocumentFlow writes the Wiki page of a flow that has ended, in the background and
+// the same way the learn→complete transition does. The caller keeps its pointer.
+func (c *Coordinator) DocumentFlow(w *WorkflowState) {
+	c.startLearnPipeline(w)
+}
+
+// startLearnPipeline runs the learn pipeline on a copy of state in its own goroutine.
+func (c *Coordinator) startLearnPipeline(state *WorkflowState) {
+	snapshot := *state
+	go RunLearnPipeline(context.Background(), LearnPipelineDeps{
+		State:      &snapshot,
+		WikiStore:  c.wikiStore,
+		Enricher:   c.enricher,
+		EventStore: c.learnEventStore,
+		Timeout:    c.learnPipelineTimeout,
+	})
 }
 
 // trackBugFixTasks gives a bug workflow a task per fix attempt, so the dashboard can show

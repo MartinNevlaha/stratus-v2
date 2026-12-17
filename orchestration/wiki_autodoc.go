@@ -31,7 +31,7 @@ type WikiEnricher interface {
 
 // typePrefixes lists recognised workflow-type prefixes that should be stripped
 // from the workflow ID when deriving the feature slug.
-var typePrefixes = []string{"spec-", "bug-", "e2e-"}
+var typePrefixes = []string{"spec-", "bug-", "e2e-", "flow-"}
 
 // featureSlugFromID strips a recognised type prefix (if any) from the
 // workflow ID, leaving the kebab-case feature slug.
