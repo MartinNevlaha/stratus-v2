@@ -556,6 +556,14 @@ func TestPhaseGuard_KontrolaBashWriteProbes(t *testing.T) {
 		// a hard verb after a prefix is still in command position
 		"sudo unlink f", "FOO=1 shred f", "cd sub && unlink f", "echo x | xargs unlink", "\\unlink f", "$(unlink f)",
 		"if git branch -D x; then ls; fi",
+		// a git verb followed directly by an operator
+		"git stash;ls", "git stash&&ls", "git stash|cat", "(git stash)", "cd x;git stash;go test ./...",
+		"git stash<x", "git pull;ls", "git merge&&ls", "patch<x.diff", "git worktree prune;ls", "(git worktree prune)",
+		// a hard verb behind a prefix that takes arguments
+		"sudo -u root unlink f", "timeout 5 unlink f", "nice -n 10 shred f", "env -u X unlink f",
+		"xargs -I {} unlink {}",
+		// --help that the command itself does not ask for
+		"find . -name x -delete --help", "unlink f # --help", "unlink f --help",
 	}
 	for _, cmd := range denied {
 		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "kontrola", Cwd: root, ToolInput: map[string]any{"command": cmd}})
@@ -582,6 +590,12 @@ func TestPhaseGuard_KontrolaBashWriteProbes(t *testing.T) {
 		"grep -rn unlink .", "echo shred", "git update-index --help", "git branch --help", "git tag", "git tag -l",
 		"git tag --list", "git tag --contains abc123", "git tag -l 'v*'", "git tag --points-at HEAD",
 		"git tag --sort=-creatordate", "git stash list", "git stash show -p", "git stash list | head",
+		// a stash read followed directly by an operator, a sort key that starts with a dash
+		"git stash list;go test ./...", "git stash show -p|head",
+		"git tag --sort -creatordate", "git branch --sort -committerdate",
+		// a prefix with arguments in front of a read, a command's own --help
+		"timeout 60 go test ./...", "nice -n 10 grep -rn shred .", "sudo -u root grep -rn unlink .",
+		"unlink --help", "git -C sub branch --help",
 	}
 	for _, cmd := range allowed {
 		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "kontrola", Cwd: root, ToolInput: map[string]any{"command": cmd}})
@@ -677,6 +691,11 @@ func TestPhaseGuard_DiagnostikaBashWriteProbes(t *testing.T) {
 		{"git branch -D x", worktree, false},
 		{"git update-ref refs/heads/x HEAD", worktree, false},
 		{"git branch -a", worktree, true},
+		// a write verb followed directly by an operator, a hard verb behind a prefix with arguments
+		{"git stash;ls", root, false},
+		{"git pull;ls", root, false},
+		{"git stash;ls", worktree, true},
+		{"timeout 5 unlink f", worktree, false},
 		// reads stay allowed
 		{"git -C " + root + " log --oneline -3", worktree, true},
 		{"git diff", root, true},

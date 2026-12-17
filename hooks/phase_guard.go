@@ -356,12 +356,12 @@ func underRoot(path, root string) bool {
 // change the working tree, formatters in write mode, installers and downloads. They are matched
 // on the original case, since flags like -O and -o differ.
 var softWriteVerbRes = []*regexp.Regexp{
-	regexp.MustCompile(gitPrefix + `(?:checkout|restore|clean|apply|am|revert|switch|pull)(?:\s|$)`),
+	regexp.MustCompile(gitPrefix + `(?:checkout|restore|clean|apply|am|revert|switch|pull)` + wordEnd),
 	regexp.MustCompile(`\b(?:gofmt|goimports)\b[^;&|]*\s-w\b`),
 	regexp.MustCompile(`\bgo\s+(?:fmt|generate|get)\b`),
 	regexp.MustCompile(`\bgo\s+mod\s+(?:tidy|vendor)\b`),
 	regexp.MustCompile(`\bgo\s+(?:build|test)\b[^;&|]*\s-o\b`),
-	regexp.MustCompile(`(?:^|[\s;&|(])(?:patch|ln|rsync|wget)(?:\s|$)`),
+	regexp.MustCompile(`(?:^|[\s;&|(])(?:patch|ln|rsync|wget)` + wordEnd),
 	regexp.MustCompile(`\bsort\b[^;&|]*\s(?:-o|--output)\b`),
 	regexp.MustCompile(`\bcurl\b[^;&|]*\s(?:-[a-zA-Z]*[oO]|--output|--remote-name\S*)(?:\s|=|$)`),
 	regexp.MustCompile(`\btar\b[^;&|]*\s(?:-[a-zA-Z]*[xcru][a-zA-Z]*|--extract|--create|--append|--update)(?:\s|$)`),
@@ -373,23 +373,43 @@ var softWriteVerbRes = []*regexp.Regexp{
 	regexp.MustCompile(`\bsed\b[^;&|]*\s(?:-[a-zA-Z]*i\S*|--in-place\S*)(?:\s|$)`),
 }
 
+// wordEnd ends a command or subcommand name: whitespace, a shell operator or the end, so that
+// `git stash;ls` and `(git pull)` are read as the verb they run.
+const wordEnd = `(?:[\s;&|()<>]|$)`
+
+// cmdPrefix matches a command that runs the rest of its line as a command, with its options.
+// Options that take a separate value are named per prefix (`sudo -u root`, `nice -n 10`,
+// `xargs -I {}`), and timeout takes a duration.
+const cmdPrefix = `(?:sudo(?:\s+(?:-[a-zA-Z]*[ugCDhprtTU]\s+\S+|-\S+))*` +
+	`|nice(?:\s+(?:-n\s+\S+|-\S+))*` +
+	`|env(?:\s+(?:-[a-zA-Z]*[uCS]\s+\S+|-\S+))*` +
+	`|xargs(?:\s+(?:-[a-zA-Z0-9]*[IdEanLPs]\s+\S+|-\S+))*` +
+	`|timeout(?:\s+(?:-[ks]\s+\S+|-\S+))*\s+\S+` +
+	`|(?:nohup|time|command|exec|builtin|if|then|else|elif|do|while|until|!)(?:\s+-\S+)*)`
+
 // cmdPos matches where a command starts: the start of a segment, after `$(`, a backtick or a
-// brace, past environment assignments, sudo-like prefixes and shell keywords, and an optional
+// brace, past environment assignments, cmdPrefix and shell keywords, and an optional
 // backslash. Verbs matched here are not mistaken for an argument (`grep unlink .`).
-const cmdPos = "(?:^|[;&|(`{\n])\\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\\S*|" +
-	"(?:sudo|env|nice|nohup|time|command|exec|builtin|xargs|if|then|else|elif|do|while|until|!)(?:\\s+-\\S+)*)\\s+)*\\\\?"
+const cmdPos = "(?:^|[;&|(`{\n])\\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\\S*|" + cmdPrefix + ")\\s+)*\\\\?"
 
 // roleHardVerbRes match commands that delete files or change the repository's refs and index.
 // Both roles are refused them everywhere: refs are shared with the project's checkout.
 var roleHardVerbRes = []*regexp.Regexp{
 	regexp.MustCompile(cmdPos + `find\b[^;&|]*\s-(?:delete|fprint\w*|fls)\b`),
-	regexp.MustCompile(cmdPos + `(?:unlink|shred)(?:\s|$)`),
+	regexp.MustCompile(cmdPos + `(?:unlink|shred)` + wordEnd),
 	regexp.MustCompile(cmdPos + gitPrefix + `branch\b[^;&|]*\s(?:-[a-zA-Z]*[fdDmMcCu][a-zA-Z]*|` +
 		`--(?:force|delete|move|copy|set-upstream-to|unset-upstream|edit-description))(?:\s|=|$)`),
 	regexp.MustCompile(cmdPos + gitPrefix + `tag\b[^;&|]*\s(?:-[a-zA-Z]*[dfasmu][a-zA-Z]*|--(?:delete|force|annotate|sign|message))(?:\s|=|$)`),
-	regexp.MustCompile(cmdPos + gitPrefix + `worktree\s+(?:remove|prune|move|lock|unlock|repair)(?:\s|$)`),
-	regexp.MustCompile(cmdPos + gitPrefix + `(?:update-ref|update-index|read-tree|symbolic-ref)(?:\s|$)`),
+	regexp.MustCompile(cmdPos + gitPrefix + `worktree\s+(?:remove|prune|move|lock|unlock|repair)` + wordEnd),
+	regexp.MustCompile(cmdPos + gitPrefix + `(?:update-ref|update-index|read-tree|symbolic-ref)` + wordEnd),
 }
+
+// helpRe matches a command, or a git subcommand, whose first argument is --help: it only prints
+// text. A --help anywhere else (`unlink f # --help`) does not make the command harmless.
+var helpRe = regexp.MustCompile(cmdPos + `(?:` + gitPrefix + `)?[A-Za-z][\w-]*\s+--help\b`)
+
+// sortValueRe is `--sort <key>`: the key may start with a dash (`-creatordate`) and is no flag.
+var sortValueRe = regexp.MustCompile(`--sort\s+(\S+)`)
 
 var gitTagRe = regexp.MustCompile(cmdPos + gitPrefix + `tag(?:\s+([^;&|\n]*)|$)`)
 
@@ -421,12 +441,10 @@ func gitTagCreates(seg string) bool {
 }
 
 // roleHardVerb reports whether a segment of the command runs one of roleHardVerbRes or creates
-// a tag. A segment that asks for --help only prints text.
+// a tag. A command that asks for its own --help only prints text.
 func roleHardVerb(view string) bool {
 	for _, seg := range commandSplit.Split(view, -1) {
-		if strings.Contains(seg, " --help") {
-			continue
-		}
+		seg = sortValueRe.ReplaceAllString(helpRe.ReplaceAllString(seg, " "), "--sort=$1")
 		for _, re := range roleHardVerbRes {
 			if re.MatchString(seg) {
 				return true
@@ -439,20 +457,18 @@ func roleHardVerb(view string) bool {
 	return false
 }
 
-var gitStashRe = regexp.MustCompile(gitPrefix + `stash(?:\s|$)`)
+// gitStashRe captures what ends the word `stash`.
+var gitStashRe = regexp.MustCompile(gitPrefix + `stash(` + wordEnd + `)`)
 
 // stashReadRe is what, on the same line, makes `git stash` a read: its next word.
-var stashReadRe = regexp.MustCompile(`^[ \t]+(?:list|show)(?:\s|$)`)
+var stashReadRe = regexp.MustCompile(`^[ \t]+(?:list|show)` + wordEnd)
 
 // gitStashWrites reports whether the command runs `git stash` as anything but `list` or `show`.
-// Only the next word on the same line counts, so a newline, `#` or CRLF cannot hide a bare stash.
+// Only the next word on the same line counts, so a newline, `#`, CRLF or an operator (`;`,
+// `&&`, `|`, `)`) cannot hide a bare stash.
 func gitStashWrites(view string) bool {
-	for _, loc := range gitStashRe.FindAllStringIndex(view, -1) {
-		end := loc[1]
-		if end > 0 && (view[end-1] == ' ' || view[end-1] == '\t' || view[end-1] == '\n' || view[end-1] == '\r') {
-			end--
-		}
-		if !stashReadRe.MatchString(view[end:]) {
+	for _, m := range gitStashRe.FindAllStringSubmatchIndex(view, -1) {
+		if !stashReadRe.MatchString(view[m[2]:]) {
 			return true
 		}
 	}
@@ -645,7 +661,7 @@ var writeCommandRe = regexp.MustCompile(
 	`\b(?:tee|install|rmdir|rm|mkdir|mv|cp|touch|chmod|chown|truncate)\b` +
 		// dd only writes with if=/of=; bare `dd` is also a date-format token (`MM-DD`).
 		`|\bdd\s+(?:if|of|bs|count|conv|seek|skip)=` +
-		`|` + gitPrefix + `(?:(?:add|commit|push|rebase|cherry-pick|reset)\b|merge(?:\s|$))`)
+		`|` + gitPrefix + `(?:(?:add|commit|push|rebase|cherry-pick|reset)\b|merge` + wordEnd + `)`)
 
 // heredocStartRe matches a heredoc opener (`<<EOF`, `<<-'EOF'`, `<<"EOF"`) and captures its delimiter.
 var heredocStartRe = regexp.MustCompile(`<<-?\s*['"]?(\w+)['"]?`)
