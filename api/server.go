@@ -49,11 +49,13 @@ type Server struct {
 	projectRoot string
 
 	// rolesCatalog reads the model catalog; nil means asking claude. modelCatalog keeps a
-	// successful answer for an hour.
+	// successful answer for an hour and a failed one for a minute.
 	rolesCatalog  func(ctx context.Context) ([]roles.Model, error)
 	rolesMu       sync.Mutex
 	rolesCached   []roles.Model
 	rolesCachedAt time.Time
+	rolesFailErr  string
+	rolesFailedAt time.Time
 
 	sttEndpoint   string
 	sttModel      string

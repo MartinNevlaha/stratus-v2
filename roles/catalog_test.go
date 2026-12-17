@@ -75,7 +75,7 @@ func TestStaticCatalog_Aliases(t *testing.T) {
 	for _, m := range StaticCatalog() {
 		got[m.Alias] = len(m.Efforts)
 	}
-	want := map[string]int{"fable": 5, "opus": 5, "sonnet": 5, "haiku": 0}
+	want := map[string]int{"fable": 5, "opus": 5, "sonnet": 5, "haiku": 5}
 	for alias, n := range want {
 		if got[alias] != n {
 			t.Errorf("static %s has %d efforts, want %d", alias, got[alias], n)

@@ -29,14 +29,15 @@ var aliases = []string{"fable", "opus", "sonnet", "haiku"}
 // fetchTimeout bounds how long FetchCatalog waits for claude to answer.
 const fetchTimeout = 15 * time.Second
 
-// StaticCatalog is the catalog used when claude cannot be asked.
+// StaticCatalog is the catalog used when claude cannot be asked; it lists the
+// models and effort levels claude reports.
 func StaticCatalog() []Model {
 	all := []string{"low", "medium", "high", "xhigh", "max"}
 	return []Model{
 		{Alias: "fable", Efforts: slices.Clone(all)},
 		{Alias: "opus", Efforts: slices.Clone(all)},
 		{Alias: "sonnet", Efforts: slices.Clone(all)},
-		{Alias: "haiku", Efforts: []string{}},
+		{Alias: "haiku", Efforts: slices.Clone(all)},
 	}
 }
 

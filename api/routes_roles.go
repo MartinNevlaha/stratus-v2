@@ -15,8 +15,12 @@ import (
 // maxRolesBody caps the body of PUT /api/roles; a full table is a few KB.
 const maxRolesBody = 1 << 16
 
-// rolesCatalogTTL is how long a catalog read from claude is reused.
-const rolesCatalogTTL = time.Hour
+// rolesCatalogTTL is how long a catalog read from claude is reused; rolesCatalogFailTTL
+// is how long a failed read is remembered before claude is asked again.
+const (
+	rolesCatalogTTL     = time.Hour
+	rolesCatalogFailTTL = time.Minute
+)
 
 func (s *Server) registerRolesRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/roles", s.handleGetRoles)
@@ -54,12 +58,16 @@ func (s *Server) effectiveRoles() (roles.Table, error) {
 }
 
 // modelCatalog is the catalog GET /api/roles shows and PUT validates against: the
-// one claude reports, kept for an hour, else the static one with the error text.
+// one claude reports, kept for an hour, else the static one with the error text, which
+// is kept for a minute so that a broken claude is not asked on every request.
 func (s *Server) modelCatalog(ctx context.Context) (catalog []roles.Model, catalogErr string) {
 	s.rolesMu.Lock()
 	defer s.rolesMu.Unlock()
 	if s.rolesCached != nil && time.Since(s.rolesCachedAt) < rolesCatalogTTL {
 		return s.rolesCached, ""
+	}
+	if s.rolesFailErr != "" && time.Since(s.rolesFailedAt) < rolesCatalogFailTTL {
+		return roles.StaticCatalog(), s.rolesFailErr
 	}
 	fetch := s.rolesCatalog
 	if fetch == nil {
@@ -74,9 +82,10 @@ func (s *Server) modelCatalog(ctx context.Context) (catalog []roles.Model, catal
 	models, err := fetch(ctx)
 	if err != nil {
 		log.Printf("roles: model catalog: %v", err)
-		return roles.StaticCatalog(), err.Error()
+		s.rolesFailErr, s.rolesFailedAt = err.Error(), time.Now()
+		return roles.StaticCatalog(), s.rolesFailErr
 	}
-	s.rolesCached, s.rolesCachedAt = models, time.Now()
+	s.rolesCached, s.rolesCachedAt, s.rolesFailErr = models, time.Now(), ""
 	return models, ""
 }
 

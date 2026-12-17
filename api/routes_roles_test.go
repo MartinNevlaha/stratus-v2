@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/roles"
@@ -129,6 +130,25 @@ func TestRolesGet_CachesASuccessfulCatalog(t *testing.T) {
 	doRoles(s, http.MethodGet, "", "")
 	if calls != 1 {
 		t.Errorf("catalog read %d times, want once", calls)
+	}
+}
+
+func TestRolesGet_CachesAFailedCatalogForAMinute(t *testing.T) {
+	s, _ := newRolesServer(t)
+	calls := 0
+	s.rolesCatalog = func(context.Context) ([]roles.Model, error) { calls++; return nil, errors.New("claude is gone") }
+	first := decodeRoles(t, doRoles(s, http.MethodGet, "", ""))
+	second := decodeRoles(t, doRoles(s, http.MethodGet, "", ""))
+	if calls != 1 {
+		t.Errorf("catalog read %d times within the minute, want once", calls)
+	}
+	if second.CatalogError != "claude is gone" || len(second.Catalog) != len(roles.StaticCatalog()) || first.CatalogError != second.CatalogError {
+		t.Errorf("second GET = %q / %+v, want the static fallback with the error", second.CatalogError, second.Catalog)
+	}
+	s.rolesFailedAt = time.Now().Add(-2 * time.Minute)
+	doRoles(s, http.MethodGet, "", "")
+	if calls != 2 {
+		t.Errorf("catalog read %d times after the minute, want a retry", calls)
 	}
 }
 
