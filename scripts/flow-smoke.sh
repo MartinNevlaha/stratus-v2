@@ -12,6 +12,11 @@
 # done, the session_start hook offers mcp__stratus__flow_start (and no register_workflow), and a
 # wiki page with metadata source workflow:<flow id> appears within 10 s.
 #
+# It also checks the plan's difficulty lines (one task without), the difficulty override and the
+# plan approval (a second approval conflicts), and the waits: a question held for a connected
+# dashboard (a raw WebSocket client) and answered through the API, the same question without a
+# dashboard handed back to the terminal, and a permission request opened and closed by hooks.
+#
 # Needs bash, curl, jq and go. Touches nothing but its own temp dir and the server it starts.
 # Usage: bash scripts/flow-smoke.sh   (prints OK on success, exits non-zero on the first failure)
 set -euo pipefail
@@ -19,7 +24,9 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 server_pid=""
+ws_pid=""
 cleanup() {
+	if [ -n "$ws_pid" ]; then kill "$ws_pid" 2>/dev/null || true; wait "$ws_pid" 2>/dev/null || true; fi
 	if [ -n "$server_pid" ]; then
 		kill "$server_pid" 2>/dev/null || true
 		for _ in $(seq 1 50); do # up to 5 s for a clean shutdown
@@ -47,7 +54,7 @@ fail() { # fail <what> [json]
 	exit 1
 }
 
-for tool in curl jq go; do
+for tool in curl jq go python3; do
 	command -v "$tool" >/dev/null || { echo "FAIL: $tool is required" >&2; exit 1; }
 done
 
@@ -137,6 +144,8 @@ cat >"$plan" <<'EOF'
 
 ### Task 1: Add the parser
 
+**Náročnosť:** jednoduchá — one file with exact steps
+
 - [ ] **Step 1: Write the failing test**
 
 ### Task 2: Wire the parser in
@@ -144,6 +153,27 @@ cat >"$plan" <<'EOF'
 - [ ] **Step 1: Write the failing test**
 EOF
 hook "$(write_event "$plan")"
+
+# 3b. the difficulty of the plan's tasks, the override, the approval
+flow=$(flow_json) || fail "GET /api/flows/$flow_id failed"
+jq -e '.tasks[0].difficulty == "simple" and .tasks[0].difficulty_by == "plan"' <<<"$flow" >/dev/null ||
+	fail "task 1 does not carry the difficulty of its plan line" "$flow"
+jq -e '.tasks[1].difficulty == "normal" and .tasks[1].difficulty_by == "default"' <<<"$flow" >/dev/null ||
+	fail "task 2 without a line is not normal by default" "$flow"
+jq -e '.warnings | index("Niektoré úlohy nemajú stupeň náročnosti, berú sa ako bežné.")' <<<"$flow" >/dev/null ||
+	fail "the missing-difficulty warning is absent" "$flow"
+code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X PUT "$api/api/flows/$flow_id/tasks/2/difficulty" \
+	-H 'Content-Type: application/json' -d '{"difficulty":"hard"}')
+[ "$code" = 200 ] || fail "PUT task difficulty answered $code" "$(cat "$work/resp.json")"
+jq -e '.tasks[1].difficulty == "hard" and .tasks[1].difficulty_by == "používateľ"' "$work/resp.json" >/dev/null ||
+	fail "task 2 is not hard by the user after the override" "$(cat "$work/resp.json")"
+code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/flows/$flow_id/approve" \
+	-H 'Content-Type: application/json' -d '{"summary":"Two tasks: the parser and its wiring."}')
+[ "$code" = 200 ] || fail "POST approve answered $code" "$(cat "$work/resp.json")"
+jq -e '.approval.tasks == 2' "$work/resp.json" >/dev/null || fail "approval does not cover 2 tasks" "$(cat "$work/resp.json")"
+code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/flows/$flow_id/approve" \
+	-H 'Content-Type: application/json' -d '{"summary":"again"}')
+[ "$code" = 409 ] || fail "a second approve answered $code, want 409" "$(cat "$work/resp.json")"
 
 # 4. subagent-driven-development, the ledger with both tasks complete
 hook "$(skill_event superpowers:subagent-driven-development)"
@@ -198,5 +228,93 @@ for _ in $(seq 1 50); do
 	sleep 0.2
 done
 [ -n "$page" ] || fail "no wiki page with source workflow:$flow_id within 10 s" "${pages:-}"
+
+# waits: questions for the dashboard window and permission requests
+qsession="$session-q"
+waits_json() { curl -sf "$api/api/waits"; }
+curl -sf -X PUT "$api/api/config/questions" -H 'Content-Type: application/json' -d '{"wait_seconds":20}' >/dev/null ||
+	fail "PUT /api/config/questions failed"
+
+ask_event() { # a PreToolUse AskUserQuestion payload
+	jq -nc --arg s "$qsession" --arg c "$proj" \
+		'{session_id:$s, cwd:$c, hook_event_name:"PreToolUse", tool_name:"AskUserQuestion", tool_input:{questions:[{question:"Which parser?", header:"Parser", multiSelect:false, options:[{label:"Fast", description:"quick"},{label:"Safe", description:"careful"}]}]}}'
+}
+post_tool_event() { # post_tool_event <tool> <input json>
+	jq -nc --arg s "$qsession" --arg c "$proj" --arg t "$1" --argjson i "$2" \
+		'{session_id:$s, cwd:$c, hook_event_name:"PostToolUse", tool_name:$t, tool_input:$i}'
+}
+run_ask_hook() { # run_ask_hook <output file>: the real ask_question hook, bounded by a timeout
+	(cd "$proj" && ask_event | timeout 30 env -i PATH="$work/nobin" HOME="${HOME:-$work}" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" \
+		"$work/stratus" hook ask_question >"$1")
+}
+
+# a dashboard client: a raw WebSocket upgrade on /api/ws, kept open until killed by its PID
+python3 -I -c '
+import socket, sys, time
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+s.sendall(("GET /api/ws HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+           "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n" % sys.argv[1]).encode())
+if b" 101 " not in s.recv(4096).split(b"\r\n")[0] + b" ":
+    sys.exit(1)
+open(sys.argv[2], "w").close()  # the upgrade went through: the server counts this client
+time.sleep(300)
+' "$port" "$work/ws.ready" &
+ws_pid=$!
+for _ in $(seq 1 25); do
+	[ -f "$work/ws.ready" ] && break
+	kill -0 "$ws_pid" 2>/dev/null || fail "the WebSocket client exited before the upgrade"
+	sleep 0.2
+done
+[ -f "$work/ws.ready" ] || fail "the WebSocket client did not connect within 5 s"
+
+# the held question: the hook runs in the background, the "dashboard" answers through the API
+run_ask_hook "$work/ask1.out" &
+hook_pid=$!
+wait_id=""
+for _ in $(seq 1 25); do
+	wait_id=$(waits_json | jq -r '[.waits[] | select(.kind == "question" and .state == "held")] | first | .id // empty') || true
+	[ -n "$wait_id" ] && break
+	sleep 0.2
+done
+if [ -z "$wait_id" ]; then
+	kill "$hook_pid" 2>/dev/null || true
+	fail "no held question within 5 s" "$(waits_json || true)"
+fi
+code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/waits/$wait_id/answer" \
+	-H 'Content-Type: application/json' -d '{"answers":{"Which parser?":"Safe"}}')
+[ "$code" = 200 ] || { kill "$hook_pid" 2>/dev/null || true; fail "POST answer answered $code" "$(cat "$work/resp.json")"; }
+wait "$hook_pid" || fail "the ask_question hook failed" "$(cat "$work/ask1.out")"
+jq -e '.hookSpecificOutput.permissionDecision == "allow" and .hookSpecificOutput.updatedInput.answers["Which parser?"] == "Safe"' \
+	"$work/ask1.out" >/dev/null || fail "the hook did not hand the answer to Claude Code" "$(cat "$work/ask1.out")"
+
+# no dashboard: the question goes back to the terminal at once
+kill "$ws_pid" 2>/dev/null || true
+wait "$ws_pid" 2>/dev/null || true
+ws_pid=""
+started_at=$(date +%s%N)
+run_ask_hook "$work/ask2.out" || fail "the ask_question hook failed without a dashboard" "$(cat "$work/ask2.out")"
+elapsed_ms=$((($(date +%s%N) - started_at) / 1000000))
+[ "$elapsed_ms" -lt 3000 ] || fail "the hook without a dashboard took $elapsed_ms ms, want under 3000"
+jq -e '.continue == true and (.hookSpecificOutput | not)' "$work/ask2.out" >/dev/null ||
+	fail "the hook without a dashboard did not allow unchanged" "$(cat "$work/ask2.out")"
+list=$(waits_json) || fail "GET /api/waits failed"
+jq -e '[.waits[] | select(.kind == "question" and .state == "terminal")] | length == 1' <<<"$list" >/dev/null ||
+	fail "the question without a dashboard is not a terminal wait" "$list"
+hook "$(post_tool_event AskUserQuestion '{}')"
+sleep 0.3
+list=$(waits_json) || fail "GET /api/waits failed"
+jq -e '.waits | length == 0' <<<"$list" >/dev/null || fail "the answered terminal question stayed open" "$list"
+
+# a permission request opens a wait with the command, the finished tool call closes it
+perm_cmd="rm -rf /tmp/smoke-perm"
+hook "$(jq -nc --arg s "$qsession" --arg c "$proj" --arg m "$perm_cmd" \
+	'{session_id:$s, cwd:$c, hook_event_name:"PermissionRequest", tool_name:"Bash", tool_input:{command:$m}}')"
+list=$(waits_json) || fail "GET /api/waits failed"
+jq -e --arg d "$perm_cmd" '[.waits[] | select(.kind == "permission" and .detail == $d)] | length == 1' <<<"$list" >/dev/null ||
+	fail "the permission request is not an open wait with the command" "$list"
+hook "$(post_tool_event Bash "$(jq -nc --arg m "$perm_cmd" '{command:$m}')")"
+sleep 0.3
+list=$(waits_json) || fail "GET /api/waits failed"
+jq -e '.waits | length == 0' <<<"$list" >/dev/null || fail "the permission wait stayed open after the tool call" "$list"
 
 echo OK

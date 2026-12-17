@@ -80,6 +80,7 @@ Pre-configured, automatically written to `.claude/agents/`:
 
 ### Dashboard
 - **Overview** — the running flow with its steps and plan progress, earlier workflows as history, delegated agents
+- **Čaká na teba** — what Claude waits for (open questions and permission requests) is listed at the top of the overview; while the dashboard is open you answer an `AskUserQuestion` there instead of in the terminal, and Settings → Otázky od Clauda sets how many seconds a question waits for your answer (`questions.wait_seconds`, default 60, 0 = straight to the terminal)
 - **Terminal** — full PTY terminal embedded 50/50 next to the overview via xterm.js + WebSocket
 - **Voice input (STT)** — talk instead of type: describe a feature, dictate a bug report, or think out loud while your hands stay on code. One click to record, one click to transcribe. Runs locally via faster-whisper — no cloud, no API keys, no latency
 - **Real-time** — all updates via WebSocket, no polling
@@ -142,6 +143,7 @@ Real-time metrics visualization for the workflows recorded so far:
 | `watcher` | Queues written files for Vexor re-indexing |
 | `session_start` | Registers the session and tells it how flows work and which flow it takes part in |
 | `agent_activity` | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files |
+| `ask_question` | Holds an `AskUserQuestion` for the dashboard window while it is open; otherwise the terminal asks as usual |
 | `inbox` | Delivers messages from other agent sessions into this session |
 | `session_end` | Marks the session as ended for messaging |
 
