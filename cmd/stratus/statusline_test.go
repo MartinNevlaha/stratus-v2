@@ -72,3 +72,79 @@ func TestFormatStatusline_PlacesNewSegments(t *testing.T) {
 		t.Errorf("second line = %q", lines[1])
 	}
 }
+
+func slFlowOf(t *testing.T, raw string) *slFlow {
+	t.Helper()
+	var f slFlow
+	if err := json.Unmarshal([]byte(raw), &f); err != nil {
+		t.Fatalf("parse flow: %v", err)
+	}
+	return &f
+}
+
+func TestFmtStratus_FlowOfThisSession(t *testing.T) {
+	other := slFlowOf(t, `{"id":"a","title":"Other flow","status":"running","sessions":["s-other"],
+		"steps":[{"key":"clarify","status":"running"}],"tasks":[]}`)
+	mine := slFlowOf(t, `{"id":"b","title":"Dashboard redesign for the whole product line","status":"running","sessions":["s-mine"],
+		"steps":[{"key":"clarify","status":"done"},{"key":"plan","status":"done"},{"key":"implement","status":"running"}],
+		"tasks":[{"index":1,"title":"A","status":"done"},{"index":2,"title":"B","status":"done"},{"index":3,"title":"C","status":"pending"}]}`)
+	state := &slDashboard{Flows: []*slFlow{other, mine}}
+
+	got := plain(fmtStratus(state, "s-mine"))
+	want := "◆ Dashboard redesign for the who… · Realizácia 2/3"
+	if got != want {
+		t.Errorf("fmtStratus = %q, want %q", got, want)
+	}
+}
+
+func TestFmtStratus_FirstRunningFlow(t *testing.T) {
+	finished := slFlowOf(t, `{"id":"a","title":"Old","status":"done","sessions":["s1"],"steps":[],"tasks":[]}`)
+	first := slFlowOf(t, `{"id":"b","title":"Fix login","status":"running","sessions":["s-other"],
+		"steps":[{"key":"diagnose","status":"running"},{"key":"plan","status":"pending"}],"tasks":[]}`)
+	second := slFlowOf(t, `{"id":"c","title":"Second","status":"running","sessions":[],"steps":[],"tasks":[]}`)
+	state := &slDashboard{Flows: []*slFlow{finished, first, second}}
+
+	if got, want := plain(fmtStratus(state, "s-unknown")), "◆ Fix login · Príčina"; got != want {
+		t.Errorf("fmtStratus = %q, want %q (no task count without tasks)", got, want)
+	}
+
+	// With no running step, the last finished step names the flow's position.
+	between := slFlowOf(t, `{"id":"d","title":"Between","status":"running","sessions":[],
+		"steps":[{"key":"clarify","status":"done"},{"key":"plan","status":"done"},{"key":"implement","status":"pending"}],"tasks":[]}`)
+	if got, want := plain(fmtStratus(&slDashboard{Flows: []*slFlow{between}}, "")), "◆ Between · Plán"; got != want {
+		t.Errorf("fmtStratus = %q, want %q", got, want)
+	}
+
+	// With neither a running nor a finished step, only the title shows.
+	fresh := slFlowOf(t, `{"id":"e","title":"Fresh","status":"running","sessions":[],
+		"steps":[{"key":"clarify","status":"pending"}],"tasks":[]}`)
+	if got, want := plain(fmtStratus(&slDashboard{Flows: []*slFlow{fresh}}, "")), "◆ Fresh"; got != want {
+		t.Errorf("fmtStratus = %q, want %q", got, want)
+	}
+}
+
+func TestFmtStratus_NoFlowsKeepsWorkflowSegment(t *testing.T) {
+	if got := plain(fmtStratus(nil, "s1")); got != "◈ offline" {
+		t.Errorf("nil state = %q", got)
+	}
+	if got, want := plain(fmtStratus(&slDashboard{}, "s1")), "◈ idle v"+Version; got != want {
+		t.Errorf("idle = %q, want %q", got, want)
+	}
+	done := slFlowOf(t, `{"id":"a","title":"Old","status":"done","sessions":["s1"],"steps":[],"tasks":[]}`)
+	wf := &slWorkflow{ID: "w1", Phase: "implement", Title: "Spec work", TotalTasks: 3,
+		Tasks: []slTask{{Status: "done"}}}
+	state := &slDashboard{Flows: []*slFlow{done}, Workflows: []*slWorkflow{wf}}
+	if got, want := plain(fmtStratus(state, "s1")), "◈ implement (Spec work) 1/3"; got != want {
+		t.Errorf("workflow segment = %q, want %q", got, want)
+	}
+}
+
+func TestFormatStatusline_PassesSessionIDToFlowSegment(t *testing.T) {
+	in := slInputOf(t, `{"session_id":"s-mine","context_window":{"used_percentage":20}}`)
+	mine := slFlowOf(t, `{"id":"b","title":"Mine","status":"running","sessions":["s-mine"],"steps":[],"tasks":[]}`)
+	other := slFlowOf(t, `{"id":"a","title":"Other","status":"running","sessions":["s-other"],"steps":[],"tasks":[]}`)
+	got := plain(formatStatusline(in, &slDashboard{Flows: []*slFlow{other, mine}}))
+	if !strings.Contains(got, "◆ Mine") {
+		t.Errorf("status line = %q, want this session's flow", got)
+	}
+}

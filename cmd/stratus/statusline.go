@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
+	"github.com/MartinNevlaha/stratus-v2/flow"
 )
 
 // ANSI escape codes matching better-claude colors exactly.
@@ -27,6 +28,7 @@ const (
 
 // slInput is the JSON Claude Code sends on stdin to the statusline command.
 type slInput struct {
+	SessionID string `json:"session_id"`
 	Workspace struct {
 		CurrentDir string `json:"current_dir"`
 	} `json:"workspace"`
@@ -65,6 +67,20 @@ type slInput struct {
 // slDashboard is the subset of /api/dashboard/state we care about.
 type slDashboard struct {
 	Workflows []*slWorkflow `json:"workflows"`
+	Flows     []*slFlow     `json:"flows"`
+}
+
+// slFlow mirrors the fields of flow.Flow the status line shows.
+type slFlow struct {
+	ID       string   `json:"id"`
+	Title    string   `json:"title"`
+	Status   string   `json:"status"`
+	Sessions []string `json:"sessions"`
+	Steps    []struct {
+		Key    string `json:"key"`
+		Status string `json:"status"`
+	} `json:"steps"`
+	Tasks []slTask `json:"tasks"`
 }
 
 // slWorkflow mirrors orchestration.WorkflowState JSON fields.
@@ -125,7 +141,7 @@ func formatStatusline(in slInput, state *slDashboard) string {
 	}
 
 	var second []string
-	for _, s := range []string{fmtContext(in), fmtRateLimit(in), fmtCost(in), fmtDuration(in), fmtStratus(state)} {
+	for _, s := range []string{fmtContext(in), fmtRateLimit(in), fmtCost(in), fmtDuration(in), fmtStratus(state, in.SessionID)} {
 		if s != "" {
 			second = append(second, s)
 		}
@@ -275,12 +291,17 @@ func fmtContext(in slInput) string {
 	return barColor + bar + ansiReset + fmt.Sprintf(" %.0f%% context", pct)
 }
 
-// fmtStratus returns the stratus workflow status segment.
-func fmtStratus(state *slDashboard) string {
+// fmtStratus returns the stratus status segment: the running flow of this session (else
+// the first running flow), else the first active workflow.
+func fmtStratus(state *slDashboard, sessionID string) string {
 	icon := ansiGreen + "◈" + ansiReset
 
 	if state == nil {
 		return ansiRed + "◈ offline" + ansiReset
+	}
+
+	if f := pickFlow(state.Flows, sessionID); f != nil {
+		return fmtFlow(f)
 	}
 
 	// Find the first active (non-aborted, non-complete) workflow.
@@ -325,4 +346,62 @@ func fmtStratus(state *slDashboard) string {
 	}
 
 	return icon + " " + ansiBrightWhite + text + ansiReset
+}
+
+// pickFlow returns the running flow that lists sessionID, else the first running flow,
+// else nil.
+func pickFlow(flows []*slFlow, sessionID string) *slFlow {
+	var first *slFlow
+	for _, f := range flows {
+		if f == nil || f.Status != "running" {
+			continue
+		}
+		if first == nil {
+			first = f
+		}
+		if sessionID == "" {
+			continue
+		}
+		for _, s := range f.Sessions {
+			if s == sessionID {
+				return f
+			}
+		}
+	}
+	return first
+}
+
+// fmtFlow renders "◆ <title> · <step label> <done>/<total>"; the label is the running
+// step, else the last finished one, and the count shows only when the flow has tasks.
+func fmtFlow(f *slFlow) string {
+	title := f.Title
+	if r := []rune(title); len(r) > 30 {
+		title = string(r[:30]) + "…"
+	}
+
+	label := ""
+	for _, st := range f.Steps {
+		if st.Status == "running" {
+			label = flow.StepKey(st.Key).Label()
+			break
+		}
+		if st.Status == "done" {
+			label = flow.StepKey(st.Key).Label()
+		}
+	}
+
+	text := title
+	if label != "" {
+		text += " · " + label
+	}
+	if len(f.Tasks) > 0 {
+		done := 0
+		for _, t := range f.Tasks {
+			if t.Status == "done" {
+				done++
+			}
+		}
+		text += fmt.Sprintf(" %d/%d", done, len(f.Tasks))
+	}
+	return ansiGreen + "◆" + ansiReset + " " + ansiBrightWhite + text + ansiReset
 }
