@@ -17,7 +17,7 @@
 
 ## What it is
 
-Stratus gives your AI coding assistant a persistent brain, a flow that follows larger changes made with [Superpowers](https://github.com/obra/superpowers) skills, and specialised delivery agents — all visible from a live dashboard. It runs as a local server and exposes MCP tools for memory, retrieval, flows and messaging between sessions.
+Stratus gives your AI coding assistant a persistent brain, a flow that follows larger changes made with [Superpowers](https://github.com/obra/superpowers) skills, and role agents — all visible from a live dashboard. It runs as a local server and exposes MCP tools for memory, retrieval, flows and messaging between sessions.
 
 ### Why it matters
 
@@ -58,25 +58,16 @@ Stratus follows a larger change through the [Superpowers](https://github.com/obr
 - **History** — workflows from earlier versions stay readable in Prehľad; the `orchestration` package still holds their state machine
 - **Guard** — `phase_guard` holds `delivery-system-architect` and `delivery-strategic-architect` to Markdown under `docs/`
 
-### Delivery Agents (14)
+### Role Agents (4) and Explore
 Pre-configured, automatically written to `.claude/agents/`:
 
-| Agent | Speciality |
-|-------|-----------|
-| `delivery-backend-engineer` | API, handlers, business logic |
-| `delivery-frontend-engineer` | Svelte, React, UI components |
-| `delivery-database-engineer` | Schema, migrations, queries |
-| `delivery-qa-engineer` | Tests, coverage, edge cases |
-| `delivery-devops-engineer` | CI/CD, Docker, infrastructure |
-| `delivery-mobile-engineer` | React Native, mobile UX |
-| `delivery-system-architect` | Architecture, ADRs, decomposition |
-| `delivery-strategic-architect` | High-level strategy, tech direction |
-| `delivery-code-reviewer` | Quality, correctness, best practices |
-| `delivery-governance-checker` | Compliance with project rules |
-| `delivery-ux-designer` | UX, accessibility, design systems |
-| `delivery-debugger` | Root cause analysis, bug hunting |
-| `delivery-implementation-expert` | Mixed/general implementation |
-| `delivery-skill-creator` | Creates, evaluates and tunes skills |
+| Agent | Role |
+|-------|------|
+| `navrh-a-plan` | Design, ADRs and a plan with a difficulty per task; writes Markdown under `docs/` only |
+| `diagnostika` | Root cause analysis in its own worktree; hands the result and a test back as text |
+| `implementacia` | One task of an approved plan, with tests and a commit |
+| `kontrola` | Review of a change against the plan and design; writes nothing |
+| `Explore` | Read-only codebase search, runs on Haiku |
 
 ### Dashboard
 - **Overview** — the running flow with its steps and plan progress, earlier workflows as history, delegated agents

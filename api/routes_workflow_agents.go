@@ -355,7 +355,7 @@ var (
 )
 
 // parseReviewVerdict extracts the PASS/FAIL verdict and issue counts that
-// delivery-code-reviewer reports (see .claude/rules/review-verdict-format.md).
+// the review agent reports (see .claude/rules/review-verdict-format.md).
 func parseReviewVerdict(msg string) db.ReviewVerdict {
 	var v db.ReviewVerdict
 	if m := verdictRe.FindAllStringSubmatch(msg, -1); len(m) > 0 {

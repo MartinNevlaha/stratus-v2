@@ -63,13 +63,11 @@ For each skill in `.claude/skills/` that is NOT in the above list:
    - MAJOR if `coordinator-compatible` (unlisted coordinator skill is invisible to routing)
    - MINOR if `utility` (tool available but no agent knows to use it)
 
-For each integration gap, determine the best-fit agent(s) by matching the skill's domain to agent responsibilities:
-- Code generation, API, backend logic → `delivery-backend-engineer`
-- UI, components, frontend → `delivery-frontend-engineer`, `delivery-ux-designer`
-- Database, migrations, queries → `delivery-database-engineer`
-- Deployment, CI/CD, infra → `delivery-devops-engineer`
-- Mobile (React Native / Expo) → `delivery-mobile-engineer`
-- Testing, coverage → `delivery-qa-engineer`
+For each integration gap, determine the best-fit agent by matching the skill's domain to the role agents:
+- Design, ADRs, plans → `navrh-a-plan`
+- Root-cause diagnosis → `diagnostika`
+- Code, tests, migrations, infra (any implementation work) → `implementacia`
+- Review, tests run, verification → `kontrola`
 - Research, docs, analysis → multiple agents may benefit
 
 ---
@@ -78,21 +76,19 @@ For each integration gap, determine the best-fit agent(s) by matching the skill'
 
 Enumerate every `.md` file in `.claude/agents/`.
 
-Expected delivery agents (installed by `stratus init`):
-- `delivery-implementation-expert`
-- `delivery-backend-engineer`
-- `delivery-frontend-engineer`
-- `delivery-database-engineer`
-- `delivery-devops-engineer`
-- `delivery-qa-engineer`
-- `delivery-code-reviewer`
-- `delivery-debugger`
+Expected role agents (installed by `stratus init`):
+- `navrh-a-plan`
+- `diagnostika`
+- `implementacia`
+- `kontrola`
+- `Explore` (read-only search on Haiku)
 
 Detect:
-- **Missing expected agent** — one of the 8 is absent; `stratus init` may not have been run
+- **Missing expected agent** — one of the 5 is absent; `stratus init` may not have been run
+- **Leftover delivery agent** — a `delivery-*.md` file from an older Stratus; `stratus refresh` removes unchanged copies, a customized one stays and can be deleted by hand
 - **Naming conflict** — two agents with the same `name` in frontmatter
 - **Responsibility overlap** — two agents claiming the same domain (implementation, QA, review, etc.)
-- **Reviewer with write tools** — `delivery-code-reviewer` or `delivery-debugger` must NOT have Edit/Write; flag any reviewer/debugger agent with write access
+- **Reviewer with write tools** — `kontrola` must NOT have Edit/Write; flag any reviewer agent with write access
 - **User agent without frontmatter** — missing `name` or `description` reduces hook enforcement fidelity
 
 ---
@@ -101,23 +97,22 @@ Detect:
 
 From the project root, check for the following files and directories:
 
-| Signal | Detected | Relevant Agents |
-|--------|----------|-----------------|
-| `package.json` | Node/JS project | `delivery-frontend-engineer` |
-| `package.json` with `expo` or `react-native` dep | React Native app | `delivery-mobile-engineer` |
-| `go.mod` | Go backend | `delivery-backend-engineer` |
-| `requirements.txt` or `pyproject.toml` | Python | `delivery-backend-engineer` |
-| `Cargo.toml` | Rust | `delivery-backend-engineer` |
-| `**/migrations/` directory or `*.sql` files | Database migrations | `delivery-database-engineer` |
-| `.github/workflows/` or `Dockerfile` | CI/CD / containerized | `delivery-devops-engineer` |
+| Signal | Detected |
+|--------|----------|
+| `package.json` | Node/JS project |
+| `package.json` with `expo` or `react-native` dep | React Native app |
+| `go.mod` | Go backend |
+| `requirements.txt` or `pyproject.toml` | Python |
+| `Cargo.toml` | Rust |
+| `**/migrations/` directory or `*.sql` files | Database migrations |
+| `.github/workflows/` or `Dockerfile` | CI/CD / containerized |
 
 For test framework detection, read `package.json` scripts and devDependencies for: `jest`, `vitest`, `playwright`, `cypress`. Also check for `pytest` in requirements, `go test` patterns in Makefile.
 
 Report:
 - Detected stack (e.g., "Go + Svelte + SQLite")
-- Agent coverage: for each relevant agent, ✓ (installed) or ✗ (missing)
+- Agent coverage: for each role agent, ✓ (installed) or ✗ (missing)
 - `run-tests` skill compatibility: confirm detected test runner is supported
-- Agents that are installed but appear **irrelevant** (e.g., `delivery-mobile-engineer` when no React Native is detected) — flag as INFO, not an error
 
 ---
 
@@ -133,7 +128,7 @@ Expected rules (installed by `stratus init`):
 Detect:
 - **Missing expected rule**
 - **Rule that overrides delegation** — instructs the main Claude instance to write/fix code directly
-- **Global rule conflict** — `~/.claude/rules/` or `~/.claude/CLAUDE.md` with instructions like "always fix errors immediately" or "write code as requested" that bypass delegation to the delivery agents
+- **Global rule conflict** — `~/.claude/rules/` or `~/.claude/CLAUDE.md` with instructions like "always fix errors immediately" or "write code as requested" that bypass delegation to the role agents
 
 ---
 
@@ -149,7 +144,7 @@ Use Glob pattern `**/CLAUDE.md` from the project root to find all instances.
 **Conflict detection** (existing behavior):
 - Does it instruct Claude to write code directly (bypassing Agent delegation)?
 - Does it override or disable hook enforcement?
-- Does it conflict with the delivery agents' roles (architects write only Markdown under `docs/`, reviewers and debuggers do not write code)?
+- Does it conflict with the role agents (`navrh-a-plan` writes only Markdown under `docs/`, `kontrola` writes nothing, `diagnostika` writes only in its own copy)?
 - Is the content a stub or outdated?
 
 Note: `phase_guard` only holds the two architect agents to Markdown under `docs/`; it does not block other writes, so keep the severity.

@@ -1,11 +1,11 @@
 ---
 name: create-agent
-description: "Create new agents for Claude Code. Use when the user wants to create, add, define, or build a new agent, sub-agent, or delivery agent for their project. Also triggers on phrases like 'make me an agent', 'I need an agent that', 'add an agent for', or 'set up an agent'."
+description: "Create new agents for Claude Code. Use when the user wants to create, add, define, or build a new agent, or sub-agent for their project. Also triggers on phrases like 'make me an agent', 'I need an agent that', 'add an agent for', or 'set up an agent'."
 ---
 
 # Agent Creator
 
-A skill for creating delivery agents for Claude Code in a Stratus project.
+A skill for creating agents for Claude Code in a Stratus project.
 
 ## Agent format
 
@@ -44,7 +44,7 @@ Ask the user (or extract from context):
 ### 2. Design the agent
 
 Draft:
-- **name** — kebab-case, e.g. `delivery-data-analyst`
+- **name** — kebab-case, e.g. `data-analyst`
 - **description** — one clear sentence describing when to delegate to this agent
 - **tools** — start conservative (read/grep/glob), add write/edit/bash only if needed
 - **body** — markdown instructions: role definition, workflow steps, what to output
@@ -84,7 +84,7 @@ Show the user a summary: name, tools, skills.
 | Read-only analysis | `Read, Grep, Glob` |
 | Code review | `Read, Grep, Glob` |
 | Code generation / fixing | `Read, Grep, Glob, Edit, Write` |
-| Full delivery agent | `Read, Grep, Glob, Edit, Write, Bash` |
+| Full implementation agent | `Read, Grep, Glob, Edit, Write, Bash` |
 | DevOps / infra | `Read, Grep, Glob, Bash` |
 
 ## Existing skills to consider
@@ -94,7 +94,7 @@ Before writing the body, check what skills are available:
 ls .claude/skills/
 ```
 
-Common skills to attach to delivery agents:
+Common skills to attach to agents:
 - `governance-db` — access project governance docs
 - `run-tests` — run test suite after changes
 - `code-review` — review own output

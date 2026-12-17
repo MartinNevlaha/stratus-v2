@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/MartinNevlaha/stratus-v2/agents"
@@ -38,24 +39,98 @@ func TestEmbeddedAgents_PreloadUsableSkills(t *testing.T) {
 	}
 }
 
-// Reviewers, the debugger and the strategic architect get the Stratus MCP tools that read,
-// never the whole server, which could move phases or register workflows; the first three
-// write nothing at all. delivery-system-architect keeps the server. Architects' Write/Edit are
-// held to docs/ by the phase guard.
-func TestEmbeddedAgents_ReadOnlyAgentsGetReadOnlyStratusTools(t *testing.T) {
-	for _, name := range []string{"delivery-code-reviewer", "delivery-governance-checker", "delivery-debugger", "delivery-strategic-architect"} {
+var roleAgentNames = []string{"Explore", "diagnostika", "implementacia", "kontrola", "navrh-a-plan"}
+
+// frontmatterLine returns the value of a top-level frontmatter key of an embedded agent.
+func frontmatterLine(t *testing.T, content, key string) (string, bool) {
+	t.Helper()
+	front, _, ok := strings.Cut(strings.TrimPrefix(content, "---\n"), "\n---\n")
+	if !ok {
+		t.Fatalf("no frontmatter in:\n%s", content)
+	}
+	for _, line := range strings.Split(front, "\n") {
+		if v, found := strings.CutPrefix(line, key+":"); found {
+			return strings.TrimSpace(v), true
+		}
+	}
+	return "", false
+}
+
+// The embedded agents are the four role agents and Explore on Haiku: the delivery agents are gone.
+func TestEmbeddedAgents_AreTheRoleAgents(t *testing.T) {
+	entries, err := agentsFS.ReadDir("agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, strings.TrimSuffix(e.Name(), ".md"))
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, roleAgentNames) {
+		t.Fatalf("embedded agents = %v, want %v", got, roleAgentNames)
+	}
+
+	for _, name := range roleAgentNames {
+		data, err := agentsFS.ReadFile("agents/" + name + ".md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		content := string(data)
+		if v, _ := frontmatterLine(t, content, "name"); v != name {
+			t.Errorf("%s: name = %q, want the file stem", name, v)
+		}
 		agent, err := agents.ParseAgentFile(filepath.Join("agents", name+".md"))
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
-		for _, tool := range agent.Tools {
-			writes := tool == "Edit" || tool == "Write"
-			if tool == "mcp__stratus" || (writes && name != "delivery-strategic-architect") {
-				t.Errorf("%s is read-only but has %s: %v", name, tool, agent.Tools)
+		for _, shout := range []string{"MUSÍŠ", "NIKDY", "MUST", "NEVER"} {
+			if strings.Contains(agent.Body, shout) {
+				t.Errorf("%s: body shouts %q", name, shout)
 			}
 		}
-		if !slices.Contains(agent.Tools, "mcp__stratus__retrieve") {
-			t.Errorf("%s lacks mcp__stratus__retrieve: %v", name, agent.Tools)
+		if lines := strings.Count(agent.Body, "\n") + 1; lines >= 40 {
+			t.Errorf("%s: body has %d lines, want fewer than 40", name, lines)
+		}
+	}
+
+	kontrola, err := agents.ParseAgentFile(filepath.Join("agents", "kontrola.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range kontrola.Tools {
+		if tool == "Write" || tool == "Edit" {
+			t.Errorf("kontrola writes nothing but has %s: %v", tool, kontrola.Tools)
+		}
+	}
+
+	explore, _ := agentsFS.ReadFile("agents/Explore.md")
+	if v, _ := frontmatterLine(t, string(explore), "model"); v != "haiku" {
+		t.Errorf("Explore model = %q, want haiku", v)
+	}
+	diag, _ := agentsFS.ReadFile("agents/diagnostika.md")
+	if v, _ := frontmatterLine(t, string(diag), "isolation"); v != "worktree" {
+		t.Errorf("diagnostika isolation = %q, want worktree", v)
+	}
+}
+
+// The skills that fork into an agent name a role agent.
+func TestSkills_ForkIntoRoleAgents(t *testing.T) {
+	want := map[string]string{
+		"code-review":          "kontrola",
+		"security-review":      "kontrola",
+		"run-tests":            "kontrola",
+		"find-bugs":            "diagnostika",
+		"explain-architecture": "navrh-a-plan",
+		"create-architecture":  "navrh-a-plan",
+	}
+	for skill, agent := range want {
+		data, err := skillsFS.ReadFile("skills/" + skill + "/SKILL.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := frontmatterLine(t, string(data), "agent"); v != agent {
+			t.Errorf("%s: agent = %q, want %q", skill, v, agent)
 		}
 	}
 }

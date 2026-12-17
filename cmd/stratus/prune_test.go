@@ -253,7 +253,7 @@ func TestShippedAssets_CoversEveryEmbeddedTree(t *testing.T) {
 	got := shippedAssets()
 	for _, key := range []string{
 		"skills/code-review/SKILL.md",
-		"agents/delivery-code-reviewer.md",
+		"agents/kontrola.md",
 		"mods/stratus/hooks/hooks.json",
 	} {
 		if !got[key] {
@@ -471,5 +471,32 @@ func TestRefresh_PrunesWorkflowSkillsAndRule(t *testing.T) {
 		if _, ok := stored[key]; ok {
 			t.Errorf("key %s of a pruned file is still stored", key)
 		}
+	}
+}
+
+// refresh removes the installed copy of a delivery agent this version no longer ships, as
+// long as the user did not change it.
+func TestPruneRemovedAssets_RemovesPristineDeliveryAgent(t *testing.T) {
+	root := t.TempDir()
+	pristine := writeInstalled(t, root, ".claude/agents/delivery-debugger.md", "as installed")
+	edited := writeInstalled(t, root, ".claude/agents/delivery-qa-engineer.md", "as installed")
+	writeInstalled(t, root, ".claude/agents/delivery-qa-engineer.md", "edited by the user")
+	stored := map[string]string{
+		"agents/delivery-debugger.md":    pristine,
+		"agents/delivery-qa-engineer.md": edited,
+	}
+
+	res, err := pruneRemovedAssets(root, stored, shippedAssets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(root, ".claude/agents/delivery-debugger.md") {
+		t.Error("the pristine delivery agent was not removed")
+	}
+	if !exists(root, ".claude/agents/delivery-qa-engineer.md") {
+		t.Error("an edited delivery agent was removed")
+	}
+	if !slices.Equal(res.Kept, []string{".claude/agents/delivery-qa-engineer.md"}) {
+		t.Errorf("Kept = %v", res.Kept)
 	}
 }

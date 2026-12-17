@@ -19,10 +19,10 @@ func TestInitClaudeCode_WritesProjectAssetsAndHooksPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("project skill missing: %v", err)
 	}
-	if !strings.Contains(string(review), "agent: delivery-code-reviewer\n") {
+	if !strings.Contains(string(review), "agent: kontrola\n") {
 		t.Errorf("forked skill should name the project agent by its bare name:\n%s", review)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".claude", "agents", "delivery-code-reviewer.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".claude", "agents", "kontrola.md")); err != nil {
 		t.Errorf("project agent missing: %v", err)
 	}
 	for _, rel := range []string{".claude/skills/stratus/.claude-plugin/plugin.json", ".claude/skills/stratus/hooks/hooks.json"} {
@@ -53,7 +53,7 @@ func TestRefreshClaudeCode_UpdatesAnOlderInstallInPlace(t *testing.T) {
 		}
 	}
 	older("skills/code-review/SKILL.md", ".claude/skills/code-review/SKILL.md", "an older code-review skill\n")
-	older("agents/delivery-debugger.md", ".claude/agents/delivery-debugger.md", "an older debugger\n")
+	older("agents/kontrola.md", ".claude/agents/kontrola.md", "an older kontrola\n")
 	older("skills/find-bugs/SKILL.md", ".claude/skills/find-bugs/SKILL.md", "an older find-bugs skill\n")
 	if err := os.WriteFile(filepath.Join(root, ".claude", "skills", "find-bugs", "SKILL.md"), []byte("my own bug hunt\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -65,8 +65,8 @@ func TestRefreshClaudeCode_UpdatesAnOlderInstallInPlace(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(root, ".claude", "skills", "code-review", "SKILL.md")); string(got) != string(review) {
 		t.Errorf("an unchanged older skill was not updated in place")
 	}
-	debugger, _ := agentsFS.ReadFile("agents/delivery-debugger.md")
-	if got, _ := os.ReadFile(filepath.Join(root, ".claude", "agents", "delivery-debugger.md")); string(got) != string(debugger) {
+	agent, _ := agentsFS.ReadFile("agents/kontrola.md")
+	if got, _ := os.ReadFile(filepath.Join(root, ".claude", "agents", "kontrola.md")); string(got) != string(agent) {
 		t.Errorf("an unchanged older agent was not updated in place")
 	}
 	if got, _ := os.ReadFile(filepath.Join(root, ".claude", "skills", "find-bugs", "SKILL.md")); string(got) != "my own bug hunt\n" {

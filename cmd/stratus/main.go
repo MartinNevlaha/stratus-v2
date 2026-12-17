@@ -711,19 +711,11 @@ Larger changes run as a flow with the Superpowers plugin (flow_start, flow_steps
 Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`
 
 	const ccAgents = `Agents written to .claude/agents/:
-  delivery-implementation-expert  — general-purpose implementation
-  delivery-backend-engineer       — API, services, handlers
-  delivery-frontend-engineer      — UI, components, pages
-  delivery-ux-designer            — UI/UX design specs and design systems
-  delivery-database-engineer      — schema, migrations, queries
-  delivery-devops-engineer        — CI/CD, Docker, infrastructure
-  delivery-mobile-engineer        — React Native / Expo (iOS + Android)
-  delivery-system-architect       — component designs, API contracts (writes docs/ only)
-  delivery-strategic-architect    — ADRs, technology selection (writes docs/ only)
-  delivery-qa-engineer            — tests, coverage, lint
-  delivery-code-reviewer          — code quality + security review
-  delivery-governance-checker     — governance & ADR compliance
-  delivery-debugger               — root cause diagnosis`
+  navrh-a-plan   — design, ADRs and a plan with a difficulty per task (writes docs/ only)
+  diagnostika    — root cause diagnosis in its own worktree
+  implementacia  — one task of an approved plan, with tests and a commit
+  kontrola       — review of a change against the plan (read-only)
+  Explore        — read-only search on Haiku`
 
 	const rules = `Rules written to .claude/rules/:
   review-verdict-format — structured PASS/FAIL verdicts
