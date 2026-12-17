@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { appChannel } from '$lib/embed'
+  import { terminalFocus } from '$lib/terminalFocus.svelte'
   import { isDashboardOnly } from '$lib/runtime'
   const dashboardOnly = isDashboardOnly(window.location.search)
   import { appState, initStore, startUpdate, dismissUpdate, setActiveTab } from '$lib/store'
@@ -8,12 +10,13 @@
   import Team from './routes/Team.svelte'
   import Settings from './routes/Settings.svelte'
   import Wiki from './routes/Wiki.svelte'
-  import Terminal from './components/Terminal.svelte'
+  import TerminalTabs from './components/TerminalTabs.svelte'
   import ToastStack from './components/ToastStack.svelte'
 
   onMount(() => {
     if (dashboardOnly && appState.activeTab === 'terminal') setActiveTab('overview')
     initStore()
+    return appChannel()?.onShowTerminal((id) => { terminalFocus.id = id })
   })
   
   const tabs = [
@@ -124,7 +127,7 @@
           onmousedown={onDividerMouseDown}
         ></div>
         <div class="split-pane terminal-pane" style="flex: 1; min-width: 0;">
-          <Terminal />
+          <TerminalTabs />
         </div>
         {/if}
       </div>

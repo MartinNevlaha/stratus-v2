@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { transcribeAudio } from '$lib/api'
+  import { startWavRecording, type WavRecorder } from '$lib/wav'
 
   interface Props {
     onTranscript: (text: string) => void
@@ -10,15 +12,13 @@
   let recording = $state(false)
   let loading = $state(false)
   let error = $state<string | null>(null)
-  let mediaRecorder: MediaRecorder | null = null
-  let chunks: Blob[] = []
+  let recorder: WavRecorder | null = null
   let volume = $state(0)
-  let analyser: AnalyserNode | null = null
   let animFrame: number | null = null
 
   async function toggleRecording() {
     if (recording) {
-      stopRecording()
+      await stopRecording()
     } else {
       await startRecording()
     }
@@ -28,55 +28,51 @@
     error = null
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      chunks = []
-
-      // Volume visualizer
-      const ctx = new AudioContext()
-      const source = ctx.createMediaStreamSource(stream)
-      analyser = ctx.createAnalyser()
-      analyser.fftSize = 256
-      source.connect(analyser)
-      updateVolume()
-
-      mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' })
-      mediaRecorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data)
-      }
-      mediaRecorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop())
-        ctx.close()
-        if (animFrame) cancelAnimationFrame(animFrame)
-        volume = 0
-        loading = true
-        try {
-          const blob = new Blob(chunks, { type: 'audio/webm' })
-          const result = await transcribeAudio(blob)
-          onTranscript(result.text)
-        } catch (e) {
-          error = e instanceof Error ? e.message : 'Transcription failed'
-        } finally {
-          loading = false
-        }
-      }
-      mediaRecorder.start(250)
+      recorder = startWavRecording(stream)
       recording = true
+      updateVolume()
     } catch (e) {
       error = e instanceof Error ? e.message : 'Microphone access denied'
     }
   }
 
-  function stopRecording() {
+  async function stopRecording() {
+    const rec = recorder
+    recorder = null
     recording = false
-    mediaRecorder?.stop()
+    stopMeter()
+    if (!rec) return
+    loading = true
+    try {
+      const blob = await rec.stop()
+      const result = await transcribeAudio(blob)
+      onTranscript(result.text)
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Transcription failed'
+    } finally {
+      loading = false
+    }
+  }
+
+  function stopMeter() {
+    if (animFrame !== null) cancelAnimationFrame(animFrame)
+    animFrame = null
+    volume = 0
   }
 
   function updateVolume() {
-    if (!analyser) return
-    const data = new Uint8Array(analyser.frequencyBinCount)
-    analyser.getByteFrequencyData(data)
-    volume = data.reduce((a, b) => a + b, 0) / data.length / 128
+    if (!recorder) return
+    volume = Math.min(1, recorder.level() * 4)
     animFrame = requestAnimationFrame(updateVolume)
   }
+
+  // Release the microphone if the component goes away mid-recording.
+  onDestroy(() => {
+    stopMeter()
+    const rec = recorder
+    recorder = null
+    void rec?.stop().catch(() => {})
+  })
 </script>
 
 <div class="stt-wrapper">

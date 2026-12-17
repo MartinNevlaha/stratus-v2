@@ -3,93 +3,169 @@ package api
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"log"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+	"unicode"
 )
 
-// allowedImageTypes maps MIME types to file extensions for image uploads.
-var allowedImageTypes = map[string]string{
-	"image/png":  ".png",
-	"image/jpeg": ".jpg",
-	"image/gif":  ".gif",
-	"image/webp": ".webp",
+const (
+	// maxTerminalUpload is the largest file content accepted, in bytes.
+	maxTerminalUpload = 100 << 20
+	// multipartEnvelope is headroom over maxTerminalUpload for the multipart framing and skipped parts.
+	multipartEnvelope = 1 << 20
+	// uploadRetention is how long an uploaded file is kept.
+	uploadRetention = 7 * 24 * time.Hour
+)
+
+// terminalUploadHandler stores one uploaded file of any type under the user's
+// cache directory and answers with its absolute path. field is the multipart
+// form name the file arrives under.
+func (s *Server) terminalUploadHandler(field string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxTerminalUpload+multipartEnvelope)
+
+		mr, err := r.MultipartReader()
+		if err != nil {
+			jsonErr(w, http.StatusBadRequest, "invalid multipart: "+err.Error())
+			return
+		}
+		part, err := nextFormPart(mr, field)
+		if err != nil {
+			if isTooLarge(err) {
+				jsonErr(w, http.StatusRequestEntityTooLarge, "file too large")
+				return
+			}
+			jsonErr(w, http.StatusBadRequest, "missing file: "+err.Error())
+			return
+		}
+		defer part.Close()
+
+		cacheDir, err := os.UserCacheDir()
+		if err != nil {
+			jsonErr(w, http.StatusInternalServerError, "locate cache dir: "+err.Error())
+			return
+		}
+		uploads := filepath.Join(cacheDir, "stratus", "uploads")
+		if err := os.MkdirAll(uploads, 0o700); err != nil {
+			jsonErr(w, http.StatusInternalServerError, "create uploads dir: "+err.Error())
+			return
+		}
+		pruneUploads(uploads, time.Now().Add(-uploadRetention))
+
+		dir := filepath.Join(uploads, randomID())
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			jsonErr(w, http.StatusInternalServerError, "create upload dir: "+err.Error())
+			return
+		}
+		name := uploadFileName(part.FileName())
+		dest := filepath.Join(dir, name)
+
+		if status, err := writeUpload(dest, part); err != nil {
+			if err := os.RemoveAll(dir); err != nil {
+				log.Printf("terminal upload: remove %s: %v", dir, err)
+			}
+			if status == http.StatusRequestEntityTooLarge {
+				jsonErr(w, status, "file too large")
+				return
+			}
+			jsonErr(w, status, err.Error())
+			return
+		}
+
+		json200(w, map[string]string{
+			"path":     dest,
+			"filename": name,
+		})
+	}
 }
 
-func (s *Server) handleTerminalUploadImage(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 20<<20)
-
-	if err := r.ParseMultipartForm(20 << 20); err != nil {
-		jsonErr(w, http.StatusBadRequest, "invalid multipart: "+err.Error())
-		return
+// nextFormPart returns the first part whose form name is field.
+func nextFormPart(mr *multipart.Reader, field string) (*multipart.Part, error) {
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, fmt.Errorf("no %q part", field)
+			}
+			return nil, fmt.Errorf("read multipart: %w", err)
+		}
+		if part.FormName() == field {
+			return part, nil
+		}
+		_ = part.Close()
 	}
+}
 
-	file, header, err := r.FormFile("image")
+// writeUpload copies the part to a new 0600 file and reports the HTTP status
+// to answer with when it fails.
+func writeUpload(dest string, part io.Reader) (int, error) {
+	dst, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		jsonErr(w, http.StatusBadRequest, "missing image file: "+err.Error())
-		return
+		return http.StatusInternalServerError, fmt.Errorf("create file: %w", err)
 	}
-	defer file.Close()
-
-	// Resolve extension from Content-Type or original filename.
-	ext := extFromMIME(header.Header.Get("Content-Type"))
-	if ext == "" {
-		ext = extFromFilename(header.Filename)
+	n, err := io.Copy(dst, io.LimitReader(part, maxTerminalUpload+1))
+	if cerr := dst.Close(); err == nil {
+		err = cerr
 	}
-	if ext == "" {
-		jsonErr(w, http.StatusBadRequest, "unsupported image type")
-		return
-	}
-
-	imageDir := filepath.Join(os.TempDir(), "stratus-images")
-	if err := os.MkdirAll(imageDir, 0o755); err != nil {
-		jsonErr(w, http.StatusInternalServerError, "create image dir: "+err.Error())
-		return
-	}
-
-	id := randomID()
-	filename := fmt.Sprintf("%s%s", id, ext)
-	destPath := filepath.Join(imageDir, filename)
-
-	dst, err := os.Create(destPath)
 	if err != nil {
-		jsonErr(w, http.StatusInternalServerError, "create file: "+err.Error())
-		return
+		if isTooLarge(err) {
+			return http.StatusRequestEntityTooLarge, err
+		}
+		return http.StatusInternalServerError, fmt.Errorf("write file: %w", err)
 	}
-	defer dst.Close()
-
-	if _, err := io.Copy(dst, file); err != nil {
-		jsonErr(w, http.StatusInternalServerError, "write file: "+err.Error())
-		return
+	if n > maxTerminalUpload {
+		return http.StatusRequestEntityTooLarge, errors.New("file too large")
 	}
-
-	json200(w, map[string]string{
-		"path":     destPath,
-		"filename": filename,
-	})
+	return http.StatusOK, nil
 }
 
-func extFromMIME(ct string) string {
-	if ext, ok := allowedImageTypes[ct]; ok {
-		return ext
-	}
-	return ""
+func isTooLarge(err error) bool {
+	var tooLarge *http.MaxBytesError
+	return errors.As(err, &tooLarge)
 }
 
-func extFromFilename(name string) string {
-	e := strings.ToLower(filepath.Ext(name))
-	if e == ".jpeg" {
-		e = ".jpg"
+// uploadFileName reduces a client-supplied filename to a safe base name.
+func uploadFileName(raw string) string {
+	name := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, filepath.Base(raw))
+	if name == "" || name == "." || name == ".." || name == "/" {
+		return "file"
 	}
-	for _, v := range allowedImageTypes {
-		if v == e {
-			return e
+	return name
+}
+
+// pruneUploads removes the direct children of dir last modified before cutoff.
+// Failures are logged and never fail the upload.
+func pruneUploads(dir string, cutoff time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		log.Printf("prune uploads: %v", err)
+		return
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			log.Printf("prune uploads: %v", err)
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				log.Printf("prune uploads: %v", err)
+			}
 		}
 	}
-	return ""
 }
 
 func randomID() string {

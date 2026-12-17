@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -34,6 +35,9 @@ type Server struct {
 	vexor         *vexor.Client
 	hub           *Hub
 	terminal      *terminal.Manager
+	terminals     terminalControl        // termMgr, or a fake in tests; nil without a manager
+	terminalsMu   sync.Mutex             // one terminal create at a time, so labels stay unique
+	lookClaude    func() (string, error) // finds the claude binary for a lead terminal
 	projectRoot   string
 	sttEndpoint   string
 	sttModel      string
@@ -54,6 +58,11 @@ type Server struct {
 
 	updateMu  sync.Mutex
 	rebuildMu sync.Mutex
+
+	// runRefresh and reexec are test seams for restart; nil means the real
+	// `<bin> refresh` run and syscall.Exec.
+	runRefresh func(bin, dir string) ([]byte, error)
+	reexec     func(bin string) error
 
 	onboardingMu       sync.Mutex
 	onboardingProgress *onboarding.OnboardingProgress
@@ -91,6 +100,20 @@ func NewServer(
 		skippedFiles:  skippedFiles,
 		cfg:           cfg,
 		vaultSync:     newVaultSyncForConfig(cfg, database),
+		lookClaude:    defaultLookClaude,
+	}
+	if termMgr != nil {
+		s.terminals = termMgr
+		// First the callback, then the cleanup: exits while no server ran are never reported.
+		termMgr.OnExit(func(id string) { go s.onTerminalExit(id) })
+		live := termMgr.List()
+		ids := make([]string, len(live))
+		for i, in := range live {
+			ids[i] = in.ID
+		}
+		if _, err := database.DeleteSessionsNotInTerminals(ids); err != nil {
+			log.Printf("terminals: drop sessions of gone terminals: %v", err)
+		}
 	}
 	s.indexSched = newIndexScheduler(
 		cfg.Vexor.IndexInterval(),
@@ -245,11 +268,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/workflows/{id}/comparison", s.handleRunComparison)
 	mux.HandleFunc("GET /api/workflow-agents/attention", s.handleAttention)
 	mux.HandleFunc("POST /api/workflow-agents/events", s.handleWorkflowAgentEvent)
+	mux.HandleFunc("POST /api/claude-sessions/events", s.handleSessionEvent)
+	mux.HandleFunc("GET /api/claude-sessions", s.handleListClaudeSessions)
 	mux.HandleFunc("PUT /api/workflow-agents/{id}/status", s.handleSetWorkflowAgentStatus)
 
 	// System
 	mux.HandleFunc("GET /api/system/version", s.handleVersion)
 	mux.HandleFunc("POST /api/system/update", s.handleUpdate)
+	mux.HandleFunc("POST /api/system/restart", s.handleRestart)
 
 	// STT
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)
@@ -320,7 +346,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/llm/test", s.handleTestLLM)
 
 	// Terminal
-	mux.HandleFunc("POST /api/terminal/upload-image", s.handleTerminalUploadImage)
+	mux.HandleFunc("POST /api/terminal/upload", s.terminalUploadHandler("file"))
+	mux.HandleFunc("POST /api/terminal/upload-image", s.terminalUploadHandler("image"))
+	mux.HandleFunc("GET /api/terminals", s.handleListTerminals)
+	mux.HandleFunc("POST /api/terminals", s.handleCreateTerminal)
+	mux.HandleFunc("GET /api/terminals/preflight", s.handleTerminalPreflight)
+	mux.HandleFunc("DELETE /api/terminals/{id}", s.handleDeleteTerminal)
 
 	// WebSocket
 	mux.HandleFunc("/api/ws", s.hub.ServeWS)

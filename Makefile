@@ -1,7 +1,8 @@
 BINARY := stratus
+APP_BINARY := stratus-app
 INSTALL_DIR := $(shell go env GOPATH)/bin
 
-.PHONY: build install dev dev-frontend dev-backend clean release eval-plugin
+.PHONY: build install dev dev-frontend dev-backend clean release eval-plugin app install-app uninstall-app test-app
 
 ## build: build frontend + Go binary (output: ./stratus)
 build:
@@ -30,6 +31,26 @@ dev-backend:
 dev-frontend:
 	cd frontend && npm run dev
 
+## app: build the desktop window into ./stratus-app (Linux; Go 1.26, libgtk-4-dev, libwebkitgtk-6.0-dev)
+app:
+	cd frontend && npm run build:app
+	cd cmd/stratus-app && go build -o ../../$(APP_BINARY) .
+
+## install-app: install stratus-app (production build) to GOPATH/bin with a menu entry; AUTOSTART=1 also starts it at login
+install-app:
+	cd frontend && npm run build:app
+	cd cmd/stratus-app && go build -tags production -o $(INSTALL_DIR)/$(APP_BINARY) .
+	$(INSTALL_DIR)/$(APP_BINARY) install $(if $(AUTOSTART),--autostart,)
+
+## uninstall-app: remove stratus-app, its menu entry and autostart (servers keep running)
+uninstall-app:
+	-$(INSTALL_DIR)/$(APP_BINARY) uninstall
+	rm -f $(INSTALL_DIR)/$(APP_BINARY)
+
+## test-app: run the desktop window's Go tests
+test-app:
+	cd cmd/stratus-app && go test ./...
+
 ## eval-plugin: run the stratus plugin's eval suite (evals/stratus); calls the model on your account
 ##   usage: make eval-plugin ARGS="--runs 1 --ablation none --max-cost-usd 5"
 eval-plugin:
@@ -37,7 +58,7 @@ eval-plugin:
 
 ## clean: remove build artifacts
 clean:
-	rm -f $(BINARY)
+	rm -f $(BINARY) $(APP_BINARY)
 
 ## release: bump version, build frontend, commit static assets, tag, push, and create GitHub Release
 ##   usage: make release VERSION=x.y.z

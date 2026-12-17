@@ -1,0 +1,293 @@
+// @vitest-environment jsdom
+import { it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, unmount } from 'svelte'
+import TerminalTabs from './TerminalTabs.svelte'
+import type { TerminalInfo } from '$lib/terminals'
+
+vi.mock('./Terminal.svelte')
+
+function lead(over: Partial<TerminalInfo> = {}): TerminalInfo {
+  return { id: 'lead-1', kind: 'lead', label: 'Vedenie', permission_mode: 'default', created_at: '2026-12-17T10:00:00Z', session: null, ...over }
+}
+
+interface Call { url: string; method: string; body?: string }
+let calls: Call[]
+
+interface StubOptions {
+  preflightStatus?: number
+  postStatus?: number
+  postBody?: unknown
+}
+
+function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
+  calls = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    calls.push({ url, method, body: init?.body as string | undefined })
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+    if (url.endsWith('/api/terminals/preflight')) {
+      if (opts.preflightStatus) return json({ error: 'preflight exploded' }, opts.preflightStatus)
+      return json({ warnings: [], next_lead_name: 'Vedenie 2' })
+    }
+    if (url.endsWith('/api/terminals') && method === 'POST') {
+      return json(opts.postBody ?? { id: 'lead-2', label: 'Vedenie 2', warnings: [] }, opts.postStatus ?? 201)
+    }
+    if (url.endsWith('/api/terminals')) return json({ terminals })
+    if (method === 'DELETE') return new Response(null, { status: 204 })
+    return json({})
+  }))
+}
+
+type Globals = { __sentKeys?: string[]; __visibleLines?: string[]; __keysAccepted?: boolean; __replaying?: boolean }
+const g = globalThis as Globals
+
+beforeEach(() => {
+  sessionStorage.clear()
+  g.__sentKeys = []
+  g.__visibleLines = []
+  g.__keysAccepted = true
+  g.__replaying = false
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+async function render() {
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const app = mount(TerminalTabs, { target })
+  return { target, app }
+}
+
+function button(target: HTMLElement, text: string): HTMLButtonElement {
+  const found = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)
+  if (!found) throw new Error(`no button "${text}"`)
+  return found as HTMLButtonElement
+}
+
+it('should show the empty state with both launch buttons when there are no terminals', async () => {
+  stubFetch([])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Žiadny terminál.'))
+    expect(button(target, 'Nové Vedenie')).toBeTruthy()
+    expect(button(target, 'Nový terminál')).toBeTruthy()
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should render a red bez povolení badge for a lead in bypassPermissions', async () => {
+  stubFetch([lead({ permission_mode: 'bypassPermissions' })])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('.mode-badge')).not.toBeNull())
+    const badge = target.querySelector('.mode-badge') as HTMLElement
+    expect(badge.textContent).toBe('bez povolení')
+    expect(badge.classList.contains('bypass')).toBe(true)
+    expect(target.querySelector('[data-terminal="lead-1"]')).not.toBeNull()
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should post kind lead with the chosen mode when Spustiť Vedenie is clicked', async () => {
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    ;(target.querySelector('[aria-label="Nová záložka"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Spustiť Vedenie'))
+    button(target, 'plán').click()
+    button(target, 'Spustiť Vedenie').click()
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    const post = calls.find((c) => c.method === 'POST')!
+    expect(JSON.parse(post.body!)).toEqual({ kind: 'lead', permission_mode: 'plan' })
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should ask before closing a terminal', async () => {
+  stubFetch([lead()])
+  const confirmSpy = vi.fn(() => false)
+  vi.stubGlobal('confirm', confirmSpy)
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Zavrieť terminál"]')).not.toBeNull())
+    ;(target.querySelector('[aria-label="Zavrieť terminál"]') as HTMLButtonElement).click()
+    expect(confirmSpy).toHaveBeenCalledWith('Zavrieť terminál? Proces v ňom skončí.')
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should close the terminal when the user confirms', async () => {
+  stubFetch([lead()])
+  vi.stubGlobal('confirm', vi.fn(() => true))
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Zavrieť terminál"]')).not.toBeNull())
+    ;(target.querySelector('[aria-label="Zavrieť terminál"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/api/terminals/lead-1'))).toBe(true))
+  } finally {
+    await unmount(app)
+  }
+})
+
+function openMenu(target: HTMLElement) {
+  ;(target.querySelector('[aria-label="Nová záložka"]') as HTMLButtonElement).click()
+}
+
+it('should show the launch failure inside the menu when the launch came from the menu', async () => {
+  stubFetch([lead()], { postStatus: 500, postBody: { error: 'claude nenájdený' } })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    button(target, 'Spustiť Vedenie').click()
+    await vi.waitFor(() => expect(target.querySelector('.menu')?.textContent).toContain('Terminál sa nepodarilo spustiť: claude nenájdený'))
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should show a failed pre-start check in the menu instead of an empty Remote Control name', async () => {
+  stubFetch([lead()], { preflightStatus: 500 })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')?.textContent).toContain('Kontrola pred štartom zlyhala: preflight exploded'))
+    expect(target.querySelector('.menu')?.textContent).not.toContain('Remote Control „“')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should press the default mode chip again each time the menu opens', async () => {
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    button(target, 'bez povolení').click()
+    await vi.waitFor(() => expect(button(target, 'bez povolení').getAttribute('aria-pressed')).toBe('true'))
+    openMenu(target) // closes
+    await vi.waitFor(() => expect(target.querySelector('.menu')).toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    // The lead's own badge also reads "predvolený", so look inside the launcher menu.
+    const menu = target.querySelector('.menu') as HTMLElement
+    expect(button(menu, 'predvolený').getAttribute('aria-pressed')).toBe('true')
+    expect(button(menu, 'bez povolení').getAttribute('aria-pressed')).toBe('false')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should show the pre-start warnings of a launch under the tab bar', async () => {
+  stubFetch([], { postBody: { id: 'lead-2', label: 'Vedenie', warnings: ['ANTHROPIC_API_KEY je nastavený', 'CLAUDECODE je nastavený'] } })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Žiadny terminál.'))
+    button(target, 'Nové Vedenie').click()
+    await vi.waitFor(() => expect(target.querySelector('.launch-warnings')).not.toBeNull())
+    const lines = [...target.querySelectorAll('.launch-warnings div')].map((d) => d.textContent)
+    expect(lines).toEqual(['ANTHROPIC_API_KEY je nastavený', 'CLAUDECODE je nastavený'])
+  } finally {
+    await unmount(app)
+  }
+})
+
+async function chooseMode(target: HTMLElement, label: string) {
+  await vi.waitFor(() => expect(target.querySelector('button.mode-badge')).not.toBeNull())
+  ;(target.querySelector('button.mode-badge') as HTMLButtonElement).click()
+  await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
+  const row = [...target.querySelectorAll('fieldset button')].find((b) => b.textContent?.includes(label))!
+  ;(row as HTMLButtonElement).click()
+}
+
+it('should send two Shift+Tab presses when switching from default to plan', async () => {
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await chooseMode(target, 'plán')
+    expect(g.__sentKeys).toEqual(['\x1b[Z\x1b[Z'])
+    await vi.waitFor(() => expect(target.querySelector('button.mode-badge')?.textContent).toContain('→ plán…'))
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should send nothing while the terminal shows a permission prompt', async () => {
+  g.__visibleLines = ['❯ 1. Yes']
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await chooseMode(target, 'plán')
+    await vi.waitFor(() => expect(target.textContent).toContain('V termináli je otvorená otázka alebo žiadosť o povolenie. Odpovedz na ňu a potom prepni režim.'))
+    expect(g.__sentKeys).toEqual([])
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should say so and set no pending when the terminal is open in another window', async () => {
+  g.__keysAccepted = false
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await chooseMode(target, 'plán')
+    await vi.waitFor(() => expect(target.textContent).toContain('Tento terminál je otvorený v inom okne.'))
+    expect(target.querySelector('button.mode-badge')?.textContent).not.toContain('→')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should say the mode cannot be switched by key when the session is in dontAsk', async () => {
+  stubFetch([lead({ permission_mode: 'dontAsk' })])
+  const { target, app } = await render()
+  try {
+    await chooseMode(target, 'plán')
+    await vi.waitFor(() => expect(target.textContent).toContain('Tento režim sa nedá prepnúť klávesou.'))
+    expect(g.__sentKeys).toEqual([])
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should send nothing while the terminal is still replaying its scrollback', async () => {
+  g.__replaying = true
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await chooseMode(target, 'plán')
+    await vi.waitFor(() => expect(target.textContent).toContain('Terminál sa ešte načítava. Skús to o chvíľu.'))
+    expect(g.__sentKeys).toEqual([])
+    expect(target.querySelector('button.mode-badge')?.textContent).not.toContain('→')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should select the tab of a lead whose mode badge is clicked', async () => {
+  sessionStorage.setItem('stratus-terminal-selected', 'lead-1')
+  stubFetch([lead(), lead({ id: 'lead-2', label: 'Vedenie 2' })])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelectorAll('button.mode-badge').length).toBe(2))
+    const tabs = () => [...target.querySelectorAll('[role="tab"]')]
+    expect(tabs()[0].getAttribute('aria-selected')).toBe('true')
+    ;(target.querySelectorAll('button.mode-badge')[1] as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(tabs()[1].getAttribute('aria-selected')).toBe('true'))
+  } finally {
+    await unmount(app)
+  }
+})

@@ -173,7 +173,46 @@ make install     # builds frontend + Go binary → GOPATH/bin
 | `make dev` | Start full dev loop: Go (air) + Vite with hot reload. Open `http://localhost:5173` |
 | `make dev-backend` | Go backend only with air hot reload (no Vite) |
 | `make dev-frontend` | Vite dev server only (no backend) |
+| `make app` | Build the desktop window into `./stratus-app` (Linux; development build) |
+| `make install-app` | Install a production build of `stratus-app` to `GOPATH/bin` with a menu entry; `AUTOSTART=1` also starts it at login |
+| `make uninstall-app` | Remove `stratus-app`, its menu entry and autostart (servers keep running) |
+| `make test-app` | Run the desktop window's Go tests |
 | `make clean` | Remove `./stratus` build artifact |
+
+---
+
+## Desktop app (stratus-app)
+
+`stratus-app` is a separate Linux desktop window for working across several projects. It shows your projects with their live state, opens each project's dashboard, and runs terminal tabs next to it, including Vedenie (a Claude Code lead session you can also reach through Remote Control) with a switch for its permission mode. It has a tray icon and sends a desktop notification when a session waits for you.
+
+**Requirements:** Linux with GTK 4 and WebKitGTK 6.0, Go 1.26 or newer, Node.js, Claude Code for Vedenie, and a claude.ai login for Remote Control.
+
+```bash
+sudo apt install build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev   # Ubuntu 24.04 or newer
+```
+
+**Install and start:**
+
+```bash
+make install && make install-app       # menu entry "Stratus"
+make install-app AUTOSTART=1           # also start hidden in the tray at login
+```
+
+Start it from "Stratus" in the app menu, or run `stratus-app`.
+
+- **Adding projects:** pick a known project from `~/.stratus/data`, or a folder that contains `.stratus.json` (run `stratus init` there first).
+- **Servers:** opening a project starts its server if it is not running; server logs are in `~/.stratus/app/logs/`.
+- **Closing and quitting:** closing the window hides it to the tray. Quitting from the tray leaves servers, terminals and Claude sessions running.
+- **Updating:** `stratus update` updates only the `stratus` binary; `git pull && make install && make install-app` updates both it and the window. Then choose "Reštartovať servery" in the window (terminals and sessions survive the restart); a new window build runs after you quit the window from the tray and start it again.
+- **Uninstall:** `make uninstall-app` removes the binary, the menu entry and autostart. Servers keep running.
+- **Files and images:** drag files or images onto a terminal to hand Claude their paths; the copies live in `~/.cache/stratus/uploads` for 7 days.
+- **Pasting images:** Ctrl+V with an image in the clipboard is Claude Code's own paste and needs `sudo apt install xclip` (X11) or `sudo apt install wl-clipboard` (Wayland).
+
+**Troubleshooting:**
+
+- The app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` unless you have already set that variable; export it with another value to override.
+- Dictation needs a working microphone in PipeWire or PulseAudio.
+- Remote Control warnings in the "+" menu name the environment variable or settings file that disables it.
 
 ---
 

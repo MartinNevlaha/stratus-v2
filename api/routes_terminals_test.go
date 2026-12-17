@@ -1,0 +1,519 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/config"
+	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/orchestration"
+	"github.com/MartinNevlaha/stratus-v2/terminal"
+	"github.com/MartinNevlaha/stratus-v2/vexor"
+)
+
+// fakeTerminals is a terminalControl that starts nothing and records the options.
+type fakeTerminals struct {
+	infos     []terminal.Info
+	created   []terminal.CreateOptions
+	createdID []string
+	closed    []string
+}
+
+func (f *fakeTerminals) CreateWith(id string, opts terminal.CreateOptions) (*terminal.Session, error) {
+	f.createdID = append(f.createdID, id)
+	f.created = append(f.created, opts)
+	f.infos = append(f.infos, terminal.Info{ID: id, Kind: opts.Kind, Label: opts.Label, PermissionMode: opts.PermissionMode})
+	return nil, nil
+}
+
+func (f *fakeTerminals) List() []terminal.Info { return f.infos }
+
+func (f *fakeTerminals) Close(id string) error {
+	for i, in := range f.infos {
+		if in.ID == id {
+			f.closed = append(f.closed, id)
+			f.infos = slices.Delete(f.infos, i, i+1)
+			return nil
+		}
+	}
+	return fmt.Errorf("close terminal %s: %w", id, terminal.ErrNotFound)
+}
+
+func newTerminalsServer(t *testing.T, root string) (*Server, *fakeTerminals) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	fake := &fakeTerminals{}
+	s := &Server{
+		db: setupTestDB(t), hub: NewHub(), terminals: fake, projectRoot: root,
+		lookClaude: func() (string, error) { return "/fake/claude", nil },
+	}
+	return s, fake
+}
+
+func newTestServerWithTerminals(t *testing.T, database *db.DB, mgr *terminal.Manager) *Server {
+	t.Helper()
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.ProjectRoot = root
+	cfg.DataDir = root
+	static := fstest.MapFS{"index.html": {Data: []byte(testIndexHTML)}}
+	return NewServer(database, orchestration.NewCoordinator(database), vexor.New("stratus-no-vexor", "", 1, 1),
+		NewHub(), mgr, root, "", "", static, "test", "test", nil, &cfg)
+}
+
+func doCreateTerminal(s *Server, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/terminals", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	s.handleCreateTerminal(w, req)
+	return w
+}
+
+func drainHub(ch chan Message) []Message {
+	var msgs []Message
+	for {
+		select {
+		case m := <-ch:
+			msgs = append(msgs, m)
+		default:
+			return msgs
+		}
+	}
+}
+
+func TestLeadCommand_VedenieModelEffortModeAndRemoteControl(t *testing.T) {
+	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop", "plan")
+	want := []string{"/u/.local/bin/claude", "--model", "fable", "--effort", "high", "--permission-mode", "plan",
+		"--allow-dangerously-skip-permissions", "--remote-control", "Vedenie · shop", "--name", "Vedenie · shop"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("leadCommand = %q, want %q", got, want)
+	}
+}
+
+func TestLeadUnset_DropsRemoteControlBlockers(t *testing.T) {
+	env := []string{
+		"ANTHROPIC_API_KEY=k", "CLAUDECODE=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+		"ANTHROPIC_BASE_URL=http://localhost:4000", "PATH=/usr/bin",
+	}
+	got := leadUnset(env)
+	for _, name := range []string{"ANTHROPIC_API_KEY", "CLAUDECODE", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ANTHROPIC_BASE_URL"} {
+		if !slices.Contains(got, name) {
+			t.Errorf("leadUnset = %q, want it to contain %s", got, name)
+		}
+	}
+	if slices.Contains(got, "PATH") {
+		t.Errorf("leadUnset = %q, must not contain PATH", got)
+	}
+}
+
+func TestLeadUnset_KeepsAnthropicBaseURL(t *testing.T) {
+	got := leadUnset([]string{"ANTHROPIC_BASE_URL=https://api.anthropic.com"})
+	if len(got) != 0 {
+		t.Fatalf("leadUnset = %q, want nothing", got)
+	}
+}
+
+func TestRemoteControlWarnings_NamesSettingsFileAndVar(t *testing.T) {
+	home := t.TempDir()
+	root := t.TempDir()
+	writeFile := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	userFile := filepath.Join(home, ".claude", "settings.json")
+	localFile := filepath.Join(root, ".claude", "settings.local.json")
+	writeFile(userFile, `{"env":{"ANTHROPIC_BASE_URL":"http://localhost:8080"}}`)
+	writeFile(localFile, `{"env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com","CLAUDE_CODE_USE_BEDROCK":"1","CLAUDECODE":"1"}}`)
+
+	got := remoteControlWarnings(nil, home, root)
+	want := []string{
+		"Remote Control nebude fungovať: " + userFile + " nastavuje ANTHROPIC_BASE_URL.",
+		"Remote Control nebude fungovať: " + localFile + " nastavuje CLAUDE_CODE_USE_BEDROCK.",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("remoteControlWarnings = %q, want %q", got, want)
+	}
+}
+
+func TestRemoteControlWarnings_WarnsAboutDroppedEnvExceptCLAUDECODE(t *testing.T) {
+	env := []string{"CLAUDECODE=1", "ANTHROPIC_API_KEY=k", "PATH=/usr/bin"}
+	got := remoteControlWarnings(env, t.TempDir(), t.TempDir())
+	want := []string{"Z prostredia relácie sa vynechá ANTHROPIC_API_KEY, lebo Remote Control s ním nefunguje."}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("remoteControlWarnings = %q, want %q", got, want)
+	}
+}
+
+func TestNextLabel_SkipsLiveLabels(t *testing.T) {
+	live := func(labels ...string) []terminal.Info {
+		var out []terminal.Info
+		for _, l := range labels {
+			out = append(out, terminal.Info{Label: l})
+		}
+		return out
+	}
+	cases := []struct {
+		name string
+		live []terminal.Info
+		want string
+	}{
+		{"none", nil, "Vedenie"},
+		{"first and second live", live("Vedenie", "Vedenie 2"), "Vedenie 3"},
+		{"only second live", live("Vedenie 2"), "Vedenie"},
+		{"gap is reused", live("Vedenie", "Vedenie 3"), "Vedenie 2"},
+	}
+	for _, c := range cases {
+		if got := nextLabel("Vedenie", c.live); got != c.want {
+			t.Errorf("%s: nextLabel = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestFindClaude_FallsBackToLocalBin(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "bin", "claude")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := func(string) (string, error) { return "", errors.New("not found") }
+
+	got, err := findClaude(missing, home)
+	if err != nil || got != bin {
+		t.Fatalf("findClaude = %q, %v; want %q", got, err, bin)
+	}
+	onPath := func(string) (string, error) { return "/usr/bin/claude", nil }
+	if got, err := findClaude(onPath, home); err != nil || got != "/usr/bin/claude" {
+		t.Fatalf("findClaude on PATH = %q, %v", got, err)
+	}
+}
+
+func TestFindClaude_NotFound(t *testing.T) {
+	missing := func(string) (string, error) { return "", errors.New("not found") }
+	if got, err := findClaude(missing, t.TempDir()); err == nil {
+		t.Fatalf("findClaude = %q, want an error", got)
+	}
+}
+
+func TestNewTerminalID_HasKindTimeAndSuffix(t *testing.T) {
+	id := newTerminalID("lead")
+	parts := strings.Split(id, "-")
+	if len(parts) != 3 || parts[0] != "lead" || len(parts[2]) != 4 {
+		t.Fatalf("newTerminalID = %q, want lead-<unix ms>-<4 hex>", id)
+	}
+	if !terminal.ValidSessionID(id) {
+		t.Fatalf("newTerminalID = %q is not a valid terminal id", id)
+	}
+}
+
+func TestHandleCreateTerminal_RejectsUnknownKind(t *testing.T) {
+	s, fake := newTerminalsServer(t, "/p/shop")
+	w := doCreateTerminal(s, `{"kind":"other"}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "kind must be lead or shell") {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	if len(fake.created) != 0 {
+		t.Fatalf("created %d terminals", len(fake.created))
+	}
+}
+
+func TestHandleCreateTerminal_RejectsInvalidLeadMode(t *testing.T) {
+	s, fake := newTerminalsServer(t, "/p/shop")
+	w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"dontAsk"}`)
+	want := "permission_mode must be one of default, acceptEdits, plan, auto, bypassPermissions"
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	if len(fake.created) != 0 {
+		t.Fatalf("created %d terminals", len(fake.created))
+	}
+}
+
+func TestHandleCreateTerminal_LeadWithoutClaudeIs500(t *testing.T) {
+	s, _ := newTerminalsServer(t, "/p/shop")
+	s.lookClaude = func() (string, error) { return "", errors.New("nope") }
+	w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"plan"}`)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "claude not found: install Claude Code or put it on PATH") {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleCreateTerminal_LeadPassesCommandUnsetAndMeta(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "x")
+	s, fake := newTerminalsServer(t, "/p/shop")
+	ch := listenHub(s.hub)
+
+	w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"plan"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	if len(fake.created) != 1 {
+		t.Fatalf("created %d terminals", len(fake.created))
+	}
+	opts := fake.created[0]
+	if opts.Kind != terminal.KindLead || opts.Label != "Vedenie" || opts.PermissionMode != "plan" {
+		t.Errorf("opts = %+v", opts)
+	}
+	if len(opts.Command) == 0 || opts.Command[0] != "/fake/claude" || !slices.Contains(opts.Command, "Vedenie · shop") {
+		t.Errorf("Command = %q", opts.Command)
+	}
+	if !slices.Contains(opts.Unset, "ANTHROPIC_API_KEY") {
+		t.Errorf("Unset = %q, want ANTHROPIC_API_KEY", opts.Unset)
+	}
+	var out struct {
+		ID       string   `json:"id"`
+		Label    string   `json:"label"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.ID != fake.createdID[0] || out.Label != "Vedenie" {
+		t.Errorf("response = %+v, created id %s", out, fake.createdID[0])
+	}
+	if !strings.HasPrefix(out.ID, "lead-") {
+		t.Errorf("id = %q, want lead- prefix", out.ID)
+	}
+	wantWarn := "Z prostredia relácie sa vynechá ANTHROPIC_API_KEY, lebo Remote Control s ním nefunguje."
+	if !slices.Contains(out.Warnings, wantWarn) {
+		t.Errorf("warnings = %q, want %q", out.Warnings, wantWarn)
+	}
+	msgs := drainHub(ch)
+	if len(msgs) != 1 || msgs[0].Type != "terminals_changed" {
+		t.Errorf("hub messages = %+v, want one terminals_changed", msgs)
+	}
+}
+
+func TestHandleCreateTerminal_SecondLeadGetsNextLabel(t *testing.T) {
+	s, fake := newTerminalsServer(t, "/p/shop")
+	doCreateTerminal(s, `{"kind":"lead","permission_mode":"default"}`)
+	doCreateTerminal(s, `{"kind":"lead","permission_mode":"default"}`)
+	if len(fake.created) != 2 || fake.created[1].Label != "Vedenie 2" {
+		t.Fatalf("created = %+v", fake.created)
+	}
+	if !slices.Contains(fake.created[1].Command, "Vedenie 2 · shop") {
+		t.Errorf("Command = %q", fake.created[1].Command)
+	}
+}
+
+func TestHandleCreateTerminal_ShellHasNoCommand(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "x")
+	s, fake := newTerminalsServer(t, "/p/shop")
+	w := doCreateTerminal(s, `{"kind":"shell"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	opts := fake.created[0]
+	if opts.Kind != terminal.KindShell || opts.Label != "Terminál" || opts.Command != nil || opts.Unset != nil {
+		t.Errorf("opts = %+v", opts)
+	}
+	if !strings.HasPrefix(fake.createdID[0], "shell-") {
+		t.Errorf("id = %q, want shell- prefix", fake.createdID[0])
+	}
+}
+
+func TestHandleListTerminals_JoinsLatestSession(t *testing.T) {
+	s, fake := newTerminalsServer(t, "/p/shop")
+	fake.infos = []terminal.Info{
+		{ID: "t1", Kind: terminal.KindLead, Label: "Vedenie", PermissionMode: "plan"},
+		{ID: "t2", Kind: terminal.KindShell, Label: "Terminál"},
+	}
+	now := time.Now()
+	for i, ev := range []db.SessionEvent{
+		{Event: db.SessionEventPrompt, SessionID: "old", TerminalID: "t1"},
+		{Event: db.SessionEventPrompt, SessionID: "new", TerminalID: "t1"},
+	} {
+		if _, _, err := s.db.ApplySessionEvent(ev, now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	s.handleListTerminals(w, httptest.NewRequest(http.MethodGet, "/api/terminals", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d", w.Code)
+	}
+	var out struct {
+		Terminals []struct {
+			ID             string            `json:"id"`
+			Kind           string            `json:"kind"`
+			Label          string            `json:"label"`
+			PermissionMode string            `json:"permission_mode"`
+			Session        *db.ClaudeSession `json:"session"`
+		} `json:"terminals"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Terminals) != 2 {
+		t.Fatalf("terminals = %+v", out.Terminals)
+	}
+	lead, shell := out.Terminals[0], out.Terminals[1]
+	if lead.Label != "Vedenie" || lead.PermissionMode != "plan" || lead.Session == nil || lead.Session.SessionID != "new" {
+		t.Errorf("lead = %+v session = %+v", lead, lead.Session)
+	}
+	if shell.Session != nil {
+		t.Errorf("shell session = %+v, want null", shell.Session)
+	}
+	if !strings.Contains(w.Body.String(), `"session":null`) {
+		t.Errorf("body = %s, want an explicit null session", w.Body.String())
+	}
+}
+
+func TestHandleListTerminals_EmptyIsArray(t *testing.T) {
+	s, _ := newTerminalsServer(t, "/p/shop")
+	w := httptest.NewRecorder()
+	s.handleListTerminals(w, httptest.NewRequest(http.MethodGet, "/api/terminals", nil))
+	if got := strings.TrimSpace(w.Body.String()); got != `{"terminals":[]}` {
+		t.Fatalf("body = %s", got)
+	}
+}
+
+func TestHandleDeleteTerminal_ClosesAndBroadcasts(t *testing.T) {
+	s, fake := newTerminalsServer(t, "/p/shop")
+	fake.infos = []terminal.Info{{ID: "t1"}}
+	ch := listenHub(s.hub)
+	req := httptest.NewRequest(http.MethodDelete, "/api/terminals/t1", nil)
+	req.SetPathValue("id", "t1")
+	w := httptest.NewRecorder()
+	s.handleDeleteTerminal(w, req)
+	if w.Code != http.StatusNoContent || !slices.Equal(fake.closed, []string{"t1"}) {
+		t.Fatalf("code = %d closed = %v", w.Code, fake.closed)
+	}
+	if msgs := drainHub(ch); len(msgs) != 1 || msgs[0].Type != "terminals_changed" {
+		t.Errorf("hub messages = %+v", msgs)
+	}
+}
+
+func TestHandleDeleteTerminal_Unknown404(t *testing.T) {
+	s, _ := newTerminalsServer(t, "/p/shop")
+	req := httptest.NewRequest(http.MethodDelete, "/api/terminals/nope", nil)
+	req.SetPathValue("id", "nope")
+	w := httptest.NewRecorder()
+	s.handleDeleteTerminal(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleTerminalPreflight_NamesNextLeadAndWarnings(t *testing.T) {
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "x")
+	s, fake := newTerminalsServer(t, "/p/shop")
+	fake.infos = []terminal.Info{{ID: "t1", Kind: terminal.KindLead, Label: "Vedenie"}}
+	w := httptest.NewRecorder()
+	s.handleTerminalPreflight(w, httptest.NewRequest(http.MethodGet, "/api/terminals/preflight", nil))
+	var out struct {
+		Warnings     []string `json:"warnings"`
+		NextLeadName string   `json:"next_lead_name"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.NextLeadName != "Vedenie 2 · shop" {
+		t.Errorf("next_lead_name = %q", out.NextLeadName)
+	}
+	want := "Z prostredia relácie sa vynechá ANTHROPIC_AUTH_TOKEN, lebo Remote Control s ním nefunguje."
+	if !slices.Contains(out.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", out.Warnings, want)
+	}
+}
+
+func TestHandleListClaudeSessions_AddsTerminalLabel(t *testing.T) {
+	s, fake := newTerminalsServer(t, "/p/shop")
+	fake.infos = []terminal.Info{{ID: "t1", Kind: terminal.KindLead, Label: "Vedenie 2"}}
+	now := time.Now()
+	for _, ev := range []db.SessionEvent{
+		{Event: db.SessionEventPrompt, SessionID: "bound", TerminalID: "t1"},
+		{Event: db.SessionEventPrompt, SessionID: "free"},
+	} {
+		if _, _, err := s.db.ApplySessionEvent(ev, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.handleListClaudeSessions(w, httptest.NewRequest(http.MethodGet, "/api/claude-sessions", nil))
+	var out struct {
+		Sessions []db.ClaudeSession `json:"sessions"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{}
+	for _, se := range out.Sessions {
+		labels[se.SessionID] = se.TerminalLabel
+	}
+	if labels["bound"] != "Vedenie 2" || labels["free"] != "" {
+		t.Fatalf("labels = %v", labels)
+	}
+}
+
+func TestOnTerminalExit_EndsItsSessions(t *testing.T) {
+	s, _ := newTerminalsServer(t, "/p/shop")
+	now := time.Now()
+	if _, _, err := s.db.ApplySessionEvent(db.SessionEvent{Event: db.SessionEventPrompt, SessionID: "s1", TerminalID: "t1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	ch := listenHub(s.hub)
+
+	s.onTerminalExit("t1")
+
+	left, err := s.db.ListClaudeSessions(now.Add(-time.Hour))
+	if err != nil || len(left) != 0 {
+		t.Fatalf("sessions = %+v, %v; want none", left, err)
+	}
+	var ended, changed bool
+	for _, m := range drainHub(ch) {
+		switch m.Type {
+		case "session_state":
+			raw, _ := json.Marshal(m.Payload)
+			ended = strings.Contains(string(raw), `"state":"ended"`) && strings.Contains(string(raw), `"session_id":"s1"`)
+		case "terminals_changed":
+			changed = true
+		}
+	}
+	if !ended || !changed {
+		t.Fatalf("ended = %v, terminals_changed = %v", ended, changed)
+	}
+}
+
+func TestNewServer_ReconcilesSessionsWithLiveTerminals(t *testing.T) {
+	database := setupTestDB(t)
+	now := time.Now()
+	for _, ev := range []db.SessionEvent{
+		{Event: db.SessionEventPrompt, SessionID: "gone", TerminalID: "dead"},
+		{Event: db.SessionEventPrompt, SessionID: "free"},
+	} {
+		if _, _, err := database.ApplySessionEvent(ev, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mgr := newTestTerminal(t)
+	s := newTestServerWithTerminals(t, database, mgr)
+	if s.terminals == nil {
+		t.Fatal("terminals not wired")
+	}
+	left, err := database.ListClaudeSessions(now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 || left[0].SessionID != "free" {
+		t.Fatalf("sessions = %+v, want only the unbound one", left)
+	}
+}

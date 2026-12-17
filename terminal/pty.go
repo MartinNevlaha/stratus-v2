@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,7 +31,13 @@ const (
 	dialInterval = 20 * time.Millisecond
 	// lockName is the file in the folder that the manager holds a flock on.
 	lockName = "server.lock"
+	// terminalIDVar tells the programs in a terminal, such as Claude Code's
+	// hooks, which terminal they run in.
+	terminalIDVar = "STRATUS_TERMINAL_ID"
 )
+
+// ErrNotFound means that no terminal has the id.
+var ErrNotFound = errors.New("terminal not found")
 
 // Manager runs the terminals of one project. Each terminal is a holder process
 // (`stratus pty-host`, see RunHost) with its socket in the manager's folder, so
@@ -37,11 +45,14 @@ const (
 type Manager struct {
 	dir  string
 	lock *os.File // holds the folder's flock until Disconnect
-	// hostCmd returns the command that runs the holder of id on socket.
-	hostCmd func(socket, id string) *exec.Cmd
+	// hostCmd returns the command that runs the holder of id on socket, with
+	// command in place of the shell when it is not empty.
+	hostCmd func(socket, id string, command []string) *exec.Cmd
 
 	mu       sync.RWMutex
 	sessions map[string]*Session
+	// onExit is the callback that OnExit sets; mu guards it too.
+	onExit   func(id string)
 	createMu sync.Mutex // one Create at a time, so a socket path has one starter
 	claimMu  sync.Mutex // makes "pick a detached session + attach" atomic in Adopt
 	// disconnecting is set by Disconnect: a connection that ends from then on
@@ -52,8 +63,9 @@ type Manager struct {
 // NewManager returns the manager of the terminals whose holder sockets are in
 // dir. It makes dir a private folder and takes its lock, which fails while
 // another manager holds it, so a second server for the project cannot take the
-// terminals over. It then removes sockets nobody listens on, and registers
-// every live holder that speaks protocol v1 as a detached session. It never
+// terminals over. It then removes sockets nobody listens on, registers every
+// live holder that speaks protocol v1 as a detached session, as its sidecar
+// describes it, and removes the sidecars of holders that are gone. It never
 // ends a holder.
 func NewManager(dir string) (*Manager, error) {
 	if n := len(SocketPath(dir, "x")); n > maxSocketPath {
@@ -73,8 +85,12 @@ func NewManager(dir string) (*Manager, error) {
 	m := &Manager{
 		dir:  dir,
 		lock: lock,
-		hostCmd: func(socket, id string) *exec.Cmd {
-			return exec.Command(exe, "pty-host", "--socket", socket, "--id", id)
+		hostCmd: func(socket, id string, command []string) *exec.Cmd {
+			args := []string{"pty-host", "--socket", socket, "--id", id}
+			if len(command) > 0 {
+				args = append(append(args, "--"), command...)
+			}
+			return exec.Command(exe, args...)
 		},
 		sessions: make(map[string]*Session),
 	}
@@ -94,9 +110,10 @@ func NewManager(dir string) (*Manager, error) {
 			continue
 		}
 		if s != nil {
-			m.add(s)
+			m.add(s, readInfo(sock, s.id))
 		}
 	}
+	removeOrphanSidecars(dir, entries)
 	return m, nil
 }
 
@@ -170,24 +187,41 @@ func holderFile(sock, ext string) string {
 	return strings.TrimSuffix(sock, ".sock") + ext
 }
 
-// add registers s and reads its connection until it ends.
-func (m *Manager) add(s *Session) {
+// add registers s, which info describes, and reads its connection until it
+// ends. When the terminal ends, which Disconnect never makes it do, it leaves
+// the list, its sidecar is removed and the OnExit callback runs.
+func (m *Manager) add(s *Session, info Info) {
+	s.info = info
 	m.mu.Lock()
 	m.sessions[s.id] = s
 	m.mu.Unlock()
 	go s.read(m.disconnecting.Load, func() {
 		m.mu.Lock()
-		defer m.mu.Unlock()
-		if m.sessions[s.id] == s {
+		current := m.sessions[s.id] == s
+		if current {
 			delete(m.sessions, s.id)
+			// Under mu: a new terminal with the id cannot have written its sidecar yet.
+			removeSidecar(s.sock)
+		}
+		onExit := m.onExit
+		m.mu.Unlock()
+		if current && onExit != nil {
+			onExit(s.id)
 		}
 	})
 }
 
-// Create starts a terminal with the user's shell: a new holder process for id.
-// A socket left at id's path is probed first, as NewManager does: a dead one
-// is removed, and a live holder that speaks protocol v1 is taken over instead.
+// Create starts a terminal with the user's shell: CreateWith without options.
 func (m *Manager) Create(id string) (*Session, error) {
+	return m.CreateWith(id, CreateOptions{})
+}
+
+// CreateWith starts terminal id, a new holder process that runs opts.Command
+// or else the user's shell, after writing the terminal's sidecar, so a server
+// that starts later lists it the same way. A socket left at id's path is
+// probed first, as NewManager does: a dead one is removed, and a live holder
+// that speaks protocol v1 is taken over instead, as its sidecar describes it.
+func (m *Manager) CreateWith(id string, opts CreateOptions) (*Session, error) {
 	if !ValidSessionID(id) {
 		return nil, fmt.Errorf("create terminal: invalid id %q", id)
 	}
@@ -201,19 +235,35 @@ func (m *Manager) Create(id string) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create terminal %s: %w", id, err)
 	}
-	if s == nil {
-		if s, err = m.start(sock, id); err != nil {
-			return nil, fmt.Errorf("create terminal %s: %w", id, err)
-		}
+	if s != nil {
+		m.add(s, readInfo(sock, s.id))
+		return s, nil
 	}
-	m.add(s)
+
+	info := Info{
+		ID:             id,
+		Kind:           cmp.Or(opts.Kind, KindShell),
+		Label:          cmp.Or(opts.Label, defaultLabel),
+		PermissionMode: opts.PermissionMode,
+		CreatedAt:      time.Now().UTC(),
+	}
+	if err := writeSidecar(sock, info); err != nil {
+		return nil, fmt.Errorf("create terminal %s: %w", id, err)
+	}
+	if s, err = m.start(sock, id, opts); err != nil {
+		removeSidecar(sock)
+		return nil, fmt.Errorf("create terminal %s: %w", id, err)
+	}
+	m.add(s, info)
 	return s, nil
 }
 
 // start runs a new holder for id on sock and says hello to it. The holder gets
 // a session of its own and no stdin or stdout, so it outlives the server; its
 // stderr goes to a private file, which explains a holder that does not come up.
-func (m *Manager) start(sock, id string) (*Session, error) {
+// It runs opts.Command in place of the shell, with the environment holderEnv
+// makes.
+func (m *Manager) start(sock, id string, opts CreateOptions) (*Session, error) {
 	errPath := holderFile(sock, ".err")
 	errFile, err := os.OpenFile(errPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -225,7 +275,12 @@ func (m *Manager) start(sock, id string) (*Session, error) {
 			log.Printf("terminal %s: remove %s: %v", id, errPath, err)
 		}
 	}()
-	cmd := m.hostCmd(sock, id)
+	cmd := m.hostCmd(sock, id, opts.Command)
+	base := cmd.Env
+	if base == nil {
+		base = os.Environ()
+	}
+	cmd.Env = holderEnv(base, id, opts.Unset)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, errFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err = cmd.Start()
@@ -254,6 +309,19 @@ func (m *Manager) start(sock, id string) (*Session, error) {
 		return nil, fmt.Errorf("%w; holder stderr: %s", err, bytes.TrimSpace(stderr))
 	}
 	return nil, err
+}
+
+// holderEnv returns base without the variables named in unset and without any
+// STRATUS_TERMINAL_ID, and then STRATUS_TERMINAL_ID=id.
+func holderEnv(base []string, id string, unset []string) []string {
+	env := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != terminalIDVar && !slices.Contains(unset, name) {
+			env = append(env, kv)
+		}
+	}
+	return append(env, terminalIDVar+"="+id)
 }
 
 // dialHolder dials the socket of a holder that is starting, every dialInterval
@@ -323,4 +391,40 @@ func (m *Manager) Get(id string) (*Session, bool) {
 	defer m.mu.RUnlock()
 	s, ok := m.sessions[id]
 	return s, ok
+}
+
+// List returns the live terminals, the oldest first; terminals created at the
+// same time come in the order of their ids.
+func (m *Manager) List() []Info {
+	m.mu.RLock()
+	list := make([]Info, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		list = append(list, s.info)
+	}
+	m.mu.RUnlock()
+	slices.SortFunc(list, func(a, b Info) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
+	})
+	return list
+}
+
+// Close ends terminal id as Session.Close does. It returns ErrNotFound when no
+// terminal has the id.
+func (m *Manager) Close(id string) error {
+	s, ok := m.Get(id)
+	if !ok {
+		return fmt.Errorf("close terminal %s: %w", id, ErrNotFound)
+	}
+	return s.Close()
+}
+
+// OnExit makes fn run with the id of each terminal that ends: its holder
+// exited, by itself or after Close, or the connection to it was lost. fn runs
+// once per terminal, on the goroutine that read the terminal, after the
+// terminal has left List and before its Exited channel closes, so fn should
+// not block. Disconnect leaves the terminals running, so it runs fn for none.
+func (m *Manager) OnExit(fn func(id string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onExit = fn
 }

@@ -22,6 +22,11 @@ go test ./...
 go test ./api/...
 go test ./orchestration/...
 
+# Desktop window (Linux, needs libgtk-4-dev libwebkitgtk-6.0-dev; separate Go module)
+make app           # build ./stratus-app
+make install-app   # install to GOPATH/bin with a menu entry (AUTOSTART=1 starts it at login)
+make test-app      # run the window's Go tests
+
 # Frontend dev server (hot-reload on :5173)
 cd frontend && npm install && npm run dev
 
@@ -54,6 +59,7 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 | Package | Responsibility |
 |---------|---------------|
 | `cmd/stratus` | CLI entry point; embeds static assets and writes them to disk on `init`/`refresh` |
+| `cmd/stratus-app` | Separate Go 1.26 module, the Wails desktop window: project registry, servers, watcher, shell server, tray and notifications |
 | `config` | Loads `.stratus.json` + env overrides into `Config` struct |
 | `db` | SQLite wrapper: schema, memory events, governance docs, workflows |
 | `orchestration` | Phase state machine for `spec` and `bug` workflow types |

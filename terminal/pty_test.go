@@ -29,7 +29,7 @@ func TestMain(m *testing.M) {
 		if err := flags.Parse(os.Args[1:]); err != nil {
 			os.Exit(2)
 		}
-		if err := RunHost(HostOptions{Socket: *socket, ID: *id}); err != nil {
+		if err := RunHost(HostOptions{Socket: *socket, ID: *id, Command: flags.Args()}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -39,16 +39,20 @@ func TestMain(m *testing.M) {
 }
 
 // newTestManager returns a manager over a new folder whose holders are this
-// test binary running RunHost with /bin/sh. Every holder in the folder is
-// ended when the test ends.
+// test binary running RunHost with /bin/sh, or with the terminal's command.
+// Every holder in the folder is ended when the test ends.
 func newTestManager(t *testing.T) *Manager {
 	t.Helper()
 	m, err := NewManager(filepath.Join(shortTempDir(t), "pty"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.hostCmd = func(socket, id string) *exec.Cmd {
-		cmd := exec.Command(os.Args[0], "--socket", socket, "--id", id)
+	m.hostCmd = func(socket, id string, command []string) *exec.Cmd {
+		args := []string{"--socket", socket, "--id", id}
+		if len(command) > 0 {
+			args = append(append(args, "--"), command...)
+		}
+		cmd := exec.Command(os.Args[0], args...)
 		cmd.Env = append(os.Environ(), "STRATUS_TEST_PTY_HOST=1", "SHELL=/bin/sh")
 		return cmd
 	}
@@ -642,7 +646,7 @@ func TestManager_CreateReportsHolderStderr(t *testing.T) {
 		{"socket never answers", `echo "holder-hangs pid=$$" >&2; exec sleep 30`, "holder-hangs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m.hostCmd = func(string, string) *exec.Cmd { return exec.Command("/bin/sh", "-c", tc.script) }
+			m.hostCmd = func(string, string, []string) *exec.Cmd { return exec.Command("/bin/sh", "-c", tc.script) }
 			_, err := m.Create("t1")
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Create = %v, want an error with the holder's stderr %q", err, tc.want)
@@ -653,6 +657,9 @@ func TestManager_CreateReportsHolderStderr(t *testing.T) {
 			}
 			if left, _ := filepath.Glob(filepath.Join(m.dir, "*.err")); len(left) != 0 {
 				t.Errorf("stderr files left: %v", left)
+			}
+			if left, _ := filepath.Glob(filepath.Join(m.dir, "*.json")); len(left) != 0 {
+				t.Errorf("sidecars left: %v", left)
 			}
 			if _, ok := m.Get("t1"); ok {
 				t.Error("a terminal that did not start is registered")

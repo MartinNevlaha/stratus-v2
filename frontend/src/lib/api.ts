@@ -169,20 +169,23 @@ export const triggerUpdate = () => post<{ accepted: boolean }>('/system/update',
 // STT
 export const getSttStatus = () => get<{ available: boolean; endpoint: string }>('/stt/status')
 
-export async function transcribeAudio(blob: Blob): Promise<{ text: string }> {
+export async function transcribeAudio(blob: Blob, filename = 'recording.wav'): Promise<{ text: string }> {
   const form = new FormData()
-  form.append('file', blob, 'recording.webm')
+  form.append('file', blob, filename)
   form.append('model', 'whisper-1')
   const res = await fetch(BASE + '/stt/transcribe', { method: 'POST', body: form })
   if (!res.ok) throw new Error(`STT error: ${res.status}`)
   return res.json()
 }
 
-// Terminal image upload
-export async function uploadTerminalImage(blob: Blob, filename: string): Promise<{ path: string; filename: string }> {
+// Terminal file upload (any type; the server answers the stored absolute path)
+export async function uploadTerminalFile(file: Blob, filename: string): Promise<{ path: string; filename: string }> {
+  // The server refuses it too, but only after reading 100 MiB, and then closes the connection.
+  if (file.size > 100 * 1024 * 1024) throw new Error('súbor je väčší ako 100 MB')
   const form = new FormData()
-  form.append('image', blob, filename)
-  const res = await fetch(BASE + '/terminal/upload-image', { method: 'POST', body: form })
+  form.append('file', file, filename)
+  const res = await fetch(BASE + '/terminal/upload', { method: 'POST', body: form })
+  if (res.status === 413) throw new Error('súbor je väčší ako 100 MB')
   if (!res.ok) throw new Error(`Upload error: ${res.status}`)
   return res.json()
 }

@@ -1,0 +1,58 @@
+// Package loginenv reads the environment the user's login shell sets up.
+//
+// The window started from the desktop menu or autostart has the desktop
+// session's environment, without what ~/.profile and ~/.bashrc add (go, nvm's
+// node, brew). Servers the window starts, and the leads, hooks and MCP servers
+// under them, need that environment.
+package loginenv
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os/exec"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const marker = "__STRATUS_APP_ENV__"
+
+// Resolve runs shell as an interactive login shell with env and returns the
+// environment it ends up with, as KEY=VALUE entries. It fails when the shell
+// fails or outlives ctx, prints no marker, or the result has no PATH.
+func Resolve(ctx context.Context, shell string, env []string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, shell, "-l", "-i", "-c", "printf %s "+marker+"; command env -0")
+	cmd.Env = env
+	// Nil Stdin reads from os.DevNull and nil Stderr is discarded.
+	cmd.Stdin = nil
+	cmd.Stderr = nil
+	// An interactive shell must not take over the terminal the app may run in.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// A child of an rc file can hold stdout open after the shell is killed.
+	cmd.WaitDelay = time.Second
+
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("run %s -l -i: %w", shell, err)
+	}
+	_, after, found := bytes.Cut(out, []byte(marker))
+	if !found {
+		return nil, fmt.Errorf("run %s -l -i: no environment marker in its output", shell)
+	}
+
+	var result []string
+	hasPath := false
+	for _, entry := range strings.Split(string(after), "\x00") {
+		name, _, ok := strings.Cut(entry, "=")
+		if entry == "" || !ok {
+			continue
+		}
+		hasPath = hasPath || name == "PATH"
+		result = append(result, entry)
+	}
+	if !hasPath {
+		return nil, fmt.Errorf("run %s -l -i: environment has no PATH", shell)
+	}
+	return result, nil
+}

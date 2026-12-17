@@ -13,19 +13,77 @@ import (
 
 // AgentActivity reports subagent lifecycle (SubagentStart/SubagentStop) and tool calls
 // (PostToolUse inside a subagent) to the Stratus API, so the dashboard can show agents
-// of normal workflows. Best-effort side effect: it always allows.
+// of normal workflows, and the state of the Claude session itself (running, waiting,
+// permission mode, StopFailure) for the session list. Best-effort side effects: it
+// always allows.
 func AgentActivity(event HookEvent) Decision {
-	payload, ok := buildAgentEvent(event)
-	if !ok {
-		return Decision{Continue: true}
-	}
-	body, _ := json.Marshal(payload)
 	client := &http.Client{Timeout: time.Second}
-	resp, err := client.Post("http://localhost:"+getPort()+"/api/workflow-agents/events", "application/json", bytes.NewReader(body))
+	if payload, ok := buildAgentEvent(event); ok {
+		postJSON(client, "/api/workflow-agents/events", payload)
+	}
+	if payload, ok := sessionEvent(event, os.Getenv("STRATUS_TERMINAL_ID")); ok {
+		postJSON(client, "/api/claude-sessions/events", payload)
+	}
+	return Decision{Continue: true}
+}
+
+// postJSON posts payload to the local Stratus API; failures are ignored (hooks fail open).
+func postJSON(client *http.Client, path string, payload map[string]any) {
+	body, _ := json.Marshal(payload)
+	resp, err := client.Post("http://localhost:"+getPort()+path, "application/json", bytes.NewReader(body))
 	if err == nil {
 		resp.Body.Close()
 	}
-	return Decision{Continue: true}
+}
+
+// sessionEvent maps a hook event to the claude-sessions API payload; ok is false for
+// events that do not change the session's state (and for events without a session id).
+func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
+	if event.SessionID == "" {
+		return nil, false
+	}
+	p := map[string]any{"session_id": event.SessionID, "terminal_id": terminalID}
+	if event.PermissionMode != "" {
+		p["permission_mode"] = event.PermissionMode
+	}
+	switch event.HookEventName {
+	case "SessionStart":
+		p["event"] = "session_start"
+	case "UserPromptSubmit":
+		p["event"] = "prompt"
+	case "PreToolUse":
+		w, ok := waitingEvent(event)
+		if !ok {
+			return nil, false
+		}
+		p["event"] = "waiting"
+		p["waiting_type"] = w["notification_type"]
+		p["message"] = w["message"]
+	case "PostToolUse", "PostToolUseFailure":
+		p["event"] = "tool" // a failed call also ends a wait; its free-text error is not forwarded
+	case "Notification":
+		if !notificationMeansWaiting(event.NotificationType) {
+			return nil, false
+		}
+		p["event"] = "waiting"
+		p["waiting_type"] = event.NotificationType
+		if event.NotificationType == "" {
+			p["waiting_type"] = "notification"
+		}
+		p["message"] = event.Message
+	case "Stop":
+		p["event"] = "stop"
+	case "StopFailure":
+		p["event"] = "stop_failure"
+		p["error"] = event.Error
+	case "SessionEnd":
+		p["event"] = "session_end"
+	case "SubagentStart":
+		p["event"] = "subagent_start"
+	default:
+		return nil, false
+	}
+	return p, true
 }
 
 // buildAgentEvent maps a hook event to the API payload; ok is false for events that

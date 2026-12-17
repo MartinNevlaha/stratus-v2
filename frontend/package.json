@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:app": "rm -rf ../cmd/stratus-app/internal/shell/dist/assets ../cmd/stratus-app/internal/shell/dist/app.html && vite build --config vite.app.config.ts",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
     "preview": "vite preview"
