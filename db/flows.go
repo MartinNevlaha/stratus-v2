@@ -133,3 +133,12 @@ func (d *DB) AttachFlowSession(flowID, sessionID string) error {
 	}
 	return nil
 }
+
+// DetachFlowSession unlinks a session from a flow; a missing link is no error.
+func (d *DB) DetachFlowSession(flowID, sessionID string) error {
+	_, err := d.sql.Exec(`DELETE FROM flow_sessions WHERE flow_id = ? AND session_id = ?`, flowID, sessionID)
+	if err != nil {
+		return fmt.Errorf("detach session %s from flow %s: %w", sessionID, flowID, err)
+	}
+	return nil
+}

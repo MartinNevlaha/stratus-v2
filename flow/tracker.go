@@ -34,6 +34,7 @@ type Store interface {
 	RunningFlowForSession(string) (db.FlowRow, bool, error)
 	RunningFlowByRel(string) (db.FlowRow, bool, error)
 	AttachFlowSession(string, string) error
+	DetachFlowSession(string, string) error
 }
 
 // Documenter writes the Wiki page of a flow that has ended.
@@ -91,8 +92,9 @@ type Observation struct {
 	Paths     []string `json:"paths"`
 }
 
-// Start starts a flow for the session. The session's running flow ends as
-// replaced: done when all its steps are done or skipped, else abandoned.
+// Start starts a flow for the session. A running flow the session leads ends
+// as replaced: done when all its steps are done or skipped, else abandoned. A
+// running flow the session only joined keeps running without the session.
 func (t *Tracker) Start(in StartInput) (*Flow, error) {
 	title, reason := strings.TrimSpace(in.Title), strings.TrimSpace(in.Reason)
 	if err := checkText("title", title, 200); err != nil {
@@ -116,7 +118,15 @@ func (t *Tracker) Start(in StartInput) (*Flow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("start flow: %w", err)
 	}
-	if old != nil {
+	if old != nil && old.LeadSession != in.SessionID {
+		if err := t.detach(old, in.SessionID); err != nil {
+			return nil, fmt.Errorf("start flow: %w", err)
+		}
+		if err := t.save(old, at); err != nil {
+			return nil, fmt.Errorf("start flow: leave %s: %w", old.ID, err)
+		}
+		t.publish(old, false)
+	} else if old != nil {
 		status := "abandoned"
 		if allStepsDone(old) {
 			status = "done"
@@ -413,8 +423,8 @@ func (t *Tracker) applyFiles(f *Flow, paths []string) error {
 }
 
 // followLedger catches ledger changes between the ledger's own events: a
-// changed mtime re-reads it; a deleted ledger finishes implement and, when
-// implement is the last step, ends the flow as implemented.
+// changed mtime re-reads it; a deleted ledger finishes implement. The flow
+// keeps running: finishing the branch ends it.
 func (t *Tracker) followLedger(f *Flow, at string) error {
 	if f.LedgerPath == "" {
 		return nil
@@ -422,12 +432,7 @@ func (t *Tracker) followLedger(f *Flow, at string) error {
 	fi, err := t.stat(f.LedgerPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		if f.LedgerContent != "" {
-			n := len(f.Steps)
-			lastRuns := n > 0 && f.Steps[n-1].Key == Implement && f.Steps[n-1].Status == "running"
 			f.LedgerGone(at)
-			if lastRuns {
-				f.End("done", "implemented", at)
-			}
 		}
 		return nil
 	}
@@ -463,6 +468,21 @@ func (t *Tracker) attach(f *Flow, sessionID string) error {
 	}
 	if err := t.store.AttachFlowSession(f.ID, sessionID); err != nil {
 		return fmt.Errorf("attach session: %w", err)
+	}
+	return nil
+}
+
+// detach removes the session from the flow and unlinks it in the store.
+func (t *Tracker) detach(f *Flow, sessionID string) error {
+	kept := []string{}
+	for _, s := range f.Sessions {
+		if s != sessionID {
+			kept = append(kept, s)
+		}
+	}
+	f.Sessions = kept
+	if err := t.store.DetachFlowSession(f.ID, sessionID); err != nil {
+		return fmt.Errorf("detach session: %w", err)
 	}
 	return nil
 }

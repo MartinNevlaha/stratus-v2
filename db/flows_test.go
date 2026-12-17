@@ -157,3 +157,36 @@ func TestAttachFlowSession_IsIdempotent(t *testing.T) {
 		t.Fatalf("rows = %d, %v; want 1", n, err)
 	}
 }
+
+func TestDetachFlowSession_RemovesOnlyThatSession(t *testing.T) {
+	d := openTestDB(t)
+	for _, r := range []FlowRow{
+		flowRow("f", "running", "", "", "2026-12-02T10:00:00Z"),
+		flowRow("g", "running", "", "", "2026-12-01T10:00:00Z"),
+	} {
+		if err := d.SaveFlow(r); err != nil {
+			t.Fatalf("SaveFlow: %v", err)
+		}
+	}
+	for _, link := range [][2]string{{"f", "s1"}, {"f", "s2"}, {"g", "s1"}} {
+		if err := d.AttachFlowSession(link[0], link[1]); err != nil {
+			t.Fatalf("AttachFlowSession: %v", err)
+		}
+	}
+	if err := d.DetachFlowSession("f", "s1"); err != nil {
+		t.Fatalf("DetachFlowSession: %v", err)
+	}
+	if got, ok, err := d.RunningFlowForSession("s1"); err != nil || !ok || got.ID != "g" {
+		t.Fatalf("s1: got %+v, %v, %v; want flow g", got, ok, err)
+	}
+	if got, ok, err := d.RunningFlowForSession("s2"); err != nil || !ok || got.ID != "f" {
+		t.Fatalf("s2: got %+v, %v, %v; want flow f", got, ok, err)
+	}
+	var n int
+	if err := d.sql.QueryRow(`SELECT COUNT(*) FROM flow_sessions`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("rows = %d, %v; want 2", n, err)
+	}
+	if err := d.DetachFlowSession("f", "nobody"); err != nil {
+		t.Fatalf("detaching an absent session: %v", err)
+	}
+}
