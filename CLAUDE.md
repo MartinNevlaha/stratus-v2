@@ -92,8 +92,9 @@ Workflows of earlier versions (`spec`: `plan → … → complete`, `bug`: `anal
 The agents in `cmd/stratus/agents/` are four roles plus Explore (Haiku): `navrh-a-plan` (design, ADRs, plan; writes Markdown under `docs/` only), `diagnostika` (root cause in its own worktree), `implementacia` (one plan task, tests, commit) and `kontrola` (review; writes nothing). The `delivery-*` agents are gone. Every session gets the role instruction (`roles.Instruction`) from the `session_start` hook and the MCP server instructions: which agent replaces `general-purpose` in a Superpowers skill, the `Stratus: task N | tasks N, M | final | difficulty <d>[; raise: reason]` launch line, and the model/effort table.
 
 - `agent_guard` (PreToolUse `Agent|Task`, `onFailure: block`) sends the launch to `POST /api/roles/check`, which compares the launch line, model and effort with the effective roles table (defaults, `$XDG_CONFIG_HOME/stratus/roles.json` or `~/.config/stratus/roles.json`, and the `roles` key of `.stratus.json`; `GET/PUT /api/roles`).
+- Rule 1, enforced by `agent_guard`: `implementacia` runs only in a flow with an approved plan.
 - Rule 2, enforced by `phase_guard`: `kontrola` and `diagnostika` do not write to the project (`diagnostika` writes in its own worktree), `navrh-a-plan` writes only docs.
-- Rule 3, enforced by `release_guard` (Bash, `timeout: 660`, `onFailure: block`): `git push`, a merge into the main branch, `gh pr merge` and the commands in `release.deploy_commands` (`GET/PUT /api/config/release`) ask the user. In bypass mode they wait up to 600 s for a decision in the window; „Povoliť do konca flow“ grants one kind until the flow ends. Bash calls to Stratus's own approval endpoints are blocked.
+- Rule 3, enforced by `release_guard` (Bash, `timeout: 660`, `onFailure: block`): `git push`, a merge into the main branch, `gh pr merge` and the commands in `release.deploy_commands` (`GET/PUT /api/config/release`) ask the user. In bypass mode they wait for a decision in the window; until it is made a command stays held for at most 600 s and is then blocked with the reason; „Povoliť do konca flow“ grants one kind until the flow ends. Bash calls to Stratus's own approval endpoints are blocked.
 - Known limit: the rule hooks read the command as text and do not see inside interpreter strings (`python -c`, `perl -pi`, `bash -c`/`sh -c`, `eval`).
 
 ## Frontend Build Contract
@@ -104,5 +105,5 @@ The Vite build output goes to `frontend/dist/`, which Vite is configured to outp
 
 - All HTTP handlers live in `api/routes_*.go` files, grouped by domain.
 - The `db.DB` struct wraps the raw SQLite connection; all queries are in the `db/` package.
-- Hook errors are silently ignored (fail-open) — hooks call `Allow()` on any parse error to avoid blocking Claude.
+- Hook errors are silently ignored (fail-open) — hooks call `Allow()` on any parse error to avoid blocking Claude. The exception is `phase_guard`, `agent_guard` and `release_guard` (`strictHooks` in `hooks/handler.go`): they block the call when they cannot read their input.
 - The `retrieve` endpoint fans out in auto mode (`corpus=""`): queries hit Vexor (code), FTS5 `docs_fts` (governance), and FTS5 wiki in parallel, and results are merged. Wiki is capped at `top_k/3` in auto mode and stale pages (staleness > 0.7) have their score halved. Pass `corpus=code|governance|wiki` to target a single source.

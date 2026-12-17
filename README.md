@@ -90,8 +90,9 @@ Each launch of a role agent states a difficulty, and the roles table turns role 
 The table is layered cell by cell and changed with `PUT /api/roles` or by editing the files: built-in defaults, then the global file `$XDG_CONFIG_HOME/stratus/roles.json` (`~/.config/stratus/roles.json` when `XDG_CONFIG_HOME` is not set), then the `roles` key of the project's `.stratus.json`. The lead (Vedenie) and the coordinator have a cell each.
 
 ### Rules of the roles
+- **Rule 1 — a plan first.** `implementacia` runs only in a flow with an approved plan; `agent_guard` checks that at launch.
 - **Rule 2 — who writes what.** `kontrola` writes nothing, `diagnostika` writes only in its own worktree and `navrh-a-plan` writes only Markdown under `docs/`; `phase_guard` enforces it.
-- **Rule 3 — you decide on release.** A `git push`, a merge into the main branch, a `gh pr merge` and every command listed in `release.deploy_commands` of `.stratus.json` (for example `make release`) ask you first. In bypass mode the command waits up to 600 s for your decision in the Stratus window, and without an answer it does not run. „Povoliť do konca flow“ grants one kind of command (for example push) until the flow ends. Only you decide: a Bash call to Stratus's own approval and decision endpoints is blocked. Set the deploy commands with `PUT /api/config/release` or in `.stratus.json`.
+- **Rule 3 — you decide on release.** A `git push`, a merge into the main branch, a `gh pr merge` and every command listed in `release.deploy_commands` of `.stratus.json` (for example `make release`) ask you first. In bypass mode the command waits for your decision in the Stratus window. Until a decision is made it stays held for at most 600 s and is then blocked with the reason. „Povoliť do konca flow“ grants one kind of command (for example push) until the flow ends. Only you decide: a Bash call to Stratus's own approval and decision endpoints is blocked. Set the deploy commands with `PUT /api/config/release` or in `.stratus.json`.
 
 ### Dashboard
 - **Overview** — the running flow with its steps and plan progress, earlier workflows as history, delegated agents
@@ -482,7 +483,7 @@ frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)
 
 **Key design principles:**
 - **MCP is a thin proxy** — `mcp/` never touches the DB directly; it translates JSON-RPC calls into HTTP requests to the API server
-- **Hooks are stateless** — read JSON from stdin; allow with `{"continue": true}` and exit 0, block with the reason on stderr and exit 2, or add context through `hookSpecificOutput`; fail-open on any parse error
+- **Hooks are stateless** — read JSON from stdin; allow with `{"continue": true}` and exit 0, block with the reason on stderr and exit 2, or add context through `hookSpecificOutput`; `phase_guard`, `agent_guard` and `release_guard` block the call when they cannot read their input, every other hook allows it
 - **Flows follow, they do not gate** — Stratus reads Superpowers skills and files; the earlier workflow state machine (`orchestration/state.go`, `validTransitions`) is kept for history
 - **Single SQLite connection** — `db.DB` is the shared connection passed to all subsystems; no connection pools, no ORMs
 
