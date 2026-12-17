@@ -85,3 +85,16 @@ func TestResolve_RealBash(t *testing.T) {
 		t.Errorf("Resolve = %q, want it to contain STRATUS_PROBE=yes", got)
 	}
 }
+
+func TestResolve_SucceedsWhenRcLeavesJobHoldingStdout(t *testing.T) {
+	// A background job from an rc file keeps stdout open after the shell exits 0.
+	sh := fakeShell(t, `sleep 2 & printf '__STRATUS_APP_ENV__PATH=/x\0'`)
+
+	got, err := Resolve(context.Background(), sh, []string{"PATH=/usr/bin:/bin"})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if want := []string{"PATH=/x"}; !slices.Equal(got, want) {
+		t.Errorf("Resolve = %q, want %q", got, want)
+	}
+}
