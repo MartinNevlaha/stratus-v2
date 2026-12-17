@@ -32,7 +32,8 @@ type HookEvent struct {
 	NotificationType string `json:"notification_type,omitempty"`
 	// PermissionMode is the session's current permission mode, sent with every event.
 	PermissionMode string `json:"permission_mode,omitempty"`
-	// Error is the failure kind of a StopFailure event (for example "rate_limit").
+	// Error is the failure kind of a StopFailure event (for example "rate_limit") or the
+	// free-text error of a PostToolUseFailure event.
 	Error string `json:"error,omitempty"`
 	// AgentTranscriptPath is the subagent's own JSONL transcript (SubagentStop).
 	AgentTranscriptPath string         `json:"agent_transcript_path,omitempty"`

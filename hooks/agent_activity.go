@@ -59,8 +59,8 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 		p["event"] = "waiting"
 		p["waiting_type"] = w["notification_type"]
 		p["message"] = w["message"]
-	case "PostToolUse":
-		p["event"] = "tool"
+	case "PostToolUse", "PostToolUseFailure":
+		p["event"] = "tool" // a failed call also ends a wait; its free-text error is not forwarded
 	case "Notification":
 		if !notificationMeansWaiting(event.NotificationType) {
 			return nil, false

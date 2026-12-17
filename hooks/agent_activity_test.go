@@ -223,6 +223,7 @@ func TestSessionEvent_MapsHookEvents(t *testing.T) {
 			"waiting", "ask_user_question", "Approve the plan?", true},
 		{"other pre tool use", HookEvent{HookEventName: "PreToolUse", ToolName: "Bash"}, "", "", "", false},
 		{"post tool use", HookEvent{HookEventName: "PostToolUse", ToolName: "Bash"}, "tool", "", "", true},
+		{"failed tool use", HookEvent{HookEventName: "PostToolUseFailure", ToolName: "Bash", Error: "exit status 1"}, "tool", "", "", true},
 		{"permission prompt", HookEvent{HookEventName: "Notification", NotificationType: "permission_prompt", Message: "needs Bash"},
 			"waiting", "permission_prompt", "needs Bash", true},
 		{"idle prompt", HookEvent{HookEventName: "Notification", NotificationType: "idle_prompt", Message: "waiting for input"},
@@ -249,6 +250,9 @@ func TestSessionEvent_MapsHookEvents(t *testing.T) {
 			}
 			if got["event"] != tt.want || got["session_id"] != "s1" {
 				t.Errorf("payload = %v, want event %q for session s1", got, tt.want)
+			}
+			if _, has := got["error"]; has && tt.want != "stop_failure" {
+				t.Errorf("payload = %v, only stop_failure carries an error", got)
 			}
 			if tt.wantType != "" && got["waiting_type"] != tt.wantType {
 				t.Errorf("waiting_type = %v, want %q", got["waiting_type"], tt.wantType)
@@ -307,5 +311,11 @@ func TestAgentActivity_PostsSessionEventWithTerminalID(t *testing.T) {
 	}
 	if got[0].body["event"] != "prompt" || got[0].body["terminal_id"] != "lead-1" {
 		t.Errorf("body = %v, want event prompt, terminal_id lead-1", got[0].body)
+	}
+}
+
+func TestBuildAgentEvent_ToolFailureIgnored(t *testing.T) {
+	if _, ok := buildAgentEvent(HookEvent{HookEventName: "PostToolUseFailure", SessionID: "s1", AgentID: "a1", ToolName: "Bash"}); ok {
+		t.Error("PostToolUseFailure must not produce a workflow-agent event")
 	}
 }

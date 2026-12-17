@@ -239,7 +239,7 @@ func TestPluginHooks_FeedSessionState(t *testing.T) {
 	if err := json.Unmarshal(data, &file); err != nil {
 		t.Fatalf("parse plugin hooks.json: %v", err)
 	}
-	for _, event := range []string{"UserPromptSubmit", "Stop", "StopFailure", "SessionStart", "SessionEnd", "Notification", "PostToolUse"} {
+	for _, event := range []string{"UserPromptSubmit", "Stop", "StopFailure", "SessionStart", "SessionEnd", "Notification", "PostToolUse", "PostToolUseFailure"} {
 		found := false
 		for _, g := range file.Hooks[event] {
 			for _, h := range g.Hooks {

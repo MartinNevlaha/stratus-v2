@@ -19,6 +19,9 @@
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]},
       {"matcher": "*", "hooks": [{"type": "command", "command": "stratus hook inbox"}]}
     ],
+    "PostToolUseFailure": [
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
+    ],
     "SubagentStart": [
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ],
