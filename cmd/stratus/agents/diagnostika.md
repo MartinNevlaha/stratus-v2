@@ -1,7 +1,7 @@
 ---
 name: diagnostika
 description: Diagnostika — hľadá príčinu chyby. Zapisuje len do svojej dočasnej kópie projektu, výsledok a test odovzdá ako text.
-tools: Read, Grep, Glob, Bash, Write, Edit, mcp__stratus
+tools: Read, Grep, Glob, Bash, Write, Edit, mcp__stratus__retrieve, mcp__stratus__search, mcp__stratus__timeline, mcp__stratus__get_observations, mcp__stratus__get_workflow, mcp__stratus__wiki_search
 isolation: worktree
 ---
 

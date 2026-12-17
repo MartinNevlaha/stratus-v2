@@ -1,7 +1,7 @@
 ---
 name: kontrola
 description: Kontrola — porovná zmenu s plánom a návrhom a hľadá chyby, ktoré menia správnosť. Nič nezapisuje.
-tools: Read, Grep, Glob, Bash, mcp__stratus
+tools: Read, Grep, Glob, Bash, mcp__stratus__retrieve, mcp__stratus__search, mcp__stratus__timeline, mcp__stratus__get_observations, mcp__stratus__get_workflow, mcp__stratus__wiki_search
 ---
 
 # Kontrola

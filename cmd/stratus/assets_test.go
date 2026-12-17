@@ -134,3 +134,22 @@ func TestSkills_ForkIntoRoleAgents(t *testing.T) {
 		}
 	}
 }
+
+// kontrola and diagnostika get the Stratus MCP tools that read, never the whole server, which
+// could move phases or register workflows. kontrola also writes nothing at all.
+func TestEmbeddedAgents_ReadOnlyAgentsGetReadOnlyStratusTools(t *testing.T) {
+	for _, name := range []string{"kontrola", "diagnostika"} {
+		agent, err := agents.ParseAgentFile(filepath.Join("agents", name+".md"))
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, tool := range agent.Tools {
+			if tool == "mcp__stratus" {
+				t.Errorf("%s has the whole Stratus server: %v", name, agent.Tools)
+			}
+		}
+		if !slices.Contains(agent.Tools, "mcp__stratus__retrieve") {
+			t.Errorf("%s lacks mcp__stratus__retrieve: %v", name, agent.Tools)
+		}
+	}
+}

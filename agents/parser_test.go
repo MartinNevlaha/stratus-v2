@@ -3,6 +3,7 @@ package agents
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,5 +88,38 @@ func TestWriteSkill_KeepsBlankLinesInUnmanagedBlock(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(dir, "notes", "SKILL.md"))
 	if !strings.Contains(string(data), "    para1\n\n    para2\nagent: x\n") {
 		t.Fatalf("blank line inside the block was lost:\n%s", data)
+	}
+}
+
+// The dashboard agent editor rewrites an agent through ParseAgentFile and WriteAgentClaudeCode;
+// isolation and disallowedTools must survive that.
+func TestWriteAgentClaudeCode_RoundTripKeepsIsolationAndDisallowedTools(t *testing.T) {
+	for _, name := range []string{"diagnostika", "Explore"} {
+		t.Run(name, func(t *testing.T) {
+			src := filepath.Join("..", "cmd", "stratus", "agents", name+".md")
+			in, err := ParseAgentFile(src)
+			if err != nil {
+				t.Fatalf("parse %s: %v", src, err)
+			}
+			dir := t.TempDir()
+			if err := WriteAgentClaudeCode(dir, in); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			out, err := ParseAgentFile(filepath.Join(dir, name+".md"))
+			if err != nil {
+				t.Fatalf("parse written file: %v", err)
+			}
+			if out.Isolation != in.Isolation || !slices.Equal(out.DisallowedTools, in.DisallowedTools) {
+				t.Errorf("round trip = isolation %q disallowed %v, want %q %v", out.Isolation, out.DisallowedTools, in.Isolation, in.DisallowedTools)
+			}
+		})
+	}
+	diag, _ := ParseAgentFile(filepath.Join("..", "cmd", "stratus", "agents", "diagnostika.md"))
+	if diag.Isolation != "worktree" {
+		t.Errorf("diagnostika isolation = %q, want worktree", diag.Isolation)
+	}
+	explore, _ := ParseAgentFile(filepath.Join("..", "cmd", "stratus", "agents", "Explore.md"))
+	if !slices.Equal(explore.DisallowedTools, []string{"Edit", "Write", "NotebookEdit"}) {
+		t.Errorf("Explore disallowedTools = %v", explore.DisallowedTools)
 	}
 }
