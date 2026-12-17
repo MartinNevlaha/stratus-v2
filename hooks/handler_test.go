@@ -2,7 +2,6 @@ package hooks
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"strings"
@@ -68,26 +67,5 @@ func TestWriteBlockWithoutReasonWritesNothingToStderr(t *testing.T) {
 
 	if stderr.Len() != 0 {
 		t.Fatalf("expected empty stderr for an empty reason, got %q", stderr.String())
-	}
-}
-
-// A nudge must be delivered as a stop-hook "block" decision. Emitting
-// {"continue": false} would make Claude Code stop the agent outright, which is
-// the opposite of what this hook is for.
-func TestNudgeDecisionSerialisesAsStopHookBlock(t *testing.T) {
-	payload := nudgePayload("do the thing")
-
-	var got map[string]any
-	if err := json.Unmarshal(payload, &got); err != nil {
-		t.Fatalf("nudge payload is not valid JSON: %v", err)
-	}
-	if got["decision"] != "block" {
-		t.Fatalf("expected decision=block, got %#v", got)
-	}
-	if got["reason"] != "do the thing" {
-		t.Fatalf("expected reason to carry the nudge text, got %#v", got)
-	}
-	if _, present := got["continue"]; present {
-		t.Fatalf("nudge must not emit a `continue` field — it would stop the agent: %#v", got)
 	}
 }

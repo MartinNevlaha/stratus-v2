@@ -24,9 +24,6 @@ type HookEvent struct {
 	// LastAssistantMessage is the final message of a subagent. Claude Code does not send it
 	// on SubagentStop; AgentTranscriptPath is what carries the report.
 	LastAssistantMessage string `json:"last_assistant_message,omitempty"`
-	// StopHookActive is true when the agent is already continuing because an earlier
-	// Stop hook told it to (Stop events).
-	StopHookActive bool `json:"stop_hook_active,omitempty"`
 	// Message and NotificationType come with Notification events (permission or idle prompts).
 	Message          string `json:"message,omitempty"`
 	NotificationType string `json:"notification_type,omitempty"`
@@ -46,11 +43,6 @@ type HookEvent struct {
 type Decision struct {
 	Continue bool   `json:"continue"`
 	Reason   string `json:"reason,omitempty"`
-	// Nudge redirects the agent instead of stopping it: Claude Code injects Reason
-	// into the agent's conversation and lets it keep working. Only meaningful for
-	// stop-like events (Stop); PreToolUse guards deny with Continue=false,
-	// which Block turns into exit 2 with the reason on stderr.
-	Nudge bool `json:"-"`
 	// Context is text added to the agent's context (SessionStart); the event goes on.
 	Context string `json:"-"`
 }
@@ -93,22 +85,6 @@ func writeBlock(stdout, stderr io.Writer, reason string) {
 	}
 }
 
-// Nudge writes a stop-hook "block" decision and exits 0: Claude Code feeds reason
-// back into the agent's conversation as a message and the agent keeps working.
-//
-// This deliberately does not reuse Block. Claude Code reads `{"continue": false}`
-// as preventContinuation — it would stop the agent dead, which is the opposite of
-// redirecting it — and exit 2 is the plain blocking-error path.
-func Nudge(reason string) {
-	fmt.Println(string(nudgePayload(reason)))
-	os.Exit(0)
-}
-
-func nudgePayload(reason string) []byte {
-	data, _ := json.Marshal(map[string]string{"decision": "block", "reason": reason})
-	return data
-}
-
 // writeContext emits additionalContext for the event, the documented way for a hook
 // to add text the agent reads without blocking anything.
 func writeContext(w io.Writer, eventName, context string) {
@@ -141,8 +117,6 @@ func Run(name string, handlers map[string]Handler) {
 
 	decision := h(event)
 	switch {
-	case decision.Nudge:
-		Nudge(decision.Reason)
 	case decision.Context != "":
 		writeContext(os.Stdout, event.HookEventName, decision.Context)
 		os.Exit(0)
