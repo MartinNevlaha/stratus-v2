@@ -365,4 +365,17 @@ CREATE TABLE IF NOT EXISTS message_recipients (
 );
 
 CREATE INDEX IF NOT EXISTS idx_message_recipients_inbox ON message_recipients(session_key, delivered_at);
+
+CREATE TABLE IF NOT EXISTS claude_sessions (
+    session_id      TEXT PRIMARY KEY,
+    terminal_id     TEXT NOT NULL DEFAULT '',
+    state           TEXT NOT NULL DEFAULT 'idle',
+    waiting_type    TEXT NOT NULL DEFAULT '',
+    message         TEXT NOT NULL DEFAULT '',
+    error           TEXT NOT NULL DEFAULT '',
+    permission_mode TEXT NOT NULL DEFAULT '',
+    started_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_claude_sessions_terminal ON claude_sessions(terminal_id);
 `
