@@ -113,3 +113,31 @@ func TestVexorConfig_IndexIntervalDefaults(t *testing.T) {
 		t.Errorf("Default().Vexor.IndexIntervalMin = %d, want 30", got)
 	}
 }
+
+func TestLoad_QuestionsDefault(t *testing.T) {
+	if got := Default().Questions.WaitSeconds; got != 60 {
+		t.Errorf("Default().Questions.WaitSeconds = %d, want 60", got)
+	}
+	if cfg := loadWithJSON(t, `{"language":"sk"}`); cfg.Questions.WaitSeconds != 60 {
+		t.Errorf("without a questions key WaitSeconds = %d, want 60", cfg.Questions.WaitSeconds)
+	}
+	if cfg := loadWithJSON(t, `{"questions":{"wait_seconds":0}}`); cfg.Questions.WaitSeconds != 0 {
+		t.Errorf("explicit 0 WaitSeconds = %d, want 0", cfg.Questions.WaitSeconds)
+	}
+	if cfg := loadWithJSON(t, `{"questions":{"wait_seconds":90}}`); cfg.Questions.WaitSeconds != 90 {
+		t.Errorf("explicit 90 WaitSeconds = %d, want 90", cfg.Questions.WaitSeconds)
+	}
+}
+
+func TestValidateQuestionsConfig_Bounds(t *testing.T) {
+	for _, n := range []int{0, 1, 60, 600} {
+		if err := ValidateQuestionsConfig(QuestionsConfig{WaitSeconds: n}); err != nil {
+			t.Errorf("wait_seconds %d: unexpected error %v", n, err)
+		}
+	}
+	for _, n := range []int{-1, 601} {
+		if err := ValidateQuestionsConfig(QuestionsConfig{WaitSeconds: n}); err == nil {
+			t.Errorf("wait_seconds %d: want an error", n)
+		}
+	}
+}

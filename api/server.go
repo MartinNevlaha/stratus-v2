@@ -24,6 +24,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
+	"github.com/MartinNevlaha/stratus-v2/waits"
 )
 
 const emitEventTimeout = 5 * time.Second
@@ -38,6 +39,8 @@ type Server struct {
 	vexor         *vexor.Client
 	hub           *Hub
 	flows         *flow.Tracker
+	waits         *waits.Store // open questions and permission requests
+	clientCount   func() int   // dashboards connected; nil means hub.ClientCount (a test seam)
 	terminal      *terminal.Manager
 	terminals     terminalControl        // termMgr, or a fake in tests; nil without a manager
 	terminalsMu   sync.Mutex             // one terminal create at a time, so labels stay unique
@@ -121,6 +124,7 @@ func NewServer(
 		log.Printf("superpowers: home directory: %v", err)
 	}
 	s.initFlows()
+	s.initWaits()
 	if termMgr != nil {
 		s.terminals = termMgr
 		// First the callback, then the cleanup: exits while no server ran are never reported.
@@ -294,6 +298,9 @@ func (s *Server) Handler() http.Handler {
 	// Flows
 	s.registerFlowRoutes(mux)
 
+	// Waits: open questions and permission requests
+	s.registerWaitsRoutes(mux)
+
 	// System
 	mux.HandleFunc("GET /api/system/version", s.handleVersion)
 	mux.HandleFunc("POST /api/system/update", s.handleUpdate)
@@ -363,6 +370,8 @@ func (s *Server) Handler() http.Handler {
 	// Global config
 	mux.HandleFunc("GET /api/config/language", s.handleGetLanguage)
 	mux.HandleFunc("PUT /api/config/language", s.handlePutLanguage)
+	mux.HandleFunc("GET /api/config/questions", s.handleGetQuestionsConfig)
+	mux.HandleFunc("PUT /api/config/questions", s.handlePutQuestionsConfig)
 
 	// LLM config, status, usage, and connectivity test
 	mux.HandleFunc("GET /api/llm/config", s.handleGetLLMConfig)

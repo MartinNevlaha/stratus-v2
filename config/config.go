@@ -166,6 +166,29 @@ type Config struct {
 	// DailyTokenBudget caps LLM tokens per day across all subsystems.
 	DailyTokenBudget int         `json:"daily_token_budget"`
 	Learn            LearnConfig `json:"learn"`
+	// Questions configures how Claude's questions to the user are held for the dashboard.
+	Questions QuestionsConfig `json:"questions"`
+}
+
+// Bounds of QuestionsConfig.WaitSeconds.
+const (
+	MinQuestionsWaitSeconds = 0
+	MaxQuestionsWaitSeconds = 600
+)
+
+// QuestionsConfig configures the open questions Claude asks the user.
+type QuestionsConfig struct {
+	// WaitSeconds is how long a hook holds a question for the dashboard before the
+	// terminal shows it. 0 never holds. Default 60, max 600.
+	WaitSeconds int `json:"wait_seconds"`
+}
+
+// ValidateQuestionsConfig rejects a wait_seconds outside 0..600.
+func ValidateQuestionsConfig(q QuestionsConfig) error {
+	if q.WaitSeconds < MinQuestionsWaitSeconds || q.WaitSeconds > MaxQuestionsWaitSeconds {
+		return fmt.Errorf("wait_seconds must be between %d and %d", MinQuestionsWaitSeconds, MaxQuestionsWaitSeconds)
+	}
+	return nil
 }
 
 // ValidLanguage returns true if s is a supported UI language code.
@@ -252,6 +275,7 @@ func Default() Config {
 		Learn: LearnConfig{
 			PipelineTimeoutSec: 180,
 		},
+		Questions: QuestionsConfig{WaitSeconds: 60},
 	}
 }
 

@@ -38,3 +38,38 @@ func (s *Server) handlePutLanguage(w http.ResponseWriter, r *http.Request) {
 
 	json200(w, map[string]string{"language": s.cfg.Language})
 }
+
+// GET /api/config/questions — returns how long a question is held for the dashboard.
+func (s *Server) handleGetQuestionsConfig(w http.ResponseWriter, r *http.Request) {
+	json200(w, config.QuestionsConfig{WaitSeconds: s.questionsWaitSeconds()})
+}
+
+// PUT /api/config/questions — updates how long a question is held for the dashboard.
+// Body: {"wait_seconds":60} — 0..600, 0 never holds.
+func (s *Server) handlePutQuestionsConfig(w http.ResponseWriter, r *http.Request) {
+	var body config.QuestionsConfig
+	if err := decodeBody(r, &body); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	if err := config.ValidateQuestionsConfig(body); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	err := config.WithWriteLock(func() error {
+		prev := s.cfg.Questions
+		s.cfg.Questions = body
+		if err := s.cfg.SaveLocked(filepath.Join(s.projectRoot, ".stratus.json")); err != nil {
+			s.cfg.Questions = prev
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "save config: "+err.Error())
+		return
+	}
+
+	json200(w, body)
+}

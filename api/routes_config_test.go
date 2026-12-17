@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
@@ -108,5 +112,52 @@ func TestConfigLanguage_PutInvalidReturns400(t *testing.T) {
 				t.Errorf("expected error %q, got %q", "invalid language", resp["error"])
 			}
 		})
+	}
+}
+
+func putQuestions(s *Server, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPut, "/api/config/questions", bytes.NewReader([]byte(body)))
+	w := httptest.NewRecorder()
+	s.handlePutQuestionsConfig(w, req)
+	return w
+}
+
+func TestHandleGetQuestionsConfig_Default(t *testing.T) {
+	s := newConfigTestServer(t)
+	w := httptest.NewRecorder()
+	s.handleGetQuestionsConfig(w, httptest.NewRequest(http.MethodGet, "/api/config/questions", nil))
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"wait_seconds":60}` {
+		t.Fatalf("get = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandlePutQuestionsConfig_Bounds(t *testing.T) {
+	for _, bad := range []string{`{"wait_seconds":-1}`, `{"wait_seconds":601}`, `{"wait_seconds":"x"}`, `{`} {
+		s := newConfigTestServer(t)
+		w := putQuestions(s, bad)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "error") {
+			t.Errorf("%s = %d %s, want 400 with a message", bad, w.Code, w.Body.String())
+		}
+		if s.cfg.Questions.WaitSeconds != 60 {
+			t.Errorf("%s changed wait_seconds to %d", bad, s.cfg.Questions.WaitSeconds)
+		}
+	}
+	for _, n := range []int{0, 600} {
+		s := newConfigTestServer(t)
+		w := putQuestions(s, `{"wait_seconds":`+strconv.Itoa(n)+`}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%d = %d %s, want 200", n, w.Code, w.Body.String())
+		}
+		if s.cfg.Questions.WaitSeconds != n {
+			t.Errorf("in-memory wait_seconds = %d, want %d", s.cfg.Questions.WaitSeconds, n)
+		}
+		saved, err := os.ReadFile(filepath.Join(s.projectRoot, ".stratus.json"))
+		if err != nil {
+			t.Fatalf("read saved config: %v", err)
+		}
+		var onDisk config.Config
+		if err := json.Unmarshal(saved, &onDisk); err != nil || onDisk.Questions.WaitSeconds != n {
+			t.Errorf("saved wait_seconds = %d (%v), want %d", onDisk.Questions.WaitSeconds, err, n)
+		}
 	}
 }

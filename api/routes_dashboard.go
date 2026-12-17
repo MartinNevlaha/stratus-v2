@@ -66,6 +66,7 @@ func (s *Server) handleDashboardState(w http.ResponseWriter, r *http.Request) {
 	json200(w, map[string]any{
 		"workflows":       workflows,
 		"flows":           flows,
+		"waits":           s.openWaits(),
 		"recent_events":   nilSlice(recentEvents),
 		"governance":      govStats,
 		"vexor_available": s.vexor.Available(),

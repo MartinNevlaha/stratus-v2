@@ -22,6 +22,8 @@ type sessionEventInput struct {
 	WaitingType    string `json:"waiting_type"`
 	Message        string `json:"message"`
 	Error          string `json:"error"`
+	ToolName       string `json:"tool_name"`
+	AgentID        string `json:"agent_id"`
 }
 
 // handleSessionEvent folds a hook event into the session's state and broadcasts the new
@@ -50,6 +52,8 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 		PermissionMode: in.PermissionMode, WaitingType: in.WaitingType,
 		Message: in.Message, Error: in.Error,
 	}, time.Now())
+	// The event is valid, so what it ended is over whether or not the session row was updated.
+	s.closeWaitsForEvent(in.Event, in.SessionID, in.AgentID, in.ToolName)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, "record session event failed")
 		return
