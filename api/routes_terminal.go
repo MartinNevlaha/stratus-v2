@@ -69,7 +69,9 @@ func (s *Server) terminalUploadHandler(field string) http.HandlerFunc {
 		dest := filepath.Join(dir, name)
 
 		if status, err := writeUpload(dest, part); err != nil {
-			_ = os.RemoveAll(dir)
+			if err := os.RemoveAll(dir); err != nil {
+				log.Printf("terminal upload: remove %s: %v", dir, err)
+			}
 			if status == http.StatusRequestEntityTooLarge {
 				jsonErr(w, status, "file too large")
 				return
