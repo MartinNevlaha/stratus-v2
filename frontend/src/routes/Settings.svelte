@@ -11,6 +11,7 @@
   import type { Language, LLMConfig, WikiConfig } from '$lib/types'
   import { appState } from '$lib/store.svelte'
   import VexorIndexStatus from '../components/VexorIndexStatus.svelte'
+  import SuperpowersCard from '../components/SuperpowersCard.svelte'
 
   const emptyLLM = (): LLMConfig => ({
     provider: '',
@@ -154,6 +155,14 @@
       {#if langSaveError}
         <span class="err-msg">{langSaveError}</span>
       {/if}
+    </section>
+
+    <section class="card">
+      <h3>Superpowers</h3>
+      <p class="section-desc">
+        Stratus vedie flow podľa skillov a súborov pluginu Superpowers; tu vidíš nainštalovanú verziu a môžeš ju aktualizovať.
+      </p>
+      <SuperpowersCard />
     </section>
 
     <section class="card">

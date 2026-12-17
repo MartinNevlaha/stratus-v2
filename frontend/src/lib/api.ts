@@ -12,6 +12,7 @@ import type {
   WorkflowLog,
   ChangeSummary,
   VersionInfo,
+  SuperpowersStatus,
   AgentsResponse,
   AgentDetail,
   SkillsResponse,
@@ -168,6 +169,8 @@ export const completeTask = (id: string, index: number) =>
 
 // System
 export const getVersion = () => get<VersionInfo>('/system/version')
+export const getSuperpowers = () => get<SuperpowersStatus>('/superpowers')
+export const updateSuperpowers = () => post<{ accepted: boolean }>('/superpowers/update')
 export const triggerUpdate = () => post<{ accepted: boolean }>('/system/update', {})
 
 // STT

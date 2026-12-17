@@ -417,3 +417,31 @@ export interface VexorIndexStatus {
   next_run_at?: string // only while pending
   interval_min: number
 }
+
+// GET /api/superpowers (api.superpowersStatus)
+export interface SuperpowersInstall {
+  scope: 'user' | 'project' | string
+  version: string
+  marketplace: string
+  project_path: string
+  git_commit_sha: string
+  marketplace_offers: string // what the marketplace offers instead of the latest: a version or "commit abc1234"
+  marketplace_behind: boolean // the marketplace offers less than the latest release
+}
+
+export interface SuperpowersStatus {
+  installed: SuperpowersInstall[]
+  latest: string // "" when GitHub could not be reached
+  latest_url: string
+  verified: string[]
+  marketplaces: Record<string, { version: string; sha: string }>
+  update_available: boolean
+  updating: boolean
+}
+
+// WebSocket superpowers_update: output lines, then one message with done
+export interface SuperpowersUpdateEvent {
+  msg?: string
+  done?: boolean
+  error?: string
+}

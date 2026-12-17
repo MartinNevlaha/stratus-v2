@@ -7,8 +7,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
@@ -66,6 +68,15 @@ type Server struct {
 	runRefresh func(bin, dir string) ([]byte, error)
 	reexec     func(bin string) error
 
+	// Superpowers version and update. userHome is where ~/.claude lives; runCommand and the release
+	// URL and client are test seams (nil/empty mean the real claude, GitHub and a 5 s client).
+	userHome              string
+	superpowersCache      superpowersLatest
+	superpowersUpdating   atomic.Bool
+	superpowersReleaseURL string
+	superpowersClient     *http.Client
+	runCommand            func(name string, args []string, dir string, onLine func(string)) error
+
 	onboardingMu       sync.Mutex
 	onboardingProgress *onboarding.OnboardingProgress
 	onboardingResult   *onboarding.OnboardingResult
@@ -103,6 +114,11 @@ func NewServer(
 		cfg:           cfg,
 		vaultSync:     newVaultSyncForConfig(cfg, database),
 		lookClaude:    defaultLookClaude,
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		s.userHome = home
+	} else {
+		log.Printf("superpowers: home directory: %v", err)
 	}
 	s.initFlows()
 	if termMgr != nil {
@@ -282,6 +298,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/system/version", s.handleVersion)
 	mux.HandleFunc("POST /api/system/update", s.handleUpdate)
 	mux.HandleFunc("POST /api/system/restart", s.handleRestart)
+
+	// Superpowers
+	mux.HandleFunc("GET /api/superpowers", s.handleSuperpowers)
+	mux.HandleFunc("POST /api/superpowers/update", s.handleSuperpowersUpdate)
 
 	// STT
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)
