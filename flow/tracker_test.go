@@ -992,3 +992,102 @@ func TestTrackerRunningForSession_NoneIsNil(t *testing.T) {
 		t.Fatalf("RunningForSession = %+v, %v", f, err)
 	}
 }
+
+const approvalPlan = "# Plan\n\n### Task 1: One\n\n**Náročnosť:** bežná\n\n### Task 2: Two\n\n**Náročnosť:** bežná\n"
+
+func TestTrackerObserve_ImplementWithoutApprovalWarns(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	f := mustStart(t, tr, "Schválenie", "s1", "plan", "implement")
+	plan := filepath.Join(root, "docs/superpowers/plans/x.md")
+	writeFile(t, plan, approvalPlan)
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{plan}})
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:subagent-driven-development"})
+	if !hasWarning(got, warnNoApproval) {
+		t.Fatalf("warnings = %v; want %q", got.Warnings, warnNoApproval)
+	}
+	got, err := tr.Approve(f.ID, "súhlasím")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasWarning(got, warnNoApproval) || got.Approval == nil || got.Approval.Tasks != 2 {
+		t.Fatalf("approved = %+v", got)
+	}
+	last := got.History[len(got.History)-1]
+	if last.By != "používateľ" || last.Change != "plán schválený" || last.Reason != "súhlasím" {
+		t.Errorf("history = %+v", last)
+	}
+	st := storedFlow(t, s, f.ID)
+	if st.Approval == nil || hasWarning(st, warnNoApproval) {
+		t.Fatalf("stored = %+v", st)
+	}
+	// An approved plan gives no warning when implement starts again.
+	got = mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:executing-plans"})
+	if hasWarning(got, warnNoApproval) {
+		t.Errorf("warnings = %v", got.Warnings)
+	}
+}
+
+func TestTrackerApprove_ClosedFlowInvalid(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Zatvorený", "s1", "plan")
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Approve(f.ID, "x"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("closed err = %v", err)
+	}
+	if _, err := tr.Approve("flow-none", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown err = %v", err)
+	}
+}
+
+func TestTrackerApprove_ValidatesSummary(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Súhrn", "s1", "plan")
+	for _, sum := range []string{"", "   ", strings.Repeat("š", 501)} {
+		if _, err := tr.Approve(f.ID, sum); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "summary") {
+			t.Errorf("summary len %d err = %v", len(sum), err)
+		}
+	}
+	// No plan yet: valid summary, but nothing to approve.
+	if _, err := tr.Approve(f.ID, "ok"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("no plan err = %v", err)
+	}
+}
+
+func TestTrackerSetDifficulty_BadKeyInvalid(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	f := mustStart(t, tr, "Stupeň", "s1", "plan")
+	plan := filepath.Join(root, "docs/superpowers/plans/x.md")
+	writeFile(t, plan, approvalPlan)
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{plan}})
+	for _, bad := range []string{"bežná", "jednoduchá", "náročná", "Hard", "", "easy"} {
+		if _, err := tr.SetDifficulty(f.ID, 1, bad); !errors.Is(err, ErrInvalid) {
+			t.Errorf("key %q err = %v", bad, err)
+		}
+	}
+	if _, err := tr.SetDifficulty(f.ID, 9, "hard"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown task err = %v", err)
+	}
+	if _, err := tr.SetDifficulty("flow-none", 1, "hard"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown flow err = %v", err)
+	}
+	got, err := tr.SetDifficulty(f.ID, 2, "hard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Tasks[1].Difficulty != Hard || got.Tasks[1].DifficultyBy != "používateľ" {
+		t.Fatalf("task = %+v", got.Tasks[1])
+	}
+	if st := storedFlow(t, s, f.ID); st.DifficultyOverrides[2] != Hard {
+		t.Fatalf("stored overrides = %v", st.DifficultyOverrides)
+	}
+	if _, err := tr.Approve(f.ID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.SetDifficulty(f.ID, 1, "simple"); !errors.Is(err, ErrConflict) {
+		t.Errorf("after approval err = %v", err)
+	}
+}

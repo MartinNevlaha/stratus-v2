@@ -1,7 +1,10 @@
 package flow
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -416,4 +419,165 @@ func hasWarning(f *Flow, w string) bool {
 		}
 	}
 	return false
+}
+
+func planFlow(t *testing.T) *Flow {
+	t.Helper()
+	f := newFlow()
+	f.ApplyPlan("/r/p.md", "docs/superpowers/plans/p.md", planMD)
+	return f
+}
+
+func TestFlowApprove_RecordsPlanHash(t *testing.T) {
+	f := planFlow(t)
+	f.warn(warnStaleApproval)
+	f.warn(warnNoApproval)
+	if err := f.Approve("vyzerá dobre", t1); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(planMD))
+	want := Approval{At: t1, By: "používateľ", Summary: "vyzerá dobre", PlanRel: "docs/superpowers/plans/p.md",
+		PlanSHA: hex.EncodeToString(sum[:]), Tasks: 2}
+	if f.Approval == nil || *f.Approval != want {
+		t.Fatalf("approval = %+v; want %+v", f.Approval, want)
+	}
+	last := f.History[len(f.History)-1]
+	if last != (HistoryEntry{At: t1, By: "používateľ", Change: "plán schválený", Reason: "vyzerá dobre"}) {
+		t.Errorf("history = %+v", last)
+	}
+	if hasWarning(f, warnStaleApproval) || hasWarning(f, warnNoApproval) {
+		t.Errorf("warnings = %v", f.Warnings)
+	}
+	if f.UpdatedAt != t1 {
+		t.Errorf("updated_at = %q", f.UpdatedAt)
+	}
+	b, err := json.Marshal(f.Approval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"at"`, `"by"`, `"summary"`, `"plan_rel"`, `"plan_sha"`, `"tasks"`} {
+		if !strings.Contains(string(b), key) {
+			t.Errorf("json lacks %s: %s", key, b)
+		}
+	}
+	if strings.Contains(string(b), `"stale"`) {
+		t.Errorf("stale should be omitted: %s", b)
+	}
+}
+
+func TestFlowApprove_NoPlanInvalid(t *testing.T) {
+	f := newFlow()
+	if err := f.Approve("x", t1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("no plan err = %v", err)
+	}
+	f.ApplyPlan("/r/p.md", "p.md", "# no tasks here")
+	if err := f.Approve("x", t1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("no tasks err = %v", err)
+	}
+	if f.Approval != nil {
+		t.Fatalf("approval = %+v", f.Approval)
+	}
+}
+
+func TestFlowApprove_TwiceConflicts(t *testing.T) {
+	f := planFlow(t)
+	if err := f.Approve("x", t1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Approve("y", t2); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second approve err = %v", err)
+	}
+	if f.Approval.Summary != "x" || f.Approval.At != t1 {
+		t.Errorf("approval changed: %+v", f.Approval)
+	}
+}
+
+func TestFlowSetDifficulty_AfterApprovalConflicts(t *testing.T) {
+	f := planFlow(t)
+	if err := f.Approve("x", t1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetDifficulty(1, Hard, t2); !errors.Is(err, ErrConflict) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.DifficultyOverrides) != 0 {
+		t.Errorf("overrides = %v", f.DifficultyOverrides)
+	}
+}
+
+func TestFlowSetDifficulty_UnknownTaskInvalid(t *testing.T) {
+	f := planFlow(t)
+	if err := f.SetDifficulty(9, Hard, t1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.DifficultyOverrides) != 0 {
+		t.Errorf("overrides = %v", f.DifficultyOverrides)
+	}
+}
+
+func TestFlowSetDifficulty_RecordsOverride(t *testing.T) {
+	f := newFlow()
+	f.ApplyPlan("p", "r", readFixture(t, "plan-difficulty.md"))
+	if !hasWarning(f, warnNoDifficulty) {
+		t.Fatalf("warnings = %v", f.Warnings)
+	}
+	if err := f.SetDifficulty(3, Hard, t1); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Tasks[2]; got.Difficulty != Hard || got.DifficultyBy != "používateľ" {
+		t.Errorf("task 3 = %+v", got)
+	}
+	if f.DifficultyOverrides[3] != Hard {
+		t.Errorf("overrides = %v", f.DifficultyOverrides)
+	}
+	last := f.History[len(f.History)-1]
+	want := HistoryEntry{At: t1, By: "používateľ", Change: "stupeň úlohy 3: " + Normal.Label() + " → " + Hard.Label()}
+	if last != want {
+		t.Errorf("history = %+v; want %+v", last, want)
+	}
+	if hasWarning(f, warnNoDifficulty) {
+		t.Errorf("warnings = %v; the overridden task is no longer default", f.Warnings)
+	}
+	if f.UpdatedAt != t1 {
+		t.Errorf("updated_at = %q", f.UpdatedAt)
+	}
+	// The override survives a re-read of the plan.
+	f.ApplyPlan("p", "r", readFixture(t, "plan-difficulty.md"))
+	if got := f.Tasks[2]; got.Difficulty != Hard || got.DifficultyBy != "používateľ" {
+		t.Errorf("task 3 after re-read = %+v", got)
+	}
+}
+
+func TestFlowApplyPlan_ChangedAfterApprovalMarksStale(t *testing.T) {
+	f := planFlow(t)
+	if err := f.Approve("x", t1); err != nil {
+		t.Fatal(err)
+	}
+	f.ApplyPlan("/r/p.md", "docs/superpowers/plans/p.md", planMD+"\n### Task 3: Three\n\n**Náročnosť:** bežná\n")
+	if f.Approval == nil || !f.Approval.Stale || !hasWarning(f, warnStaleApproval) {
+		t.Fatalf("approval = %+v warnings = %v", f.Approval, f.Warnings)
+	}
+	if err := f.SetDifficulty(1, Hard, t2); err != nil {
+		t.Fatalf("SetDifficulty on stale approval: %v", err)
+	}
+	if err := f.Approve("znova", t2); err != nil {
+		t.Fatalf("Approve again: %v", err)
+	}
+	if f.Approval.Stale || f.Approval.Tasks != 3 || f.Approval.Summary != "znova" {
+		t.Errorf("approval = %+v", f.Approval)
+	}
+	if hasWarning(f, warnStaleApproval) {
+		t.Errorf("warnings = %v", f.Warnings)
+	}
+}
+
+func TestFlowApplyPlan_SameContentKeepsApproval(t *testing.T) {
+	f := planFlow(t)
+	if err := f.Approve("x", t1); err != nil {
+		t.Fatal(err)
+	}
+	f.ApplyPlan("/r/p.md", "docs/superpowers/plans/p.md", planMD)
+	if f.Approval == nil || f.Approval.Stale || hasWarning(f, warnStaleApproval) {
+		t.Fatalf("approval = %+v warnings = %v", f.Approval, f.Warnings)
+	}
 }

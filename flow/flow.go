@@ -1,6 +1,8 @@
 package flow
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -36,6 +38,18 @@ type Task struct {
 	DifficultyBy     string     `json:"difficulty_by"`
 }
 
+// Approval records the user's approval of the plan. PlanSHA is the hash of the
+// approved plan content; Stale is set when the plan changed afterwards.
+type Approval struct {
+	At      string `json:"at"`
+	By      string `json:"by"`
+	Summary string `json:"summary"`
+	PlanRel string `json:"plan_rel"`
+	PlanSHA string `json:"plan_sha"`
+	Tasks   int    `json:"tasks"`
+	Stale   bool   `json:"stale,omitempty"`
+}
+
 // Flow is the state of one followed flow. Status is running, done or
 // abandoned; Outcome is merged, pr, discarded, implemented, replaced, closed
 // or empty. Times are RFC3339 strings supplied by the caller.
@@ -65,6 +79,8 @@ type Flow struct {
 	// They are kept on the flow, so re-reading the plan does not lose them.
 	DifficultyOverrides map[int]Difficulty `json:"difficulty_overrides,omitempty"`
 
+	Approval *Approval `json:"approval,omitempty"`
+
 	Rulings  []string `json:"rulings"`
 	Warnings []string `json:"warnings"`
 
@@ -79,6 +95,9 @@ const (
 	warnDupTasks    = "Plán má viac úloh s rovnakým číslom „### Task N“; platí prvá z nich."
 
 	warnNoDifficulty = "Niektoré úlohy nemajú stupeň náročnosti, berú sa ako bežné."
+
+	warnStaleApproval = "Plán sa po schválení zmenil; treba ho schváliť znova."
+	warnNoApproval    = "Realizácia beží bez schváleného plánu."
 )
 
 // New starts a running flow with the given steps, all pending.
@@ -182,6 +201,9 @@ func (f *Flow) skillRan(k StepKey, skill, at string) {
 		return
 	}
 	f.StartStep(k, "spustil sa skill superpowers:"+skill, at)
+	if k == Implement && (f.Approval == nil || f.Approval.Stale) {
+		f.warn(warnNoApproval)
+	}
 }
 
 // planningStarted reports whether a plan, implement or finish step runs or is done.
@@ -253,6 +275,14 @@ func (f *Flow) ApplyPlan(path, rel, content string) {
 	} else {
 		f.unwarn(warnNoDifficulty)
 	}
+	if f.Approval != nil {
+		f.Approval.Stale = planSHA(content) != f.Approval.PlanSHA
+		if f.Approval.Stale {
+			f.warn(warnStaleApproval)
+		} else {
+			f.unwarn(warnStaleApproval)
+		}
+	}
 	if len(f.Tasks) == 0 {
 		f.warn(warnNoTasks)
 	} else {
@@ -315,6 +345,59 @@ func (f *Flow) ApplyLedger(path, content string, mtime int64) {
 	if f.Rulings == nil {
 		f.Rulings = []string{}
 	}
+}
+
+// Approve records the user's approval of the current plan. It needs a plan with
+// tasks (ErrInvalid otherwise) and conflicts with an approval that still holds
+// (ErrConflict); a stale approval can be given again.
+func (f *Flow) Approve(summary, at string) error {
+	if f.PlanContent == "" || len(f.Tasks) == 0 {
+		return fmt.Errorf("%w: approve: the flow has no plan with tasks", ErrInvalid)
+	}
+	if f.Approval != nil && !f.Approval.Stale {
+		return fmt.Errorf("%w: approve: the plan is already approved", ErrConflict)
+	}
+	f.Approval = &Approval{At: at, By: "používateľ", Summary: summary, PlanRel: f.PlanRel,
+		PlanSHA: planSHA(f.PlanContent), Tasks: len(f.Tasks)}
+	f.unwarn(warnStaleApproval)
+	f.unwarn(warnNoApproval)
+	f.History = append(f.History, HistoryEntry{At: at, By: "používateľ", Change: "plán schválený", Reason: summary})
+	f.UpdatedAt = at
+	return nil
+}
+
+// SetDifficulty sets the level of the task with plan number index (Task.Index)
+// and remembers it, so re-reading the plan keeps it. An approved plan, unless
+// stale, conflicts (ErrConflict); an index no task has is ErrInvalid.
+func (f *Flow) SetDifficulty(index int, d Difficulty, at string) error {
+	if f.Approval != nil && !f.Approval.Stale {
+		return fmt.Errorf("%w: set difficulty: the plan is already approved", ErrConflict)
+	}
+	i := f.taskIndexOf(index)
+	if i < 0 {
+		return fmt.Errorf("%w: set difficulty: the plan has no task %d", ErrInvalid, index)
+	}
+	t := &f.Tasks[i]
+	change := fmt.Sprintf("stupeň úlohy %d: %s → %s", index, t.Difficulty.Label(), d.Label())
+	if f.DifficultyOverrides == nil {
+		f.DifficultyOverrides = map[int]Difficulty{}
+	}
+	f.DifficultyOverrides[index] = d
+	t.Difficulty, t.DifficultyBy = d, "používateľ"
+	if f.hasDefaultDifficulty() {
+		f.warn(warnNoDifficulty)
+	} else {
+		f.unwarn(warnNoDifficulty)
+	}
+	f.History = append(f.History, HistoryEntry{At: at, By: "používateľ", Change: change})
+	f.UpdatedAt = at
+	return nil
+}
+
+// planSHA is the hex sha256 of plan content.
+func planSHA(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
 }
 
 // hasDefaultDifficulty reports whether a task fell back to the default level.

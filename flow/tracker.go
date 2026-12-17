@@ -24,6 +24,9 @@ var (
 	ErrInvalid = errors.New("invalid flow input")
 	// ErrNotFound is returned (wrapped) for an unknown flow id.
 	ErrNotFound = errors.New("flow not found")
+	// ErrConflict is returned (wrapped) when the flow's state forbids the
+	// change: approving twice, or editing a task level after approval.
+	ErrConflict = errors.New("conflict")
 )
 
 // Store keeps flows; *db.DB implements it.
@@ -188,6 +191,64 @@ func (t *Tracker) SetSteps(id string, steps []string, reason string) (*Flow, err
 	f.SetSteps(keys, reason, "vedenie", at)
 	if err := t.save(f, at); err != nil {
 		return nil, fmt.Errorf("set steps: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// Approve records the user's approval of the flow's plan. Only a running flow
+// can be approved; summary must be 1 to 500 characters.
+func (t *Tracker) Approve(id, summary string) (*Flow, error) {
+	summary = strings.TrimSpace(summary)
+	if err := checkText("summary", summary, 500); err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("approve plan: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, id)
+	}
+	at := t.stamp()
+	if err := f.Approve(summary, at); err != nil {
+		return nil, fmt.Errorf("approve plan of flow %s: %w", id, err)
+	}
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("approve plan: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// difficultyKeys are the levels the API accepts; the Slovak words belong to
+// plans and the UI, not to the API.
+var difficultyKeys = map[string]Difficulty{"simple": Simple, "normal": Normal, "hard": Hard}
+
+// SetDifficulty sets the level of the task with plan number index in a running
+// flow. difficulty must be simple, normal or hard.
+func (t *Tracker) SetDifficulty(id string, index int, difficulty string) (*Flow, error) {
+	d, ok := difficultyKeys[difficulty]
+	if !ok {
+		return nil, fmt.Errorf("%w: difficulty: unknown level %q (known: simple, normal, hard)", ErrInvalid, difficulty)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("set difficulty: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, id)
+	}
+	at := t.stamp()
+	if err := f.SetDifficulty(index, d, at); err != nil {
+		return nil, fmt.Errorf("set difficulty of flow %s: %w", id, err)
+	}
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("set difficulty: %w", err)
 	}
 	t.publish(f, false)
 	return f, nil
