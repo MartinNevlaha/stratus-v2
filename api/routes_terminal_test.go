@@ -182,3 +182,41 @@ func TestTerminalUpload_MissingFieldReturns400(t *testing.T) {
 		t.Fatalf("status = %d, want 400", rec.Code)
 	}
 }
+
+func TestUploadFileName_DropsControlCharacters(t *testing.T) {
+	cases := []struct{ name, raw, want string }{
+		{"newline and escape", "a\nb\x1b[31m.txt", "ab[31m.txt"},
+		{"carriage return", "a\rb.txt", "ab.txt"},
+		{"delete", "a\x7fb.txt", "ab.txt"},
+		{"C1 control", "a\u009bb.txt", "ab.txt"},
+		{"empty", "", "file"},
+		{"dot", ".", "file"},
+		{"dot dot", "..", "file"},
+		{"only a control character", "\x1b", "file"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := uploadFileName(c.raw); got != c.want {
+				t.Errorf("uploadFileName(%q) = %q, want %q", c.raw, got, c.want)
+			}
+		})
+	}
+}
+
+func TestTerminalUpload_DropsControlCharactersFromEncodedName(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	// The RFC 2231 form carries control characters a plain filename could not.
+	body := "--b\r\n" +
+		"Content-Disposition: form-data; name=\"file\"; filename*=UTF-8''a%0Ab%1B%5B31m.txt\r\n" +
+		"Content-Type: text/plain\r\n\r\n" +
+		"x\r\n--b--\r\n"
+	req := httptest.NewRequest(http.MethodPost, "/api/terminal/upload", bytes.NewReader([]byte(body)))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	rec := httptest.NewRecorder()
+	(&Server{}).terminalUploadHandler("file")(rec, req)
+
+	a := decodeUploadAnswer(t, rec)
+	if a.Filename != "ab[31m.txt" || filepath.Base(a.Path) != "ab[31m.txt" {
+		t.Errorf("filename %q, path %q, want the name ab[31m.txt", a.Filename, a.Path)
+	}
+}
