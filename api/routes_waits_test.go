@@ -236,7 +236,7 @@ func TestHandleAnswerWait_BadRequestAndUnknown(t *testing.T) {
 	}
 }
 
-func TestHandleReleaseWait(t *testing.T) {
+func TestHandleReleaseWait_HandsHeldQuestionToTerminal(t *testing.T) {
 	s, h := waitsTestServer(t)
 	listenHub(s.hub)
 	q := openQuestion(t, h, oneQuestion)
@@ -251,7 +251,7 @@ func TestHandleReleaseWait(t *testing.T) {
 	}
 }
 
-func TestHandleOpenPermission(t *testing.T) {
+func TestHandleOpenPermission_RegistersAndValidates(t *testing.T) {
 	s, h := waitsTestServer(t)
 	w := doWait(h, "POST", "/api/waits/permissions", `{"session_id":"s1","agent_id":"a1","terminal_id":"t1","tool_name":"Bash","detail":"rm -rf x"}`)
 	if w.Code != http.StatusCreated {
@@ -298,7 +298,7 @@ func TestHandleOpenPermission_AnnotatesFlow(t *testing.T) {
 	}
 }
 
-func TestHandleListWaits(t *testing.T) {
+func TestHandleListWaits_EmptyThenOpen(t *testing.T) {
 	_, h := waitsTestServer(t)
 	if got := strings.TrimSpace(doWait(h, "GET", "/api/waits", "").Body.String()); got != `{"waits":[]}` {
 		t.Fatalf("empty = %s", got)

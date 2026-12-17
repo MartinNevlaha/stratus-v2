@@ -176,7 +176,9 @@ func TestHandleSessionEvent_OtherToolKeepsQuestion(t *testing.T) {
 	s := waitsSessionsServer(t)
 	openWaitQuestion(t, s, "s1", "")
 
-	postSessionEvent(s, `{"event":"tool","session_id":"s1","tool_name":"Read"}`)
+	if w := postSessionEvent(s, `{"event":"tool","session_id":"s1","tool_name":"Read"}`); w.Code != http.StatusOK {
+		t.Fatalf("code = %d %s", w.Code, w.Body.String())
+	}
 	if n := len(s.waits.List()); n != 1 {
 		t.Fatalf("waits = %d, want the question kept after another tool", n)
 	}
@@ -189,7 +191,9 @@ func TestHandleSessionEvent_StopClosesTurn(t *testing.T) {
 			openWaitQuestion(t, s, "s1", "")
 			openWaitQuestion(t, s, "s1", "a1")
 
-			postSessionEvent(s, `{"event":"`+event+`","session_id":"s1"}`)
+			if w := postSessionEvent(s, `{"event":"`+event+`","session_id":"s1"}`); w.Code != http.StatusOK {
+				t.Fatalf("code = %d %s", w.Code, w.Body.String())
+			}
 			list := s.waits.List()
 			if len(list) != 1 || list[0].AgentID != "a1" {
 				t.Fatalf("waits after %s = %+v, want only the subagent's", event, list)
@@ -203,7 +207,9 @@ func TestHandleSessionEvent_SessionEndClosesAll(t *testing.T) {
 	openWaitQuestion(t, s, "s1", "")
 	openWaitQuestion(t, s, "s1", "a1")
 
-	postSessionEvent(s, `{"event":"session_end","session_id":"s1"}`)
+	if w := postSessionEvent(s, `{"event":"session_end","session_id":"s1"}`); w.Code != http.StatusOK {
+		t.Fatalf("code = %d %s", w.Code, w.Body.String())
+	}
 	if n := len(s.waits.List()); n != 0 {
 		t.Fatalf("waits after session_end = %d, want 0", n)
 	}
@@ -216,7 +222,9 @@ func TestHandleSessionEvent_UnknownEventClosesNothing(t *testing.T) {
 	if w := postSessionEvent(s, `{"event":"bogus","session_id":"s1"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400", w.Code)
 	}
-	postSessionEvent(s, `{"event":"waiting","session_id":"s1","waiting_type":"idle_prompt"}`)
+	if w := postSessionEvent(s, `{"event":"waiting","session_id":"s1","waiting_type":"idle_prompt"}`); w.Code != http.StatusOK {
+		t.Fatalf("waiting code = %d %s", w.Code, w.Body.String())
+	}
 	if n := len(s.waits.List()); n != 1 {
 		t.Fatalf("waits = %d, want 1 kept", n)
 	}
