@@ -8,6 +8,8 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -15,9 +17,16 @@ import (
 )
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	root := s.projectRoot
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
 	json200(w, map[string]any{
-		"status": "ok",
-		"ts":     time.Now().UTC().Format(time.RFC3339),
+		"status":       "ok",
+		"ts":           time.Now().UTC().Format(time.RFC3339),
+		"version":      s.version,
+		"project_root": root,
+		"pid":          os.Getpid(),
 	})
 }
 

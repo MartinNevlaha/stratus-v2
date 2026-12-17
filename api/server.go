@@ -59,6 +59,11 @@ type Server struct {
 	updateMu  sync.Mutex
 	rebuildMu sync.Mutex
 
+	// runRefresh and reexec are test seams for restart; nil means the real
+	// `<bin> refresh` run and syscall.Exec.
+	runRefresh func(bin, dir string) ([]byte, error)
+	reexec     func(bin string) error
+
 	onboardingMu       sync.Mutex
 	onboardingProgress *onboarding.OnboardingProgress
 	onboardingResult   *onboarding.OnboardingResult
@@ -270,6 +275,7 @@ func (s *Server) Handler() http.Handler {
 	// System
 	mux.HandleFunc("GET /api/system/version", s.handleVersion)
 	mux.HandleFunc("POST /api/system/update", s.handleUpdate)
+	mux.HandleFunc("POST /api/system/restart", s.handleRestart)
 
 	// STT
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)

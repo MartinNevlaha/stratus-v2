@@ -167,10 +167,60 @@ func (s *Server) runUpdate() {
 	}
 
 	progress("Binary installed. Running stratus refresh…")
+	s.refreshAndReexec(newBin, fail)
+}
 
-	refresh := exec.Command(newBin, "refresh")
-	refresh.Dir = s.projectRoot
-	if out, err := refresh.CombinedOutput(); err != nil {
+// handleRestart restarts the server on the installed stratus binary: it runs
+// that binary's refresh and re-execs it. Returns 202 Accepted immediately, or
+// 409 Conflict while an update or restart is already running.
+func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
+	if !s.updateMu.TryLock() {
+		jsonErr(w, http.StatusConflict, "update or restart already in progress")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	json.NewEncoder(w).Encode(map[string]bool{"accepted": true})
+
+	go s.runRestart()
+}
+
+// runRestart releases updateMu when it returns; only a failed restart gets
+// here, since a successful re-exec replaces the process.
+func (s *Server) runRestart() {
+	defer s.updateMu.Unlock()
+
+	fail := func(errMsg string) {
+		s.hub.BroadcastJSON("update_failed", map[string]string{"error": errMsg})
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		fail(fmt.Sprintf("find own binary: %v", err))
+		return
+	}
+	s.refreshAndReexec(bin, fail)
+}
+
+// refreshAndReexec runs `<bin> refresh` in the project root, announces the
+// restart and replaces this process with bin (same args and env). Failures are
+// reported through fail and leave the server running.
+func (s *Server) refreshAndReexec(bin string, fail func(string)) {
+	runRefresh := s.runRefresh
+	if runRefresh == nil {
+		runRefresh = func(bin, dir string) ([]byte, error) {
+			cmd := exec.Command(bin, "refresh")
+			cmd.Dir = dir
+			return cmd.CombinedOutput()
+		}
+	}
+	reexec := s.reexec
+	if reexec == nil {
+		reexec = func(bin string) error {
+			return syscall.Exec(bin, os.Args, os.Environ())
+		}
+	}
+
+	if out, err := runRefresh(bin, s.projectRoot); err != nil {
 		fail(fmt.Sprintf("refresh failed: %v\n%s", err, string(out)))
 		return
 	}
@@ -179,10 +229,10 @@ func (s *Server) runUpdate() {
 	// Give the WebSocket hub a moment to flush the message before replacing the process.
 	time.Sleep(500 * time.Millisecond)
 
-	// Replace this process with the new binary (same args, e.g. "stratus serve").
+	// Replace this process with the binary (same args, e.g. "stratus serve").
 	// syscall.Exec is a clean exec-replace: no gap in PID, SQLite WAL handles the
 	// brief file-descriptor handoff. The dashboard WebSocket will reconnect automatically.
-	if err := syscall.Exec(newBin, os.Args, os.Environ()); err != nil {
+	if err := reexec(bin); err != nil {
 		fail(fmt.Sprintf("restart failed: %v — restart manually with: stratus serve", err))
 	}
 }
