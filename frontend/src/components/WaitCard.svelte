@@ -30,6 +30,10 @@
   // A permission request for a release command can let the rest of the flow's commands of its kind through.
   let canGrant = $derived(wait.kind === 'permission' && !!wait.release_kind && !!wait.flow_id)
   let granted = $state(false)
+  // The server refused a flow decision because the wait has no flow; once and deny still work.
+  let flowRefused = $state(false)
+  // The card may show only the start of the command, so a grant always names what it covers.
+  let grantKind = $derived(`Do konca flow sa povolí: ${releaseLabel(wait.release_kind ?? '')}`)
 
   function choiceOf(i: number): Choice {
     return choices[i] ?? { picked: [], other: false, otherText: '' }
@@ -98,6 +102,10 @@
       if (status === 404 || msg.startsWith('wait is not held')) {
         decideEnded = true
         refreshDashboard()
+      } else if (msg.startsWith('the wait belongs to no flow')) {
+        error = msg
+        flowRefused = true
+        busy = false
       } else if (msg.startsWith('the command is allowed once')) {
         // The command went through once, so the card stays busy; the toast outlives the card.
         error = msg.startsWith('the command is allowed once; the flow grant was not saved') ? ONCE_FLOW_ENDED : ONCE_NOT_SAVED
@@ -132,9 +140,7 @@
         <div class="actions">
           <button class="send" disabled={busy} onclick={grant}>Povoliť do konca flow</button>
         </div>
-        {#if (wait.release_kinds?.length ?? 0) > 1}
-          <div class="hint">Do konca flow sa povolí: {releaseLabel(wait.release_kind ?? '')}</div>
-        {/if}
+        <div class="hint">{grantKind}</div>
       {/if}
       <div class="note">Túto žiadosť povoľ v termináli; ďalšie pôjdu bez pýtania.</div>
     {:else}
@@ -148,12 +154,12 @@
       <div class="actions">
         <button class="send" disabled={busy} onclick={() => decide('once')}>Povoliť raz</button>
         {#if wait.flow_id}
-          <button class="send" disabled={busy} onclick={() => decide('flow')}>Povoliť do konca flow</button>
+          <button class="send" disabled={busy || flowRefused} onclick={() => decide('flow')}>Povoliť do konca flow</button>
         {/if}
         <button class="deny" disabled={busy} onclick={() => decide('deny')}>Zamietnuť</button>
       </div>
-      {#if wait.flow_id && (wait.release_kinds?.length ?? 0) > 1}
-        <div class="hint">Do konca flow sa povolí: {releaseLabel(wait.release_kind ?? '')}</div>
+      {#if wait.flow_id}
+        <div class="hint">{grantKind}</div>
       {/if}
     {/if}
   {:else}

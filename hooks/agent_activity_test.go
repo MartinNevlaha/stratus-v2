@@ -430,7 +430,10 @@ func TestAgentActivity_PermissionRequestOpensWait(t *testing.T) {
 	}
 }
 
-func TestAgentActivity_PermissionRequestSendsTheFullCommand(t *testing.T) {
+// permissionBody runs AgentActivity on a Bash PermissionRequest and returns what it posted
+// to /api/waits/permissions.
+func permissionBody(t *testing.T, command string) map[string]any {
+	t.Helper()
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/waits/permissions" {
@@ -444,10 +447,28 @@ func TestAgentActivity_PermissionRequestSendsTheFullCommand(t *testing.T) {
 	u, _ := url.Parse(srv.URL)
 	_, port, _ := net.SplitHostPort(u.Host)
 	t.Setenv("STRATUS_PORT", port)
-
-	command := strings.Repeat("echo krok; ", 26) + "git push origin feature"
 	AgentActivity(HookEvent{HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "Bash",
 		ToolInput: map[string]any{"command": command}})
+	return body
+}
+
+func TestAgentActivity_PermissionRequestLeavesOutAnOversizedCommand(t *testing.T) {
+	limit := strings.Repeat("a", maxPermissionCommand)
+	if b := permissionBody(t, limit); b["command"] != limit {
+		t.Errorf("a command of exactly %d bytes was not sent", maxPermissionCommand)
+	}
+	b := permissionBody(t, limit+"b")
+	if _, ok := b["command"]; ok {
+		t.Errorf("a command of %d bytes was sent, want none", maxPermissionCommand+1)
+	}
+	if d, _ := b["detail"].(string); len(d) != maxToolSummary || b["tool_name"] != "Bash" {
+		t.Errorf("body = detail %d characters, tool %v; want the card's summary", len(d), b["tool_name"])
+	}
+}
+
+func TestAgentActivity_PermissionRequestSendsTheFullCommand(t *testing.T) {
+	command := strings.Repeat("echo krok; ", 26) + "git push origin feature"
+	body := permissionBody(t, command)
 
 	if body["command"] != command {
 		t.Errorf("command = %v, want the full command", body["command"])

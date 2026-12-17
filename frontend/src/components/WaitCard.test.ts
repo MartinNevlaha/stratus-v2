@@ -250,7 +250,7 @@ it('should show a held release command with its decisions', async () => {
     expect(target.querySelector('.wait-who')?.textContent).toBe('Môj flow: push v režime bez povolení')
     expect(target.querySelector('code')?.textContent).toBe('git push origin main')
     for (const label of ['Povoliť raz', 'Povoliť do konca flow', 'Zamietnuť']) byText<HTMLButtonElement>(target, 'button', label)
-    expect(target.textContent).not.toContain('Do konca flow sa povolí')
+    expect(target.textContent).toContain('Do konca flow sa povolí: push')
   } finally { await cleanup() }
 })
 
@@ -271,6 +271,7 @@ it('should hide Povoliť do konca flow when the release wait has no flow', async
     expect(target.querySelector('.wait-who')?.textContent).toBe('Relácia abcdef12: push v režime bez povolení')
     byText<HTMLButtonElement>(target, 'button', 'Povoliť raz')
     expect(target.textContent).not.toContain('Povoliť do konca flow')
+    expect(target.textContent).not.toContain('Do konca flow sa povolí')
   } finally { await cleanup() }
 })
 
@@ -363,7 +364,7 @@ it('should show other decide errors and enable the buttons again only when a ret
   const cases: [Error, string, boolean][] = [
     [new Error('500 {"error":"decide failed"}'), 'decide failed', true],
     [new TypeError('Failed to fetch'), 'Failed to fetch', true],
-    [new Error('409 {"error":"the wait belongs to no flow; decide once or deny"}'), 'the wait belongs to no flow; decide once or deny', false],
+    [new Error('409 {"error":"wait is busy"}'), 'wait is busy', false],
     [new Error('400 {"error":"invalid body: unexpected EOF"}'), 'invalid body: unexpected EOF', false],
   ]
   for (const [err, message, enabled] of cases) {
@@ -379,6 +380,19 @@ it('should show other decide errors and enable the buttons again only when a ret
     } finally { await cleanup() }
   }
   expect(refreshDashboard).not.toHaveBeenCalled()
+})
+
+it('should let the user decide once or deny when the wait belongs to no flow', async () => {
+  decideWait.mockRejectedValue(new Error('409 {"error":"the wait belongs to no flow; decide once or deny"}'))
+  const { target, cleanup } = render(releaseWaitOf())
+  try {
+    byText<HTMLButtonElement>(target, 'button', 'Povoliť do konca flow').click()
+    await settle()
+    expect(target.querySelector('[role=alert]')?.textContent).toBe('the wait belongs to no flow; decide once or deny')
+    expect(byText<HTMLButtonElement>(target, 'button', 'Povoliť raz').disabled).toBe(false)
+    expect(byText<HTMLButtonElement>(target, 'button', 'Zamietnuť').disabled).toBe(false)
+    expect(byText<HTMLButtonElement>(target, 'button', 'Povoliť do konca flow').disabled).toBe(true)
+  } finally { await cleanup() }
 })
 
 function releasePermission(over: Partial<Wait> = {}): Wait {
@@ -403,12 +417,19 @@ it('should grant the release kind of a permission request until the flow ends', 
 })
 
 it('should name the kind a grant covers when the command has several kinds', async () => {
-  const several = render(releasePermission({ release_kinds: ['merge-main', 'push'] }))
-  const one = render(releasePermission({ release_kinds: ['push'] }))
+  const { target, cleanup } = render(releasePermission({ release_kinds: ['merge-main', 'push'] }))
   try {
-    expect(several.target.textContent).toContain('Do konca flow sa povolí: push')
-    expect(one.target.textContent).not.toContain('Do konca flow sa povolí')
-  } finally { await several.cleanup(); await one.cleanup() }
+    expect(target.textContent).toContain('Do konca flow sa povolí: push')
+  } finally { await cleanup() }
+})
+
+it('should name the one kind a grant covers even when the shown command does not reach it', async () => {
+  const cut = 'echo krok; '.repeat(15).slice(0, 160)
+  const { target, cleanup } = render(releasePermission({ detail: cut, release_kind: 'deploy', release_kinds: ['deploy'] }))
+  try {
+    expect(target.querySelector('code')?.textContent).toBe(cut)
+    expect(target.textContent).toContain('Do konca flow sa povolí: nasadenie')
+  } finally { await cleanup() }
 })
 
 it('should show the server message when the grant fails', async () => {
