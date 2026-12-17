@@ -22,11 +22,20 @@ server_pid=""
 cleanup() {
 	if [ -n "$server_pid" ]; then
 		kill "$server_pid" 2>/dev/null || true
+		for _ in $(seq 1 50); do # up to 5 s for a clean shutdown
+			kill -0 "$server_pid" 2>/dev/null || break
+			sleep 0.1
+		done
+		if kill -0 "$server_pid" 2>/dev/null; then
+			echo "flow-smoke: server $server_pid did not stop, sending SIGKILL" >&2
+			kill -9 "$server_pid" 2>/dev/null || true
+		fi
 		wait "$server_pid" 2>/dev/null || true
 	fi
 	rm -rf "$work"
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 fail() { # fail <what> [json]
 	echo "FAIL: $1" >&2
@@ -67,7 +76,9 @@ clean_env() {
 	env -i PATH="$work/nobin" HOME="${HOME:-$work}" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" "$@"
 }
 
-(cd "$proj" && clean_env "$work/stratus" serve >"$work/server.log" 2>&1) &
+# exec, so that $! is the server itself and not a wrapper shell that the kill would miss
+(cd "$proj" && exec env -i PATH="$work/nobin" HOME="${HOME:-$work}" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" \
+	"$work/stratus" serve >"$work/server.log" 2>&1) &
 server_pid=$!
 
 api="http://127.0.0.1:$port"
