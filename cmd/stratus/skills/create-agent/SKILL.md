@@ -96,7 +96,6 @@ ls .claude/skills/
 
 Common skills to attach to delivery agents:
 - `governance-db` — access project governance docs
-- `spec` / `bug` — workflow coordination
 - `run-tests` — run test suite after changes
 - `code-review` — review own output
 

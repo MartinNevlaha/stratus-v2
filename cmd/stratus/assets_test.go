@@ -3,9 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/MartinNevlaha/stratus-v2/agents"
@@ -58,40 +56,6 @@ func TestEmbeddedAgents_ReadOnlyAgentsGetReadOnlyStratusTools(t *testing.T) {
 		}
 		if !slices.Contains(agent.Tools, "mcp__stratus__retrieve") {
 			t.Errorf("%s lacks mcp__stratus__retrieve: %v", name, agent.Tools)
-		}
-	}
-}
-
-// Each coordinator offers the same Autopilot /goal the stratus-hud pane fills in, and the
-// coordinator it falls back to must ship with Stratus.
-func TestCoordinators_OfferAutopilotGoal(t *testing.T) {
-	goalLine := regexp.MustCompile("(?m)^/goal Stratus workflow .*$")
-	fallback := regexp.MustCompile(`\.claude/skills/([a-z0-9-]+)/SKILL\.md`)
-	for skill, want := range map[string]string{"spec": "resume", "spec-complex": "spec-complex", "bug": "resume"} {
-		data, err := os.ReadFile(filepath.Join("skills", skill, "SKILL.md"))
-		if err != nil {
-			t.Fatalf("read %s: %v", skill, err)
-		}
-		goal := goalLine.FindString(string(data))
-		if goal == "" {
-			t.Errorf("%s offers no Autopilot /goal", skill)
-			continue
-		}
-		for _, part := range []string{"mcp__stratus__get_workflow output for", `shows phase "complete"`, "AskUserQuestion", "also met, and you must then stop", "GET /api/workflows/", "Stop after 40 turns."} {
-			if !strings.Contains(goal, part) {
-				t.Errorf("%s goal lacks %q", skill, part)
-			}
-		}
-		if len(goal)-len("/goal ") > 4000 {
-			t.Errorf("%s goal is %d characters; /goal takes up to 4000", skill, len(goal)-len("/goal "))
-		}
-		m := fallback.FindStringSubmatch(goal)
-		if m == nil || m[1] != want {
-			t.Errorf("%s goal falls back to %v, want the %s skill", skill, m, want)
-			continue
-		}
-		if _, err := os.Stat(filepath.Join("skills", m[1], "SKILL.md")); err != nil {
-			t.Errorf("%s goal names %s, which is not embedded", skill, m[1])
 		}
 	}
 }

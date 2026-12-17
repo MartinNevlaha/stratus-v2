@@ -50,7 +50,7 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 - **MCP server is a thin HTTP proxy**: `mcp/` does not talk to the database directly — it translates MCP JSON-RPC calls into HTTP requests to the running API server (`http://localhost:41777`).
 - **Hooks are stateless processes**: `hooks/` reads JSON from stdin; it allows with `{"continue": true}` and exit 0, blocks with the reason on stderr and exit 2 (never `continue: false`, which would stop the agent), or adds context through `hookSpecificOutput`. The `stratus` plugin's `hooks/hooks.json` registers them. They never hold persistent state.
 - **Database is shared state**: `db/DB` is the single SQLite connection passed to all subsystems. `db/schema.go` contains the full DDL. FTS5 virtual tables (`events_fts`, `docs_fts`) are kept in sync via SQL triggers defined in the schema.
-- **Orchestration is a pure state machine**: `orchestration/state.go` defines `validTransitions` — a map of allowed phase-to-phase moves per workflow type. The coordinator (`orchestration/coordinator.go`) enforces this before any DB write.
+- **Flows follow Superpowers**: `flow/` tracks a flow (steps `clarify`, `diagnose`, `plan`, `implement`, `finish`) from the Superpowers skills and files the hooks observe; it does not gate anything. `orchestration/` keeps the phase state machine of the earlier spec/bug workflows, which stay readable as history.
 - **WebSocket hub**: `api/ws_hub.go` broadcasts real-time updates to all connected dashboard clients. The terminal WebSocket in `terminal/ws_terminal.go` is separate and manages PTY I/O.
 - **Config layering**: defaults → `STRATUS_PORT`/`STRATUS_DATA_DIR` env vars → `.stratus.json` in the working directory. `config.Load()` is called at startup; there is no hot-reload.
 
@@ -62,21 +62,28 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 | `cmd/stratus-app` | Separate Go 1.26 module, the Wails desktop window: project registry, servers, watcher, shell server, tray and notifications |
 | `config` | Loads `.stratus.json` + env overrides into `Config` struct |
 | `db` | SQLite wrapper: schema, memory events, governance docs, workflows |
-| `orchestration` | Phase state machine for `spec` and `bug` workflow types |
+| `flow` | Flow tracker: steps, progress read from Superpowers skills and files, Wiki page when a flow ends |
+| `orchestration` | Phase state machine of the earlier `spec`, `bug` and `e2e` workflows (history), and the Wiki autodoc pipeline |
 | `api` | HTTP server, all REST routes, WebSocket hub, SPA handler |
 | `mcp` | MCP stdio server (JSON-RPC); proxies all tool calls to the HTTP API |
-| `hooks` | `phase_guard`, `workflow_existence_guard`, `delegation_guard`, `bash_write_guard`, `watcher`, `session_start`, `workflow_stop_guard` hook handlers |
+| `hooks` | `phase_guard`, `watcher`, `session_start`, `agent_activity`, `inbox`, `session_end` hook handlers |
 | `terminal` | PTY session management + WebSocket I/O via `creack/pty` |
 | `vexor` | CLI wrapper around the external `vexor` binary for code embeddings |
 | `frontend` | Svelte 5 + TypeScript + xterm.js dashboard, built with Vite |
 
-## Workflow Phase Transitions
+## Flow
 
-**Spec workflow** (simple): `plan → implement → verify → learn → complete`
-**Spec workflow** (complex): `plan → discovery → design → governance → plan → implement → verify → learn → complete` (governance loops back to plan for approval; `accept` is a legacy alias still accepted by the state machine)
-**Bug workflow**: `analyze → fix → review → complete` (review can loop back to fix)
+For a larger change, Vedenie calls the MCP tool `flow_start` (title, steps, reason). Steps and the Superpowers skills behind them:
 
-Phase transitions are validated by `orchestration.ValidateTransition()` before any state is persisted.
+- `clarify` — `superpowers:brainstorming`
+- `diagnose` — `superpowers:systematic-debugging`
+- `plan` — `superpowers:writing-plans`
+- `implement` — `superpowers:subagent-driven-development` or `superpowers:executing-plans`
+- `finish` — `superpowers:finishing-a-development-branch`
+
+`flow_steps` changes the steps, with a reason. Stratus follows progress from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`, shows the flow in Prehľad and writes a Wiki page when it ends. Small changes need no flow. Flows need the Superpowers plugin (verified with 7.0.2 and 7.1.0).
+
+Workflows of earlier versions (`spec`: `plan → … → complete`, `bug`: `analyze → fix → review → complete`, `e2e`) stay readable in Prehľad as history. Their phase transitions are still validated by `orchestration.ValidateTransition()`.
 
 ## Frontend Build Contract
 

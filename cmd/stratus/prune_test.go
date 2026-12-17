@@ -231,7 +231,7 @@ func TestPruneRemovedAssets_MapsEveryRoot(t *testing.T) {
 func TestShippedAssets_CoversEveryEmbeddedTree(t *testing.T) {
 	got := shippedAssets()
 	for _, key := range []string{
-		"skills/spec/SKILL.md",
+		"skills/code-review/SKILL.md",
 		"agents/delivery-code-reviewer.md",
 		"mods/stratus/hooks/hooks.json",
 	} {
@@ -272,6 +272,8 @@ func TestShippedAssets_CoversDotDirectoriesOfMods(t *testing.T) {
 // tasks append to it so the test below proves the tree is gone.
 var removedAssetPrefixes = []string{
 	"skills/learn/", "skills/team/", "skills/swarm/", "skills/e2e/",
+	"skills/spec/", "skills/spec-complex/", "skills/bug/", "skills/resume/", "skills/summarize-workflow/",
+	"rules/workflow-governance.md",
 	"agents-opencode/", "commands-opencode/", "plugins-opencode/", "prompts-opencode/",
 	"codex-assets/",
 }
@@ -291,7 +293,7 @@ func TestPruneAssets_DropsPrunedKeysFromSyncState(t *testing.T) {
 	t.Chdir(root)
 	h := writeInstalled(t, root, ".claude/skills/learn/SKILL.md", "old")
 	cfgPath := filepath.Join(root, ".stratus.json")
-	stored := map[string]string{"skills/learn/SKILL.md": h, "skills/spec/SKILL.md": "kept-key"}
+	stored := map[string]string{"skills/learn/SKILL.md": h, "skills/code-review/SKILL.md": "kept-key"}
 	if err := os.WriteFile(cfgPath, []byte(`{"language":"sk"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +312,7 @@ func TestPruneAssets_DropsPrunedKeysFromSyncState(t *testing.T) {
 	if _, ok := got.AssetHashes["skills/learn/SKILL.md"]; ok {
 		t.Fatal("key of the deleted file is still stored")
 	}
-	if got.AssetHashes["skills/spec/SKILL.md"] != "kept-key" {
+	if got.AssetHashes["skills/code-review/SKILL.md"] != "kept-key" {
 		t.Fatalf("shipped key changed: %v", got.AssetHashes)
 	}
 	if exists(root, ".claude/skills/learn") {
@@ -385,5 +387,64 @@ func TestCmdRefresh_KeepsSectionsOfRemovedFeatures(t *testing.T) {
 	}
 	if config.Load().SyncState == nil {
 		t.Fatal("refresh did not write sync_state")
+	}
+}
+
+func TestRefresh_PrunesWorkflowSkillsAndRule(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	// What an older refresh installed and recorded.
+	files := map[string]string{
+		"skills/spec/SKILL.md":               ".claude/skills/spec/SKILL.md",
+		"skills/spec-complex/SKILL.md":       ".claude/skills/spec-complex/SKILL.md",
+		"skills/bug/SKILL.md":                ".claude/skills/bug/SKILL.md",
+		"skills/resume/SKILL.md":             ".claude/skills/resume/SKILL.md",
+		"skills/summarize-workflow/SKILL.md": ".claude/skills/summarize-workflow/SKILL.md",
+		"rules/workflow-governance.md":       ".claude/rules/workflow-governance.md",
+	}
+	hashes := make(map[string]string)
+	for key, rel := range files {
+		hashes[key] = writeInstalled(t, root, rel, "pristine "+key)
+	}
+	// The user changed the bug skill after it was installed.
+	writeInstalled(t, root, ".claude/skills/bug/SKILL.md", "edited by the user")
+
+	asset := make([]string, 0, len(hashes))
+	for key, h := range hashes {
+		asset = append(asset, `"`+key+`":"`+h+`"`)
+	}
+	cfg := `{"sync_state":{"synced_version":"old","asset_hashes":{` + strings.Join(asset, ",") + `}}}`
+	if err := os.WriteFile(filepath.Join(root, ".stratus.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldArgs := os.Args
+	os.Args = []string{"stratus", "refresh"}
+	t.Cleanup(func() { os.Args = oldArgs })
+
+	cmdRefresh()
+
+	for key, rel := range files {
+		if key == "skills/bug/SKILL.md" {
+			continue
+		}
+		if exists(root, rel) {
+			t.Errorf("%s was not pruned", rel)
+		}
+	}
+	if exists(root, ".claude/skills/spec") {
+		t.Error("empty skill folder .claude/skills/spec still exists")
+	}
+	got, err := os.ReadFile(filepath.Join(root, ".claude/skills/bug/SKILL.md"))
+	if err != nil || string(got) != "edited by the user" {
+		t.Fatalf("user-modified bug skill was not kept intact: %q, %v", got, err)
+	}
+	stored := config.Load().SyncState.AssetHashes
+	for key := range files {
+		if key == "skills/bug/SKILL.md" {
+			continue
+		}
+		if _, ok := stored[key]; ok {
+			t.Errorf("key %s of a pruned file is still stored", key)
+		}
 	}
 }

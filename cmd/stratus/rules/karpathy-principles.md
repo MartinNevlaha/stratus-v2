@@ -54,6 +54,5 @@ Four principles that govern how Claude (and delivery agents) approach every work
 
 ## Enforcement
 
-- Workflow coordinators (`spec`, `spec-complex`, `bug`) cite the relevant principle at each phase heading.
 - `delivery-code-reviewer` MUST flag violations of principles 2 and 3 as `[should_fix]` or `[must_fix]` depending on severity.
 - Delivery agents MUST apply principles 2 and 3 during implementation.

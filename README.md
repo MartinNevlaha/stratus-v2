@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A production-grade AI development framework for Claude Code.</strong><br/>
-  Persistent memory · semantic retrieval · spec-driven orchestration · voice input · live dashboard.
+  Persistent memory · semantic retrieval · Superpowers flows · voice input · live dashboard.
 </p>
 
 <p align="center">
@@ -17,17 +17,17 @@
 
 ## What it is
 
-Stratus gives your AI coding assistant a persistent brain, a structured workflow engine, and a way to hand work to specialised delivery agents — all visible from a live dashboard. It runs as a local server and exposes MCP tools for memory, retrieval, and workflow coordination.
+Stratus gives your AI coding assistant a persistent brain, a flow that follows larger changes made with [Superpowers](https://github.com/obra/superpowers) skills, and specialised delivery agents — all visible from a live dashboard. It runs as a local server and exposes MCP tools for memory, retrieval, flows and messaging between sessions.
 
 ### Why it matters
 
-Out of the box, Claude Code has no memory across sessions, no structure for complex multi-phase features, and no guard rails for the agents it delegates to. Stratus fills all three gaps:
+Out of the box, Claude Code has no memory across sessions, no record of how a larger change is going, and no shared context between sessions. Stratus fills these gaps:
 
 | Without Stratus | With Stratus |
 |-----------------|--------------|
 | Context window fills up, knowledge is lost | Persistent event store with FTS5 full-text search + semantic retrieval |
 | Each session starts from scratch | Agents build on previous decisions, bugs fixed, patterns learned |
-| No visibility into what agents are doing | Live dashboard: workflow state, task progress, agent activity |
+| No visibility into what agents are doing | Live dashboard: the running flow and its steps, plan progress, agent activity |
 | Governance docs ignored | Chunked, FTS-indexed, surfaced in context on every request |
 | Type every prompt by hand | Voice input: describe features, dictate bug reports, think out loud — hands stay on code |
 
@@ -47,14 +47,15 @@ Out of the box, Claude Code has no memory across sessions, no structure for comp
 - **Watcher hook** — re-indexes on every file write, always fresh
 - **Governance docs** — your ADRs, rules, and `.claude/` files chunked and indexed automatically
 
-### Orchestration
-- **Pure state machine** — explicit phase transitions enforced before any DB write
-- **Spec workflow** (simple): `plan → implement → verify → learn → complete`
-- **Spec workflow** (complex): `plan → discovery → design → governance → accept → implement → verify → learn → complete`
-- **Bug workflow**: `analyze → fix → review → complete` (review loops back to fix)
-- **Task tracking** — per-workflow task list with progress visible in dashboard
-- **Guard hooks** — `phase_guard` blocks writes during verify/review and holds architects to `docs/`, `workflow_existence_guard` requires a registered workflow before delegation, `delegation_guard` enforces agent rules
-- **Autopilot (Claude Code)** — once the plan is approved, the coordinators offer a [`/goal`](https://code.claude.com/docs/en/goal) that keeps the workflow running to completion, judged on `get_workflow` output and the review verdict; the `/stratus` pane's **▶ Autopilot** button fills in the same goal for you to send
+### Flow
+Stratus follows a larger change through the [Superpowers](https://github.com/obra/superpowers) skills (verified with Superpowers 7.0.2 and 7.1.0; install the Superpowers plugin alongside Stratus). Small changes need no flow.
+
+- **Start** — for a larger change Claude calls `flow_start` with a title, the steps it will take and a reason
+- **Steps** — `clarify` (`superpowers:brainstorming`), `diagnose` (`superpowers:systematic-debugging`), `plan` (`superpowers:writing-plans`), `implement` (`superpowers:subagent-driven-development` or `superpowers:executing-plans`), `finish` (`superpowers:finishing-a-development-branch`); `flow_steps` changes the steps, with a reason
+- **Follows by itself** — progress is read from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`; nobody has to report phases
+- **Shown in Prehľad** — the running flow with its steps and plan progress; when it ends Stratus writes a Wiki page about it
+- **History** — workflows from earlier versions stay readable in Prehľad; the `orchestration` package still holds their state machine
+- **Guard** — `phase_guard` holds `delivery-system-architect` and `delivery-strategic-architect` to Markdown under `docs/`
 
 ### Delivery Agents (14)
 Pre-configured, automatically written to `.claude/agents/`:
@@ -77,14 +78,14 @@ Pre-configured, automatically written to `.claude/agents/`:
 | `delivery-skill-creator` | Creates, evaluates and tunes skills |
 
 ### Dashboard
-- **Overview** — all workflows, task progress, delegated agents, resume commands
+- **Overview** — the running flow with its steps and plan progress, earlier workflows as history, delegated agents
 - **Terminal** — full PTY terminal embedded 50/50 next to the overview via xterm.js + WebSocket
 - **Voice input (STT)** — talk instead of type: describe a feature, dictate a bug report, or think out loud while your hands stay on code. One click to record, one click to transcribe. Runs locally via faster-whisper — no cloud, no API keys, no latency
 - **Real-time** — all updates via WebSocket, no polling
 
 ### Analytics Dashboard
 
-Real-time metrics visualization for workflow performance:
+Real-time metrics visualization for the workflows recorded so far:
 
 **Components:**
 - **Summary Cards** — Total Workflows, Success Rate, Avg Duration, Tasks Completed
@@ -136,12 +137,12 @@ Real-time metrics visualization for workflow performance:
 ### Hooks
 | Hook | Behaviour |
 |------|-----------|
-| `phase_guard` | Blocks delivery-agent writes during `spec/verify` and `bug/review`, and holds architects to Markdown under `docs/` |
-| `workflow_existence_guard` | Blocks delivery-agent delegation when the current session has no active workflow |
-| `delegation_guard` | Applies delivery-agent delegation policy for the active session workflow and records the delegation |
-| `bash_write_guard` | Blocks file-writing Bash commands from delivery agents without an active workflow |
+| `phase_guard` | Holds `delivery-system-architect` and `delivery-strategic-architect` to Markdown under `docs/` |
 | `watcher` | Queues written files for Vexor re-indexing |
-| `session_start` | Registers the session and tells it which workflows are active |
+| `session_start` | Registers the session and tells it how flows work and which flow it takes part in |
+| `agent_activity` | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files |
+| `inbox` | Delivers messages from other agent sessions into this session |
+| `session_end` | Marks the session as ended for messaging |
 
 ---
 
@@ -231,11 +232,11 @@ stratus serve
 # 3. Open the dashboard
 open http://localhost:41777
 
-# 4. Start coding — in Claude Code:
-/spec add JWT authentication
+# 4. Start coding — in Claude Code, describe the change; for a larger one
+#    Claude starts a flow and follows it with the Superpowers skills
 ```
 
-Hooks ship in the `stratus` plugin and register automatically — no manual `.claude/settings.json` edits needed.
+Flows need the [Superpowers](https://github.com/obra/superpowers) plugin (verified with 7.0.2 and 7.1.0). Hooks ship in the `stratus` plugin and register automatically — no manual `.claude/settings.json` edits needed.
 
 The dashboard includes a terminal and has no login, so it answers only on the machine it runs on. To open it from another device, forward the port over SSH: `ssh -L 41777:localhost:41777 <host>`.
 
@@ -247,10 +248,6 @@ The dashboard includes a terminal and has no login, so it answers only on the ma
 
 | Skill | Description |
 |-------|-------------|
-| `/spec` | Spec-driven delivery: plan → implement → verify → learn |
-| `/spec-complex` | Extended spec with discovery, design, governance, and accept phases |
-| `/bug` | Bug-fixing workflow: analyze → fix → review → complete |
-| `/resume` | Resume a workflow from where it left off |
 | `/code-review` | Deep code review with structured feedback |
 | `/run-tests` | Test execution with coverage reporting |
 | `/find-bugs` | Systematic bug hunting and analysis |
@@ -277,7 +274,12 @@ The dashboard includes a terminal and has no login, so it answers only on the ma
 | `save_memory` | Persist a memory event (with deduplication) |
 | `retrieve` | Semantic/keyword search across code + governance docs |
 | `index_status` | Index freshness and Vexor/FTS backend availability |
-| `delivery_dispatch` | Delivery phase briefing and delegation instructions |
+| `flow_start` | Start a flow for a larger change (title, steps, reason) |
+| `flow_steps` | Change the steps of a running flow, with a reason |
+| `get_workflow` | Read a workflow from earlier versions (history) |
+| `list_workflows` | List workflows from earlier versions (history) |
+| `wiki_search` / `wiki_query` | Search and ask the project Wiki |
+| `vault_sync` | Sync the Wiki with its Markdown vault |
 
 ---
 
@@ -291,7 +293,17 @@ GET    /api/events/{id}/timeline         Chronological context around an event
 POST   /api/events/batch                 Batch fetch events by IDs
 ```
 
-### Orchestration
+### Flows
+```
+POST   /api/flows                        Start a flow (title, steps, reason, session_id)
+GET    /api/flows                        List flows
+GET    /api/flows/{id}                   Get a flow with its steps and plan progress
+PUT    /api/flows/{id}/steps             Change the steps, with a reason
+POST   /api/flows/{id}/close             End a flow
+POST   /api/flows/observe                Hooks report Superpowers skills and files (best-effort)
+```
+
+### Workflows (history)
 ```
 POST   /api/workflows                    Start workflow (spec | bug)
 GET    /api/workflows                    List all workflows
@@ -413,10 +425,11 @@ Set `stt.model` in `.stratus.json` to switch models. `stt.language` (default `"s
 cmd/stratus/        CLI entry point — go:embed for skills, agents, rules, commands
 config/             Config loading (.stratus.json + env overrides)
 db/                 SQLite wrapper — all queries in one package
-orchestration/      Pure phase state machine (spec + bug workflows)
+orchestration/      Phase state machine of the earlier spec + bug workflows (history)
+flow/               Flow tracker: steps, Superpowers progress, Wiki page at the end
 api/                HTTP server, all REST routes, WebSocket hub, SPA handler
-mcp/                MCP stdio server (JSON-RPC, 22 tools) — thin HTTP proxy
-hooks/              Hook handlers: phase_guard, workflow_existence_guard, delegation_guard, bash_write_guard, watcher, session_start
+mcp/                MCP stdio server (JSON-RPC, 18 tools) — thin HTTP proxy
+hooks/              Hook handlers: phase_guard, watcher, session_start, agent_activity, inbox, session_end
 terminal/           PTY session management + WebSocket I/O (creack/pty + xterm.js)
 vexor/              CLI wrapper for Vexor code embedding
 frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)
@@ -425,7 +438,7 @@ frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)
 **Key design principles:**
 - **MCP is a thin proxy** — `mcp/` never touches the DB directly; it translates JSON-RPC calls into HTTP requests to the API server
 - **Hooks are stateless** — read JSON from stdin; allow with `{"continue": true}` and exit 0, block with the reason on stderr and exit 2, or add context through `hookSpecificOutput`; fail-open on any parse error
-- **State machine is pure** — `orchestration/state.go` defines `validTransitions`; every phase change is validated before any DB write
+- **Flows follow, they do not gate** — Stratus reads Superpowers skills and files; the earlier workflow state machine (`orchestration/state.go`, `validTransitions`) is kept for history
 - **Single SQLite connection** — `db.DB` is the shared connection passed to all subsystems; no connection pools, no ORMs
 
 ### Database (1 SQLite, 20+ tables)
@@ -437,7 +450,7 @@ frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)
 | `sessions` | Claude Code session tracking |
 | `docs` | Governance document chunks |
 | `docs_fts` | FTS5 index on governance docs |
-| `workflows` | Orchestration state machine |
+| `workflows` | Workflows of earlier versions (history) |
 | `daily_metrics` | Aggregated daily statistics |
 | `schema_versions` | Applied migration tracking |
 
@@ -540,6 +553,6 @@ GOOS=darwin GOARCH=arm64 go build -o stratus-darwin-arm64 ./cmd/stratus
 
 ## Codex messaging
 
-`stratus init --target codex` installs the MCP entry (`.codex/config.toml`) and the hooks (`.codex/hooks.json`) that let a Codex session exchange messages with Claude Code sessions, and nothing else. Codex gets no workflows, roles, teams or project instructions from Stratus. `stratus refresh --target codex` updates both files and removes the unmodified instruction files that older versions put in `.codex/stratus/`. Both commands keep your own settings and hooks.
+`stratus init --target codex` installs the MCP entry (`.codex/config.toml`) and the hooks (`.codex/hooks.json`) that let a Codex session exchange messages with Claude Code sessions, and nothing else. Codex gets no flows, roles, teams or project instructions from Stratus. `stratus refresh --target codex` updates both files and removes the unmodified instruction files that older versions put in `.codex/stratus/`. Both commands keep your own settings and hooks.
 
 Codex sessions appear as peers next to Claude Code sessions and use the tools `peers_list`, `peer_rename`, `message_send`, `message_inbox` and `message_wait`. Review the project MCP and hook definitions through Codex's normal trust flow, and run `stratus serve` in the project. To turn it off, disable the `mcp_servers.stratus` entry and remove the `stratus codex-hook ...` handlers from `.codex/hooks.json`.

@@ -693,9 +693,6 @@ func initClaudeCode(wd string, allHashes map[string]string) {
 
 func printInitSummary() {
 	const skills = `Skills written to .claude/skills/:
-  /spec                        — spec-driven development
-  /spec-complex                — complex spec (discovery→design→plan→implement→verify→learn)
-  /bug                         — bug-fixing workflow
   /sync-stratus                — installation health check
   /vexor-cli                   — semantic file discovery
   /governance-db               — query governance docs and ADRs
@@ -707,7 +704,10 @@ func printInitSummary() {
   /security-review             — security audit (OWASP, secrets, injection)
   /frontend-design             — distinctive UI design guidance
   /react-native-best-practices — React Native / Expo performance patterns
-  /system-reminder             — read-only reminder for planning and review agents`
+  /system-reminder             — read-only reminder for planning and review agents
+
+Larger changes run as a flow with the Superpowers plugin (flow_start, flow_steps).
+Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`
 
 	const ccAgents = `Agents written to .claude/agents/:
   delivery-implementation-expert  — general-purpose implementation
@@ -733,6 +733,9 @@ func printInitSummary() {
   PreToolUse  phase_guard     — keeps architect agents to docs
   PostToolUse watcher         — queues modified files for vexor reindexing
   SessionStart session_start  — registers the session and tells it how Stratus flows work
+  UserPromptSubmit, PostToolUse inbox — delivers messages from other agent sessions
+  SessionEnd  session_end     — marks the session as ended for messaging
+  most events agent_activity  — reports activity to the dashboard; the flow follows Superpowers skills and files
 
 Statusline registered in .claude/settings.json — workflow status visible in Claude Code status bar
 

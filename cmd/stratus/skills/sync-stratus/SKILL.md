@@ -22,11 +22,12 @@ Check for `.stratus.json`:
 
 Check for `.mcp.json`:
 - Present? `stratus mcp-serve` registered?
-- Is `stratus` listed in `disabledMcpjsonServers` in `.claude/settings.local.json` or `.claude/settings.json`? Then every `mcp__stratus__*` tool is missing for the main agent and all subagents (no workflow registration) and nothing says why. `claude mcp list` shows the server as pending approval; enable it with `/mcp` or remove the entry.
+- Is `stratus` listed in `disabledMcpjsonServers` in `.claude/settings.local.json` or `.claude/settings.json`? Then every `mcp__stratus__*` tool is missing for the main agent and all subagents (no `flow_start` or `flow_steps`) and nothing says why. `claude mcp list` shows the server as pending approval; enable it with `/mcp` or remove the entry.
 
 Check the stratus plugin, which carries Stratus' hooks (Claude Code):
 - Is `.claude/skills/stratus/.claude-plugin/plugin.json` present? Claude Code loads `.claude/skills/stratus` as a skills-directory plugin once the project folder is trusted; `claude plugin list` (run in the project) shows `stratus@skills-dir` enabled.
-- Does `.claude/skills/stratus/hooks/hooks.json` register `stratus hook phase_guard`, `stratus hook workflow_existence_guard` and `stratus hook delegation_guard` under `PreToolUse`?
+- Does `.claude/skills/stratus/hooks/hooks.json` register `stratus hook phase_guard` under `PreToolUse`, `stratus hook watcher` under `PostToolUse`, `stratus hook session_start` under `SessionStart`, `stratus hook inbox` under `UserPromptSubmit` and `PostToolUse`, `stratus hook session_end` under `SessionEnd`, and `stratus hook agent_activity` for the events the flow and the dashboard follow?
+- Flows follow Superpowers skills: is the Superpowers plugin installed (`claude plugin list`; Stratus is verified with 7.0.2 and 7.1.0)? Without it `flow_start` still works but nothing advances the steps.
 - Does `.claude/settings.json` still hold `stratus hook` entries from an older version? They run twice beside the plugin's; `stratus refresh` removes them.
 
 ---
@@ -35,17 +36,13 @@ Check the stratus plugin, which carries Stratus' hooks (Claude Code):
 
 Enumerate every `SKILL.md` in `.claude/skills/` (one directory per skill; `.claude/skills/stratus`, `mdview` and `stratus-hud` are plugins, not skills).
 
-Expected coordinator skills (installed by `stratus init`):
-- `spec` — must NOT have `context: fork`
-- `bug` — must NOT have `context: fork`
-- `learn` — must NOT have `context: fork`
+Stratus ships no coordinator skills: larger changes run as a flow with the Superpowers skills (see Step 1).
 
 Detect:
-- **Missing coordinator skill** — one of the 3 expected skills is absent
-- **Coordinator with `context: fork`** — CRITICAL: coordinator skills must run in the main context to use the Agent tool for spawning delivery agents; subagents cannot spawn subagents
 - **Skill that bypasses Agent tool** — body instructs the coordinator to write code directly instead of delegating
+- **Leftover workflow skills** — `spec`, `spec-complex`, `bug`, `resume` or `summarize-workflow` that you changed yourself and `stratus refresh` therefore kept; they call tools that no longer exist, so tell the user to delete them if they no longer need them
 
-For each user-added skill (anything beyond the 3 expected):
+For each user-added skill:
 - Does it use `context: fork` appropriately (research/read-only)? Fine.
 - Does it claim to orchestrate implementation without Agent delegation? Flag it.
 
@@ -54,7 +51,7 @@ For each user-added skill (anything beyond the 3 expected):
 ### Step 2.5: Custom Skills Discovery
 
 **Stratus-owned skills** (baseline — these are installed by `stratus init`):
-`spec`, `spec-complex`, `bug`, `learn`, `sync-stratus`, `vexor-cli`, `governance-db`, `run-tests`, `code-review`, `find-bugs`, `security-review`, `create-architecture`, `explain-architecture`, `frontend-design`, `react-native-best-practices`, `system-reminder`
+`sync-stratus`, `vexor-cli`, `governance-db`, `run-tests`, `code-review`, `find-bugs`, `security-review`, `create-architecture`, `explain-architecture`, `frontend-design`, `react-native-best-practices`, `system-reminder`, `create-agent`, `skill-creator`
 
 For each skill in `.claude/skills/` that is NOT in the above list:
 1. Read its `SKILL.md` — record `name`, `description`, `context` field
@@ -136,7 +133,7 @@ Expected rules (installed by `stratus init`):
 Detect:
 - **Missing expected rule**
 - **Rule that overrides delegation** — instructs the main Claude instance to write/fix code directly
-- **Global rule conflict** — `~/.claude/rules/` or `~/.claude/CLAUDE.md` with instructions like "always fix errors immediately" or "write code as requested" that bypass the coordinator model
+- **Global rule conflict** — `~/.claude/rules/` or `~/.claude/CLAUDE.md` with instructions like "always fix errors immediately" or "write code as requested" that bypass delegation to the delivery agents
 
 ---
 
@@ -152,10 +149,10 @@ Use Glob pattern `**/CLAUDE.md` from the project root to find all instances.
 **Conflict detection** (existing behavior):
 - Does it instruct Claude to write code directly (bypassing Agent delegation)?
 - Does it override or disable hook enforcement?
-- Does it conflict with coordinator rules (`/spec`, `/bug` must not write production code)?
+- Does it conflict with the delivery agents' roles (architects write only Markdown under `docs/`, reviewers and debuggers do not write code)?
 - Is the content a stub or outdated?
 
-Note: if `delegation_guard` hook is active, direct-write instructions are mechanically blocked — downgrade severity from CRITICAL/MAJOR to MINOR.
+Note: `phase_guard` only holds the two architect agents to Markdown under `docs/`; it does not block other writes, so keep the severity.
 
 **Convention mining** (new):
 For each CLAUDE.md, also scan for lines that express coding conventions — standards, naming rules, formatting requirements, structural patterns. For each convention found:
@@ -176,8 +173,8 @@ Examples of convention signals to look for:
 
 Classify each issue:
 
-- **CRITICAL** — breaks delegation enforcement (coordinator has `context: fork`, reviewer/debugger has write access, missing hooks)
-- **MAJOR** — inconsistent routing, agent overlap, coordinator bypasses Agent tool, coordinator-compatible skill not referenced
+- **CRITICAL** — breaks agent roles (reviewer/debugger has write access, missing hooks)
+- **MAJOR** — inconsistent routing, agent overlap, skill bypasses the Agent tool, coordinator-compatible skill not referenced
 - **MINOR** — missing optional files, naming issues, stub content, CLAUDE.md conflicts blocked by hooks, unintegrated utility skills, convention gaps
 
 ---
