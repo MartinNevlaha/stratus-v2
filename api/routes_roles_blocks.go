@@ -18,6 +18,9 @@ import (
 // roleBlocksDays is how far back GET /api/roles/blocks counts.
 const roleBlocksDays = 30
 
+// maxDenialLine is the longest denial record read; a longer line is skipped.
+const maxDenialLine = 1 << 20
+
 func (s *Server) registerRoleBlocksRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/roles/blocks", s.handleGetRoleBlocks)
 }
@@ -44,10 +47,15 @@ func (s *Server) handleGetRoleBlocks(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	since := time.Now().AddDate(0, 0, -roleBlocksDays)
-	reader := bufio.NewReader(f)
+	reader := bufio.NewReaderSize(f, maxDenialLine)
 	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			// A line over the cap is corrupt: drop the rest of it and go on.
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = reader.ReadSlice('\n')
+			}
+		} else if len(line) > 0 {
 			s.countDenial(counts, line, since)
 		}
 		if err == io.EOF {

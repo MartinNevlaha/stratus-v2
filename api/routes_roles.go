@@ -108,7 +108,7 @@ func (s *Server) rolesView(w http.ResponseWriter, r *http.Request) {
 	}
 	json200(w, map[string]any{
 		"table": eff, "global": global, "project": project, "sources": sources,
-		"catalog": catalog, "catalog_error": catalogErr, "labels": labels,
+		"catalog": catalog, "catalog_error": catalogErr, "labels": labels, "default": roles.Default(),
 	})
 }
 

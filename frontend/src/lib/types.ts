@@ -509,6 +509,7 @@ export interface RolesTable {
 
 export interface RolesResponse {
   table: RolesTable // the effective table
+  default: RolesTable // the built-in table
   global: RolesTable
   project: RolesTable
   sources: Record<string, 'default' | 'global' | 'project'> // keyed "implement.hard", "lead", "coordinator"

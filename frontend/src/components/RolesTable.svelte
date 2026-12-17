@@ -21,13 +21,20 @@
   // The layer being edited: the saved layer of the chosen scope plus the cells changed since.
   let draft = $state<RolesTable>({})
   let loadError = $state('')
+  let blocksError = $state(false)
   let saving = $state(false)
   let saveMsg = $state('')
   let saveError = $state('')
 
   onMount(() => {
     getRoles().then(apply, (e) => (loadError = messageOf(e)))
-    getRoleBlocks().then((b) => (blocks = b), () => {})
+    getRoleBlocks().then(
+      (b) => (blocks = b),
+      (e) => {
+        console.error('Failed to load role blocks:', messageOf(e))
+        blocksError = true
+      },
+    )
   })
 
   function apply(res: RolesResponse) {
@@ -43,13 +50,22 @@
 
   const keyOf = (role: string, d: Difficulty) => `${role}.${d}`
 
-  // What the cell runs with: the edited value, else the effective one.
+  const empty: RoleSetting = { model: '', effort: '' }
+
+  // What the cell runs with when it is not edited. In global scope that is the global layer's
+  // cell, else the built-in default, never the project's value; in project scope it is the
+  // effective one.
+  function baseOf(role: string, d?: Difficulty): RoleSetting {
+    const pick = (t: RolesTable) => (d === undefined ? t[role as 'lead' | 'coordinator'] : t.agents?.[role]?.[d])
+    if (scope === 'project') return pick(data!.table) ?? empty
+    const own = pick(data!.global)
+    return own && own.model !== '' ? own : (pick(data!.default) ?? empty)
+  }
+
+  // What the cell shows: the edited value, else the base one.
   function cellOf(role: string, d?: Difficulty): RoleSetting {
-    if (d === undefined) {
-      const k = role as 'lead' | 'coordinator'
-      return draft[k] ?? data!.table[k] ?? { model: '', effort: '' }
-    }
-    return draft.agents?.[role]?.[d] ?? data!.table.agents?.[role]?.[d] ?? { model: '', effort: '' }
+    const edited = d === undefined ? draft[role as 'lead' | 'coordinator'] : draft.agents?.[role]?.[d]
+    return edited ?? baseOf(role, d)
   }
 
   function setCell(role: string, d: Difficulty | undefined, s: RoleSetting) {
@@ -114,6 +130,7 @@
       </select>
     {/if}
     {#if sourceOf(key) === 'project'}<span class="badge">projekt</span>{/if}
+    {#if scope === 'global' && sourceOf(key) === 'project'}<div class="override">Projekt má vlastné nastavenie</div>{/if}
   </div>
 {/snippet}
 
@@ -170,6 +187,8 @@
         <h4>Blokovania za {blocks.days} dní</h4>
         <p>Pravidlo 2 (zápisy rolí): {blocks.counts.phase_guard ?? 0} · Model a stupeň agenta: {blocks.counts.agent_guard ?? 0} · Pravidlo 3 (push a nasadenie): {blocks.counts.release_guard ?? 0}</p>
       </div>
+    {:else if blocksError}
+      <p class="muted">Počty blokovaní sa nepodarilo načítať.</p>
     {/if}
   {:else}
     <p class="muted">Loading…</p>
@@ -187,6 +206,7 @@
   .cell { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   select { background: #0d1117; border: 1px solid #30363d; border-radius: 4px; color: #c9d1d9; padding: 4px 6px; font-size: 0.8rem; }
   .badge { font-size: 0.7rem; color: #58a6ff; border: 1px solid #1f6feb; border-radius: 10px; padding: 0 6px; }
+  .override { flex-basis: 100%; color: #8b949e; font-size: 0.7rem; }
   .note { color: #8b949e; font-size: 0.75rem; }
   .scope { display: inline-flex; margin-bottom: 10px; }
   .scope button { background: #0d1117; border: 1px solid #30363d; color: #c9d1d9; padding: 4px 12px; font-size: 0.8rem; cursor: pointer; }

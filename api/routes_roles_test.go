@@ -24,6 +24,7 @@ type rolesBody struct {
 	Catalog      []roles.Model     `json:"catalog"`
 	CatalogError string            `json:"catalog_error"`
 	Labels       map[string]string `json:"labels"`
+	Default      roles.Table       `json:"default"`
 }
 
 // newRolesServer is a server whose roles layers live in temp directories and whose
@@ -106,6 +107,12 @@ func TestRolesGet_ReportsSources(t *testing.T) {
 	}
 	if out.Labels["plan"] != "Návrh a plán" || len(out.Labels) != 4 {
 		t.Errorf("labels = %v", out.Labels)
+	}
+	if got := out.Default.For(roles.Implement, flow.Hard); got != (roles.Setting{Model: "sonnet", Effort: "high"}) {
+		t.Errorf("default implement.hard = %+v, want the built-in cell, not a layer's", got)
+	}
+	if out.Default.Lead == nil || out.Default.Lead.Model != "opus" {
+		t.Errorf("default lead = %+v, want the built-in lead", out.Default.Lead)
 	}
 }
 

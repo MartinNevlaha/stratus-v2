@@ -11,6 +11,7 @@ function response(over: Partial<RolesResponse> = {}): RolesResponse {
   const agents = { plan: row('opus'), diagnose: row('opus'), implement: row('sonnet'), review: row('opus') }
   return {
     table: { agents, lead: cell('opus', 'high'), coordinator: cell('opus', 'medium') },
+    default: { agents, lead: cell('opus', 'high'), coordinator: cell('opus', 'medium') },
     global: {},
     project: {},
     sources: { 'implement.hard': 'default' },
@@ -27,13 +28,14 @@ function response(over: Partial<RolesResponse> = {}): RolesResponse {
 
 interface Call { method: string; url: string; body: unknown }
 
-function stubFetch(roles: RolesResponse, opts: { putStatus?: number; putBody?: unknown } = {}) {
+function stubFetch(roles: RolesResponse, opts: { putStatus?: number; putBody?: unknown; blocksFail?: boolean } = {}) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost')
     const method = init?.method ?? 'GET'
     calls.push({ method, url: url.pathname + url.search, body: init?.body ? JSON.parse(String(init.body)) : undefined })
     if (url.pathname === '/api/roles/blocks') {
+      if (opts.blocksFail) return new Response(JSON.stringify({ error: 'read blocks failed' }), { status: 500 })
       return new Response(JSON.stringify({ days: 30, counts: { phase_guard: 3, agent_guard: 1, release_guard: 0 } }))
     }
     if (method === 'PUT') {
@@ -167,4 +169,71 @@ it('should render the block counts of the last 30 days', async () => {
     expect(target.textContent).toContain('Blokovania za 30 dní')
     expect(target.textContent).toContain('Pravidlo 2 (zápisy rolí): 3 · Model a stupeň agenta: 1 · Pravidlo 3 (push a nasadenie): 0')
   } finally { await cleanup() }
+})
+
+// The project overrides implement.hard (opus/high) while the built-in default is sonnet/high.
+function projectOverride(): RolesResponse {
+  const base = response()
+  const agents = { ...base.table.agents!, implement: { ...row('sonnet'), hard: cell('opus', 'high') } }
+  return {
+    ...base,
+    table: { ...base.table, agents },
+    project: { agents: { implement: { hard: cell('opus', 'high') } } },
+    sources: { 'implement.hard': 'project' },
+  }
+}
+
+it('should seed a global cell from the default and not the project, and note the override', async () => {
+  const calls = stubFetch(projectOverride())
+  const { target, cleanup } = await render()
+  try {
+    const implement = cellEl(target, 'implement.hard')
+    expect(implement.querySelector<HTMLSelectElement>('.model')!.value).toBe('sonnet')
+    expect(implement.textContent).toContain('Projekt má vlastné nastavenie')
+    expect(cellEl(target, 'plan.hard').textContent).not.toContain('Projekt má vlastné nastavenie')
+    choose(implement.querySelector<HTMLSelectElement>('.effort')!, 'low')
+    button(target, 'Uložiť')!.click()
+    await settle()
+    const put = calls.find(c => c.method === 'PUT')!
+    expect(put.url).toBe('/api/roles?scope=global')
+    expect(put.body).toEqual({ agents: { implement: { hard: { model: 'sonnet', effort: 'low' } } } })
+  } finally { await cleanup() }
+})
+
+it('should seed a global cell from the global layer when it has a value', async () => {
+  const res = projectOverride()
+  res.global = { agents: { implement: { hard: cell('opus', 'low') } } }
+  const calls = stubFetch(res)
+  const { target, cleanup } = await render()
+  try {
+    const implement = cellEl(target, 'implement.hard')
+    expect(implement.querySelector<HTMLSelectElement>('.effort')!.value).toBe('low')
+    choose(implement.querySelector<HTMLSelectElement>('.model')!, 'sonnet')
+    button(target, 'Uložiť')!.click()
+    await settle()
+    expect(calls.find(c => c.method === 'PUT')!.body).toEqual({ agents: { implement: { hard: { model: 'sonnet', effort: 'low' } } } })
+  } finally { await cleanup() }
+})
+
+it('should show the project value in project scope', async () => {
+  stubFetch(projectOverride())
+  const { target, cleanup } = await render()
+  try {
+    button(target, 'Len tento projekt')!.click()
+    flushSync()
+    const implement = cellEl(target, 'implement.hard')
+    expect(implement.querySelector<HTMLSelectElement>('.model')!.value).toBe('opus')
+    expect(implement.textContent).not.toContain('Projekt má vlastné nastavenie')
+  } finally { await cleanup() }
+})
+
+it('should say the block counts could not be loaded and log the error', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  stubFetch(response(), { blocksFail: true })
+  const { target, cleanup } = await render()
+  try {
+    expect(target.textContent).toContain('Počty blokovaní sa nepodarilo načítať.')
+    expect(target.textContent).not.toContain('Pravidlo 2')
+    expect(log).toHaveBeenCalled()
+  } finally { log.mockRestore(); await cleanup() }
 })

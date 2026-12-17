@@ -80,3 +80,22 @@ func TestRoleBlocks_NoLogIsEmpty(t *testing.T) {
 		t.Errorf("days = %d counts = %#v, want 30 and an empty map", days, counts)
 	}
 }
+
+func TestRoleBlocks_SkipsOversizedLine(t *testing.T) {
+	dataDir, root := t.TempDir(), t.TempDir()
+	now := time.Now()
+	lines := []string{
+		denialLine(now, "phase_guard", ""),
+		strings.Repeat("x", 3<<20), // a corrupt region without a newline
+		denialLine(now, "phase_guard", ""),
+		denialLine(now, "agent_guard", ""),
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, hooks.DenialLogName), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{projectRoot: root, cfg: &config.Config{DataDir: dataDir}}
+	_, counts := getRoleBlocks(t, s)
+	if fmt.Sprint(counts) != fmt.Sprint(map[string]int{"phase_guard": 2, "agent_guard": 1}) {
+		t.Errorf("counts = %v, want phase_guard 2 and agent_guard 1", counts)
+	}
+}
