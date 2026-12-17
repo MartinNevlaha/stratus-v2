@@ -30,9 +30,10 @@ const (
 
 // HostOptions configures RunHost.
 type HostOptions struct {
-	Socket string // the socket's folder is created with mode 0700 when missing
-	ID     string
-	Shell  string // "" means $SHELL, else /bin/bash
+	Socket  string // the socket's folder is created with mode 0700 when missing
+	ID      string
+	Shell   string   // "" means $SHELL, else /bin/bash
+	Command []string // runs in place of the shell when not empty
 
 	helloTimeout time.Duration // tests shorten it; 0 means defaultHelloTimeout
 }
@@ -90,8 +91,9 @@ func (c *hostConn) reject(message string) {
 	c.abort()
 }
 
-// RunHost runs a terminal's holder: it starts the shell on a PTY, keeps its
-// scrollback and serves protocol v1 on a Unix socket, one client at a time.
+// RunHost runs a terminal's holder: it starts the shell, or opts.Command in its
+// place, on a PTY, keeps its scrollback and serves protocol v1 on a Unix
+// socket, one client at a time.
 // It returns nil once the shell has exited, by itself or after a kill frame,
 // and the socket and the log are removed. It never ends because no client is
 // attached.
@@ -108,6 +110,10 @@ func RunHost(opts HostOptions) error {
 	}
 	if shell == "" {
 		shell = "/bin/bash"
+	}
+	program, args := shell, []string(nil)
+	if len(opts.Command) > 0 {
+		program, args = opts.Command[0], opts.Command[1:]
 	}
 
 	if err := os.MkdirAll(filepath.Dir(opts.Socket), 0o700); err != nil {
@@ -133,14 +139,14 @@ func RunHost(opts HostOptions) error {
 	}
 	logger := log.New(logFile, "", log.LstdFlags)
 
-	cmd := exec.Command(shell)
+	cmd := exec.Command(program, args...)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
 		_ = ln.Close()
 		_ = logFile.Close()
 		_ = os.Remove(logPath)
-		return fmt.Errorf("pty-host: start shell %s: %w", shell, err)
+		return fmt.Errorf("pty-host: start %s: %w", program, err)
 	}
 	h := &host{
 		id:           opts.ID,
@@ -155,7 +161,7 @@ func RunHost(opts HostOptions) error {
 	if h.helloTimeout == 0 {
 		h.helloTimeout = defaultHelloTimeout
 	}
-	logger.Printf("terminal %s: shell %s started, pid %d", h.id, shell, h.pid)
+	logger.Printf("terminal %s: %s started, pid %d", h.id, program, h.pid)
 
 	pumped := make(chan struct{})
 	go func() {

@@ -1,0 +1,107 @@
+package terminal
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Terminal kinds.
+const (
+	KindLead  = "lead"  // a Claude Code session leading the project (Vedenie)
+	KindShell = "shell" // the user's shell
+)
+
+// defaultLabel is the label of a terminal created without one, and of a
+// holder that has no sidecar.
+const defaultLabel = "Terminál"
+
+// CreateOptions says what terminal CreateWith starts.
+type CreateOptions struct {
+	Kind           string   // KindLead or KindShell; "" is KindShell
+	Label          string   // "" is "Terminál"
+	PermissionMode string   // launch mode of a lead
+	Command        []string // nil runs the user's shell
+	Unset          []string // variables the holder and its child do not get
+}
+
+// Info describes a live terminal.
+type Info struct {
+	ID             string    `json:"id"`
+	Kind           string    `json:"kind"`
+	Label          string    `json:"label"`
+	PermissionMode string    `json:"permission_mode"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// sidecar is the file next to a holder's socket with what its hello reply
+// does not say, so that the next server lists the terminal the same way.
+type sidecar struct {
+	Kind           string    `json:"kind"`
+	Label          string    `json:"label"`
+	PermissionMode string    `json:"permission_mode"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// writeSidecar saves info as the sidecar of the holder at sock, readable only
+// by the user.
+func writeSidecar(sock string, info Info) error {
+	data, err := json.Marshal(sidecar{Kind: info.Kind, Label: info.Label, PermissionMode: info.PermissionMode, CreatedAt: info.CreatedAt})
+	if err != nil {
+		return fmt.Errorf("encode terminal sidecar: %w", err)
+	}
+	if err := os.WriteFile(holderFile(sock, ".json"), data, 0o600); err != nil {
+		return fmt.Errorf("write terminal sidecar: %w", err)
+	}
+	return nil
+}
+
+// readInfo returns what the sidecar of the holder at sock says about terminal
+// id. A holder without one, started by v0.26.0, is a shell labeled "Terminál",
+// created when its socket was.
+func readInfo(sock, id string) Info {
+	data, err := os.ReadFile(holderFile(sock, ".json"))
+	if err == nil {
+		var sc sidecar
+		if err = json.Unmarshal(data, &sc); err == nil {
+			return Info{ID: id, Kind: sc.Kind, Label: sc.Label, PermissionMode: sc.PermissionMode, CreatedAt: sc.CreatedAt}
+		}
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		log.Printf("terminal %s: read its sidecar: %v; listing it as a shell", id, err)
+	}
+	info := Info{ID: id, Kind: KindShell, Label: defaultLabel}
+	if st, err := os.Stat(sock); err != nil {
+		log.Printf("terminal %s: no creation time: %v", id, err)
+	} else {
+		info.CreatedAt = st.ModTime().UTC()
+	}
+	return info
+}
+
+// removeSidecar removes the sidecar of the holder at sock, if there is one.
+func removeSidecar(sock string) {
+	if err := os.Remove(holderFile(sock, ".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("terminal: remove sidecar: %v", err)
+	}
+}
+
+// removeOrphanSidecars removes the sidecars among the entries of dir whose
+// socket is gone: their holders have ended.
+func removeOrphanSidecars(dir string, entries []os.DirEntry) {
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok {
+			continue
+		}
+		sock := filepath.Join(dir, name+".sock")
+		if _, err := os.Stat(sock); errors.Is(err, os.ErrNotExist) {
+			removeSidecar(sock)
+		}
+	}
+}

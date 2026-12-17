@@ -24,6 +24,7 @@ type Session struct {
 	pid  int    // the shell's PID, from the hello reply
 	conn net.Conn
 	done chan struct{} // closed once the session has ended (see Exited)
+	info Info          // what Manager.List reports; set before the manager shares the session
 
 	// wmu sends one frame at a time on conn. Attach and detach hold it while
 	// they change the subscription, so their frames go out in that order.
@@ -32,6 +33,7 @@ type Session struct {
 
 	mu           sync.Mutex // guards the fields below
 	sub          func([]byte)
+	replaced     func()        // sub's AttachNotify callback, run when another attach replaces sub
 	gen          uint64        // counts Attach calls; a detach acts only for the latest
 	pending      []chan []byte // Attach calls waiting for their replay, oldest first
 	lastDetached time.Time     // when the last subscriber left, or the shell started
@@ -177,16 +179,31 @@ func (s *Session) Write(data []byte) error {
 // another Attach replaces sub. Attach waits up to attachTimeout for the
 // scrollback; without it, it returns none.
 func (s *Session) Attach(sub func([]byte)) (replay []byte, detach func()) {
+	return s.AttachNotify(sub, nil)
+}
+
+// AttachNotify is Attach, and it tells sub when another attach takes the
+// terminal from it: when a later Attach or AttachNotify replaces sub while sub
+// is attached, replaced runs once, in a goroutine of its own. A detach or the
+// end of the terminal does not run it.
+func (s *Session) AttachNotify(sub func([]byte), replaced func()) (replay []byte, detach func()) {
 	ch := make(chan []byte, 1)
 	s.wmu.Lock()
 	s.mu.Lock()
 	s.gen++
 	gen := s.gen
-	s.sub = sub
+	var tell func() // the callback of the subscriber that sub replaces
+	if s.sub != nil {
+		tell = s.replaced
+	}
+	s.sub, s.replaced = sub, replaced
 	s.pending = append(s.pending, ch)
 	s.mu.Unlock()
 	err := writeFrame(s.conn, frameAttach, nil)
 	s.wmu.Unlock()
+	if tell != nil {
+		go tell()
+	}
 
 	detach = func() {
 		s.wmu.Lock()
@@ -196,7 +213,7 @@ func (s *Session) Attach(sub func([]byte)) (replay []byte, detach func()) {
 			s.mu.Unlock()
 			return
 		}
-		s.sub = nil
+		s.sub, s.replaced = nil, nil
 		s.lastDetached = time.Now()
 		s.mu.Unlock()
 		// A failed write means that the connection is gone, which detaches too.

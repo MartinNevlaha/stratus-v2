@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -506,19 +507,31 @@ func cmdPort() {
 }
 
 // cmdPtyHost runs the holder process of one terminal:
-// `stratus pty-host --socket <path> --id <id>`. The server starts it, so it is
-// left out of the usage text.
+// `stratus pty-host --socket <path> --id <id> [-- <command>...]`. The server
+// starts it, so it is left out of the usage text.
 func cmdPtyHost() {
-	flags := flag.NewFlagSet("pty-host", flag.ContinueOnError)
-	socket := flags.String("socket", "", "path of the terminal's Unix socket")
-	id := flags.String("id", "", "terminal session ID")
-	if err := flags.Parse(os.Args[2:]); err != nil {
+	opts, err := ptyHostOptions(os.Args[2:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	if err := terminal.RunHost(terminal.HostOptions{Socket: *socket, ID: *id}); err != nil {
+	if err := terminal.RunHost(opts); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// ptyHostOptions parses the arguments of `stratus pty-host`: --socket and --id,
+// and after "--" the command that runs in place of the shell.
+func ptyHostOptions(args []string) (terminal.HostOptions, error) {
+	flags := flag.NewFlagSet("pty-host", flag.ContinueOnError)
+	flags.SetOutput(io.Discard) // the caller reports the error
+	socket := flags.String("socket", "", "path of the terminal's Unix socket")
+	id := flags.String("id", "", "terminal session ID")
+	if err := flags.Parse(args); err != nil {
+		return terminal.HostOptions{}, fmt.Errorf("pty-host: %w", err)
+	}
+	return terminal.HostOptions{Socket: *socket, ID: *id, Command: flags.Args()}, nil
 }
 
 func cmdMCPServe() {

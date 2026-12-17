@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,6 +61,83 @@ func readUntil(t *testing.T, conn *websocket.Conn, pred func(status, output stri
 		}
 	}
 	return status, output
+}
+
+// readType reads server messages until one of type typ and returns its data.
+func readType(t *testing.T, conn *websocket.Conn, typ string) map[string]any {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		var msg struct {
+			Type string          `json:"type"`
+			Data json.RawMessage `json:"data"`
+		}
+		if err := wsjson.Read(ctx, conn, &msg); err != nil {
+			t.Fatalf("read until a %q message: %v", typ, err)
+		}
+		if msg.Type != typ {
+			continue
+		}
+		var data map[string]any
+		if err := json.Unmarshal(msg.Data, &data); err != nil {
+			t.Fatalf("%q data %s: %v", typ, msg.Data, err)
+		}
+		return data
+	}
+}
+
+func TestServeWS_AttachOnlyUnknownIDSendsGone(t *testing.T) {
+	m := newTestManager(t)
+	srv := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+	defer srv.Close()
+
+	c := dialTerminal(t, srv)
+	defer c.Close(websocket.StatusNormalClosure, "bye")
+	sendMsg(t, c, MsgCreate, map[string]any{"id": "nope", "attach_only": true})
+	if data := readType(t, c, MsgGone); data["id"] != "nope" {
+		t.Fatalf("gone data = %v, want id nope", data)
+	}
+	if list := m.List(); len(list) != 0 {
+		t.Fatalf("List() = %+v, want no terminal", list)
+	}
+}
+
+func TestServeWS_AttachOnlyKnownIDAttaches(t *testing.T) {
+	m := newTestManager(t)
+	if _, err := m.Create("known"); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+	defer srv.Close()
+
+	c := dialTerminal(t, srv)
+	defer c.Close(websocket.StatusNormalClosure, "bye")
+	sendMsg(t, c, MsgCreate, map[string]any{"id": "known", "attach_only": true})
+	if status, _ := readUntil(t, c, func(s, _ string) bool { return s != "" }); status != "attached" {
+		t.Fatalf("status = %q, want attached", status)
+	}
+}
+
+func TestServeWS_SecondClientTakesOverFirstGetsTaken(t *testing.T) {
+	m := newTestManager(t)
+	srv := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+	defer srv.Close()
+
+	c1 := dialTerminal(t, srv)
+	defer c1.Close(websocket.StatusNormalClosure, "bye")
+	sendMsg(t, c1, MsgCreate, map[string]string{"id": "shared"})
+	readUntil(t, c1, func(s, _ string) bool { return s != "" })
+
+	c2 := dialTerminal(t, srv)
+	defer c2.Close(websocket.StatusNormalClosure, "bye")
+	sendMsg(t, c2, MsgCreate, map[string]string{"id": "shared"})
+	if status, _ := readUntil(t, c2, func(s, _ string) bool { return s != "" }); status != "attached" {
+		t.Fatalf("second create status = %q, want attached", status)
+	}
+	if data := readType(t, c1, MsgTaken); data["id"] != "shared" {
+		t.Fatalf("taken data = %v, want id shared", data)
+	}
 }
 
 func TestServeWS_CreateExistingID_Attaches(t *testing.T) {

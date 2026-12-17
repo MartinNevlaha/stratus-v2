@@ -21,6 +21,8 @@ const (
 	MsgError  = "error"
 	MsgPing   = "ping"
 	MsgPong   = "pong"
+	MsgTaken  = "taken" // another client attached this terminal; data {"id"}
+	MsgGone   = "gone"  // an attach_only create for an id that does not exist; data {"id"}
 )
 
 type clientMsg struct {
@@ -39,6 +41,9 @@ type createData struct {
 	// browser was closed) before creating a new one with ID. The reply carries
 	// the id actually in use.
 	Adopt bool `json:"adopt,omitempty"`
+	// AttachOnly asks for an existing terminal only: for an unknown ID the
+	// reply is gone, and nothing is created.
+	AttachOnly bool `json:"attach_only,omitempty"`
 }
 
 type inputData struct {
@@ -112,7 +117,8 @@ func (m *Manager) ServeWS(w http.ResponseWriter, r *http.Request) {
 			// Stream PTY output to the client via the mutex-protected send. Attach
 			// returns the scrollback atomically with the subscription, so the replay is
 			// followed by live output with no gap or duplicate. The gate holds live
-			// output back until the replay has been sent.
+			// output back until the replay has been sent. When another connection
+			// attaches the terminal, this one is told that it was taken.
 			var gate sync.Mutex
 			onOutput := func(b []byte) {
 				gate.Lock()
@@ -123,7 +129,9 @@ func (m *Manager) ServeWS(w http.ResponseWriter, r *http.Request) {
 				activeSess = sess
 				gate.Lock()
 				var replay []byte
-				replay, detach = sess.Attach(onOutput)
+				replay, detach = sess.AttachNotify(onOutput, func() {
+					send(serverMsg{Type: MsgTaken, Data: map[string]string{"id": sess.id}})
+				})
 				send(serverMsg{Type: MsgCreate, Data: map[string]string{"id": sess.id, "status": status}})
 				if len(replay) > 0 {
 					send(serverMsg{Type: MsgOutput, Data: string(replay)})
@@ -136,6 +144,9 @@ func (m *Manager) ServeWS(w http.ResponseWriter, r *http.Request) {
 				// A detached session was handed over; attach already ran.
 			case ok:
 				attach(existing, "attached")
+			case d.AttachOnly:
+				send(serverMsg{Type: MsgGone, Data: map[string]string{"id": d.ID}})
+				continue
 			default:
 				sess, err := m.Create(d.ID)
 				if err != nil {
