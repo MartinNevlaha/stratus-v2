@@ -41,7 +41,7 @@ func roleWriteDenial(event HookEvent) string {
 	case roles.Plan:
 		return architectWriteDenial(event)
 	case roles.Review:
-		if event.ToolName != "Bash" || isWriteBashCommand(bashCommand(event)) {
+		if event.ToolName != "Bash" || isWriteBashCommand(stripTempDirWrites(bashCommand(event), architectProjectRoot(event))) {
 			return kontrolaDenial
 		}
 	case roles.Diagnose:
@@ -78,12 +78,46 @@ func diagnostikaMayWrite(event HookEvent) bool {
 		}
 		return inWorktree(path)
 	}
-	command := bashCommand(event)
+	command := stripTempDirWrites(bashCommand(event), root)
 	if !isWriteBashCommand(command) {
 		return true
 	}
 	return event.Cwd != "" && inWorktree(filepath.Join(event.Cwd, "x")) &&
 		isConfinedBashWrite(command, event.Cwd, inWorktree, inWorktree)
+}
+
+// stripTempDirWrites drops redirects and mkdir into the system temp directory: output there
+// (a test log) is not a write to the project, which is all rule 2 protects. Only kontrola and
+// diagnostika use it; navrh-a-plan stays docs-only. Targets that climb out with `..`, a mkdir
+// with further arguments, and anything inside the project root (a project under /tmp) stay
+// visible and are judged as ordinary writes.
+func stripTempDirWrites(command, root string) string {
+	tmp := filepath.Clean(os.TempDir())
+	quoted := regexp.QuoteMeta(tmp)
+	inProject := func(path string) bool {
+		if root == "" {
+			return false
+		}
+		rel, err := filepath.Rel(root, filepath.Clean(path))
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	keep := func(path string) bool { return strings.Contains(path, "..") || inProject(path) }
+
+	redirect := regexp.MustCompile(`\d?&?>>?\s*(` + quoted + `/[^\s"';|&()<>]+)`)
+	command = redirect.ReplaceAllStringFunc(command, func(m string) string {
+		if keep(redirect.FindStringSubmatch(m)[1]) {
+			return m
+		}
+		return " "
+	})
+	mkdir := regexp.MustCompile(`\bmkdir(?:\s+-\S+)*\s+(` + quoted + `/[^\s"';|&()<>]+)(\s*(?:$|[;&|]))`)
+	return mkdir.ReplaceAllStringFunc(command, func(m string) string {
+		sub := mkdir.FindStringSubmatch(m)
+		if keep(sub[1]) {
+			return m
+		}
+		return sub[2]
+	})
 }
 
 // inOwnWorktree reports whether path lies in a linked git worktree of the project's repository

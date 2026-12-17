@@ -327,6 +327,7 @@ func TestPhaseGuard_KontrolaCannotWrite(t *testing.T) {
 	t.Setenv("CLAUDE_PROJECT_DIR", root)
 	setDashboardState(t, dashboardState{})
 	scratch := "/tmp/claude-1000/-home-martin-projects-app/6939f2e0-4a02/scratchpad"
+	tmp := os.TempDir()
 
 	cases := []struct {
 		name    string
@@ -341,7 +342,15 @@ func TestPhaseGuard_KontrolaCannotWrite(t *testing.T) {
 		{"go test", "Bash", map[string]any{"command": "go test ./..."}, true},
 		{"go test to stderr", "Bash", map[string]any{"command": "go test ./... 2>&1 | tail -20"}, true},
 		{"sed -i", "Bash", map[string]any{"command": "sed -i s/a/b/ x.go"}, false},
-		{"redirect to a file", "Bash", map[string]any{"command": "go test ./... > /tmp/out.txt"}, false},
+		{"redirect to a project file", "Bash", map[string]any{"command": "go test ./... > out.txt"}, false},
+		{"redirect to the system temp directory", "Bash", map[string]any{"command": "go test ./... > " + tmp + "/out.txt"}, true},
+		{"redirect to the temp directory, stderr too", "Bash", map[string]any{"command": "go test ./... > " + tmp + "/out.txt 2>&1"}, true},
+		{"mkdir in the system temp directory", "Bash", map[string]any{"command": "mkdir -p " + tmp + "/kontrola-x"}, true},
+		{"mkdir in the temp directory and one in the project", "Bash", map[string]any{"command": "mkdir " + tmp + "/a src"}, false},
+		{"redirect that climbs out of the temp directory", "Bash", map[string]any{"command": "go test ./... > " + tmp + "/../x.txt"}, false},
+		{"redirect to a sibling of the temp directory", "Bash", map[string]any{"command": "go test ./... > " + tmp + "foo/x.txt"}, false},
+		{"redirect to a temp file and a project file", "Bash", map[string]any{"command": "go test ./... > " + tmp + "/o.txt > out.txt"}, false},
+		{"redirect into the project when it lives under the temp directory", "Bash", map[string]any{"command": "go test ./... > " + filepath.Join(root, "out.txt")}, false},
 		{"redirect to the scratchpad", "Bash", map[string]any{"command": "go test ./... > " + scratch + "/out.txt"}, true},
 		{"git commit", "Bash", map[string]any{"command": "git commit -am x"}, false},
 		{"Read", "Read", map[string]any{"file_path": filepath.Join(root, "x.go")}, true},
@@ -414,6 +423,7 @@ func TestPhaseGuard_DiagnostikaWritesOnlyInItsWorktree(t *testing.T) {
 		{"Bash redirect that climbs out, cwd in the worktree", "Bash", worktree, map[string]any{"command": "echo x > ../project/dbg.txt"}, false},
 		{"Bash rm, cwd in the worktree", "Bash", worktree, map[string]any{"command": "rm -rf build"}, false},
 		{"Bash git commit, cwd in the worktree", "Bash", worktree, map[string]any{"command": "git commit -am x"}, false},
+		{"Bash redirect to the system temp directory, cwd in the project", "Bash", root, map[string]any{"command": "go test ./... > " + os.TempDir() + "/out.txt"}, true},
 		{"Bash read in the project", "Bash", root, map[string]any{"command": "go test ./... 2>&1 | tail"}, true},
 	}
 	for _, c := range cases {
@@ -482,5 +492,21 @@ func TestPhaseGuard_ImplementaciaAndLeadWriteFreely(t *testing.T) {
 				t.Errorf("agent %q %s: blocked with %q, want allow", agent, ev.ToolName, d.Reason)
 			}
 		}
+	}
+}
+
+// Only kontrola and diagnostika may send output to the system temp directory; the docs-only
+// rule of navrh-a-plan is unchanged.
+func TestPhaseGuard_NavrhAPlanTempRedirectStillDenied(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	d := PhaseGuard(HookEvent{
+		ToolName: "Bash", AgentType: "navrh-a-plan", Cwd: root,
+		ToolInput: map[string]any{"command": "go test ./... > " + os.TempDir() + "/out.txt"},
+	})
+	if d.Continue {
+		t.Error("navrh-a-plan redirected into the temp directory, want deny")
 	}
 }
