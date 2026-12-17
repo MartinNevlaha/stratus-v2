@@ -1117,3 +1117,76 @@ README:
   8. Wiki search works in the window.
   9. Quit from the tray: servers and sessions keep running; starting `stratus-app` again shows them.
   10. Install a newer build (`make install`): the banner offers "Reštartovať servery"; after the restart terminals and Claude sessions continue.
+
+### Task 17: Files and images into the terminal
+
+Added on 2026-12-17 at the user's request: documents and images must go into a terminal in the window. Today the dashboard terminal uploads a dropped or pasted image and types its path, refuses every other file ("Only image files are supported"), keeps uploads world-readable in `/tmp/stratus-images`, and no page stops a file dropped outside a terminal from replacing the page (the engine opens the file in its place). The window passes drops to the page because it keeps Wails' `EnableFileDrop` false (GTK4 `disableDND` installs nothing, `linux_cgo.c:599`); `EnableFileDrop` stays false. Claude Code reads images, PDFs, notebooks and text files by path. Ctrl+V reaches Claude Code as `^V` (xterm.js), and Claude Code reads a clipboard image itself with `xclip` (X11) or `wl-clipboard` (Wayland), so that key stays as it is.
+
+**Files:**
+- Modify: `api/routes_terminal.go`, `api/server.go` (route); Create: `api/routes_terminal_test.go`
+- Create: `frontend/src/lib/fileDrop.ts`, `frontend/src/lib/fileDrop.test.ts`
+- Modify: `frontend/src/lib/api.ts`, `frontend/src/components/Terminal.svelte`, `frontend/src/components/Terminal.test.ts`
+- Modify: `frontend/src/main.ts`, `frontend/src/app/main.ts`
+- Modify: `README.md` (the "Desktop app (stratus-app)" section from Task 16)
+
+**Interfaces:**
+- Produces:
+```ts
+// lib/api.ts (replaces uploadTerminalImage)
+export function uploadTerminalFile(file: Blob, filename: string): Promise<{ path: string; filename: string }> // POST /api/terminal/upload, multipart field "file"
+// lib/fileDrop.ts
+export function shellQuote(path: string): string
+export function blockStrayFileDrops(win: Window): () => void // returns the remover
+```
+
+Server:
+- `POST /api/terminal/upload` (multipart field `file`) and the existing `POST /api/terminal/upload-image` (field `image`, kept for dashboards loaded before an update) share one handler.
+- Any file type up to 100 MiB; larger → 413. The part is streamed to disk (`r.MultipartReader`), never buffered whole; a failed upload leaves no file or directory behind.
+- Stored as `<uploads>/<randomID()>/<name>`: `<uploads>` = `<os.UserCacheDir()>/stratus/uploads`, directories 0700, files 0600. `<name>` = the base name of the uploaded filename with control characters removed; `""`, `.` and `..` become `file`.
+- Answer 200 `{"path": "<absolute path>", "filename": "<name>"}` (the shape the old dashboard reads).
+- Each upload first removes the direct children of `<uploads>` whose modification time is more than 7 days old; a failure is logged and never fails the upload.
+
+Dashboard:
+- `shellQuote`: the path unchanged when it has only `A–Z a–z 0–9 _ - . / + , : @ %`; otherwise in single quotes, with each `'` written as `'\''`.
+- A drop of one or more files of any type on a terminal uploads them one after another and then types their quoted paths into that terminal, joined by single spaces, with one trailing space. A pasted image (the `paste` event) takes the same path, named `paste.<subtype>`. While uploading, the header shows `Nahrávam…`; afterwards the toast says `Súbor: <name>` for one file and `Súbory: <n>` for several; if any upload fails, the toast says `Nahranie zlyhalo: <error>` and nothing is typed. A drop while an upload runs is ignored, as today.
+- `blockStrayFileDrops(window)` runs in both pages (`main.ts`, `app/main.ts`). For a `dragover` or `drop` that carries files and that no handler has prevented yet, it calls `preventDefault()`, and on `dragover` sets `dataTransfer.dropEffect = 'none'`: a file dropped outside a terminal leaves the page as it is, and a drop on a terminal still reaches its handler (the window listener runs in the bubbling phase and never stops propagation).
+- Ctrl+V, Ctrl+Shift+V and Shift+Insert are unchanged.
+
+README ("Desktop app (stratus-app)", two short points): drag files or images onto a terminal to hand Claude their paths (copies live in `~/.cache/stratus/uploads` for 7 days); Ctrl+V with an image in the clipboard is Claude Code's own paste and needs `sudo apt install xclip` (X11) or `sudo apt install wl-clipboard` (Wayland).
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+// t.Setenv("XDG_CACHE_HOME", t.TempDir()) in each
+func TestTerminalUpload_StoresAnyFilePrivately(t *testing.T) // a PDF "spec.pdf" → 200; path is <cache>/stratus/uploads/<32 hex>/spec.pdf, content equal, file 0600, both dirs 0700
+func TestTerminalUpload_StripsPathFromName(t *testing.T)     // "../../etc/passwd" → …/<hex>/passwd; ".." → …/<hex>/file
+func TestTerminalUpload_TooLarge413(t *testing.T)            // 100 MiB + 1 byte → 413 and no directory left under uploads
+func TestTerminalUpload_ImageAliasStillWorks(t *testing.T)   // /api/terminal/upload-image with field "image" → 200, filename in the answer
+func TestTerminalUpload_PrunesOldUploads(t *testing.T)       // a dir 8 days old is removed, one 6 days old stays
+```
+```ts
+describe('shellQuote', () => {
+  it('should keep a plain path unchanged')            // '/a/b-1_c.png' → '/a/b-1_c.png'
+  it('should quote a path with a space')              // '/c/d e.pdf' → "'/c/d e.pdf'"
+  it('should escape a single quote')                  // "/x/it's" → "'/x/it'\\''s'"
+})
+describe('blockStrayFileDrops', () => {
+  it('should prevent a file drop nothing else handled')
+  it('should leave a drop a handler already prevented to that handler')
+  it('should ignore drags without files')
+})
+// Terminal.test.ts (vi.mock('$lib/api') for uploadTerminalFile)
+it('should upload dropped files and type their quoted paths')  // two files → one input "/u/a/b.png '/u/c/d e.pdf' "
+it('should type nothing when an upload fails')                 // toast "Nahranie zlyhalo: …", no input frame
+it('should accept a dropped PDF')                              // no "Only image files" refusal
+```
+
+- [ ] **Step 2: Run** — `go test ./api/ -run TestTerminalUpload -v` and `cd frontend && npx vitest run src/lib/fileDrop.test.ts src/components/Terminal.test.ts` → FAIL (missing handler/functions, refusal of the PDF)
+
+- [ ] **Step 3: Implement** the handler (one `handleTerminalUpload` for both routes; `allowedImageTypes`, `extFromMIME` and `extFromFilename` go if nothing else uses them), `uploadTerminalFile`, `lib/fileDrop.ts`, the Terminal.svelte drop/paste path and the two `blockStrayFileDrops(window)` calls, then the README points.
+
+- [ ] **Step 4: Run** — `go test ./... && cd frontend && npm test && npm run check` → PASS (0 errors, no warnings beyond the baseline of 27)
+
+- [ ] **Step 5: Commit** — `git add api frontend/src README.md && git commit -m "feat(terminal): drop any file into a terminal and keep uploads private"`
+
+Acceptance additions (with Task 16 Step 5): drop a PDF and an image onto the Vedenie terminal → both paths appear and Claude reads them; with `xclip` installed, Ctrl+V with a screenshot in the clipboard → Claude Code shows `[Image #1]`; a file dropped on the project list or a terminal header leaves the window as it is; `ls -ld ~/.cache/stratus/uploads/*` shows `drwx------`.
