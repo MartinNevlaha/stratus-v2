@@ -169,9 +169,9 @@ export const triggerUpdate = () => post<{ accepted: boolean }>('/system/update',
 // STT
 export const getSttStatus = () => get<{ available: boolean; endpoint: string }>('/stt/status')
 
-export async function transcribeAudio(blob: Blob): Promise<{ text: string }> {
+export async function transcribeAudio(blob: Blob, filename = 'recording.wav'): Promise<{ text: string }> {
   const form = new FormData()
-  form.append('file', blob, 'recording.webm')
+  form.append('file', blob, filename)
   form.append('model', 'whisper-1')
   const res = await fetch(BASE + '/stt/transcribe', { method: 'POST', body: form })
   if (!res.ok) throw new Error(`STT error: ${res.status}`)
