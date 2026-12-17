@@ -196,6 +196,22 @@ func TestFlowApplyPlan_WarnsOnceWithoutTasks(t *testing.T) {
 	}
 }
 
+func TestFlowApplyPlan_WarnsOnDuplicateTaskNumbers(t *testing.T) {
+	f := newFlow()
+	f.ApplyPlan("p", "r", planMD+"\n### Task 2: Two again\n")
+	if len(f.Tasks) != 2 || f.Tasks[1].Title != "Two" {
+		t.Fatalf("tasks = %+v", f.Tasks)
+	}
+	want := []string{"Plán má viac úloh s rovnakým číslom „### Task N“; platí prvá z nich."}
+	if !reflect.DeepEqual(f.Warnings, want) {
+		t.Fatalf("warnings = %q", f.Warnings)
+	}
+	f.ApplyPlan("p", "r", planMD)
+	if len(f.Warnings) != 0 {
+		t.Errorf("stale warning kept: %q", f.Warnings)
+	}
+}
+
 func TestFlowApplyDesign_SetsFields(t *testing.T) {
 	f := newFlow()
 	f.ApplyDesign("/r/d.md", "docs/superpowers/specs/d.md", "# D")

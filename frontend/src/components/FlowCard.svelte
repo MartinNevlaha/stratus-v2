@@ -69,7 +69,7 @@
     {#if flow.tasks?.length}
       <div class="tasks">
         <div class="tasks-head">Úlohy {progress.done}/{progress.total}</div>
-        {#each flow.tasks as t (t.index)}
+        {#each flow.tasks as t, i (i)}
           <div class="task" class:done={t.status === 'done'}>
             <span class="task-mark">{t.status === 'done' ? '✓' : '○'}</span>
             <span class="task-title">{t.index}. {t.title}</span>

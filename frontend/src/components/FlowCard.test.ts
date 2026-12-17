@@ -74,3 +74,18 @@ it('should not close the flow when the user cancels', async () => {
     expect(closeFlow).not.toHaveBeenCalled()
   } finally { await cleanup() }
 })
+
+it('should render every task when the plan repeats a task number', async () => {
+  const repeated = {
+    ...flow,
+    tasks: [
+      { index: 2, title: 'Prvá dvojka', status: 'done' },
+      { index: 2, title: 'Druhá dvojka', status: 'pending' },
+    ],
+  } as unknown as Flow
+  const { target, cleanup } = await render(repeated)
+  try {
+    const titles = [...target.querySelectorAll('.task-title')].map(e => e.textContent)
+    expect(titles).toEqual(['2. Prvá dvojka', '2. Druhá dvojka'])
+  } finally { await cleanup() }
+})

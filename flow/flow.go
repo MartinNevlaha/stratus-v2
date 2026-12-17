@@ -67,6 +67,7 @@ type Flow struct {
 const (
 	warnNoTasks     = "Plán nemá úlohy v tvare „### Task N: …“."
 	warnForeignHead = "Záznam SDD nemá prvý riadok „# SDD ledger — plan: …“."
+	warnDupTasks    = "Plán má viac úloh s rovnakým číslom „### Task N“; platí prvá z nich."
 )
 
 // New starts a running flow with the given steps, all pending.
@@ -207,7 +208,8 @@ func (f *Flow) ApplyDesign(path, rel, content string) {
 }
 
 // ApplyPlan records the plan file and rebuilds the task list from its
-// headings, keeping the status and commits of tasks with the same index.
+// headings, keeping the status and commits of tasks with the same index. A
+// task number the plan repeats shows a warning.
 func (f *Flow) ApplyPlan(path, rel, content string) {
 	f.PlanPath, f.PlanRel, f.PlanContent = path, rel, content
 	old := map[int]Task{}
@@ -215,7 +217,8 @@ func (f *Flow) ApplyPlan(path, rel, content string) {
 		old[t.Index] = t
 	}
 	f.Tasks = []Task{}
-	for _, pt := range ParsePlanTasks(content) {
+	parsed, dups := ParsePlanTasks(content)
+	for _, pt := range parsed {
 		t := Task{Index: pt.Index, Title: pt.Title, Status: "pending"}
 		if o, ok := old[pt.Index]; ok && o.Status == "done" {
 			t.Status, t.Commits = o.Status, o.Commits
@@ -226,6 +229,11 @@ func (f *Flow) ApplyPlan(path, rel, content string) {
 		f.warn(warnNoTasks)
 	} else {
 		f.unwarn(warnNoTasks)
+	}
+	if len(dups) > 0 {
+		f.warn(warnDupTasks)
+	} else {
+		f.unwarn(warnDupTasks)
 	}
 	// Keep done tasks only the ledger knew about (above the plan's last task).
 	last := 0

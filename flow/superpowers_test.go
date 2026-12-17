@@ -42,7 +42,7 @@ func TestClassifyPath_KindsAndRelative(t *testing.T) {
 }
 
 func TestParsePlanTasks_Fixture710(t *testing.T) {
-	got := ParsePlanTasks(readFixture(t, "plan-7.1.0.md"))
+	got, dups := ParsePlanTasks(readFixture(t, "plan-7.1.0.md"))
 	want := []PlanTask{
 		{1, "Add the parser"},
 		{2, "Wire the parser into the server"},
@@ -51,12 +51,44 @@ func TestParsePlanTasks_Fixture710(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ParsePlanTasks = %+v; want %+v", got, want)
 	}
+	if len(dups) != 0 {
+		t.Errorf("duplicates = %v; want none", dups)
+	}
 }
 
 func TestParsePlanTasks_NoHeadings(t *testing.T) {
-	got := ParsePlanTasks("# Plan\n\nDo things.")
+	got, _ := ParsePlanTasks("# Plan\n\nDo things.")
 	if len(got) != 0 {
 		t.Errorf("want empty, got %+v", got)
+	}
+}
+
+func TestParsePlanTasks_DuplicateIndices(t *testing.T) {
+	md := "### Task 1: One\n\n### Task 2: Two\n\n### Task 2: Two again\n\n### Task 3: Three\n\n### Task 1: One again\n"
+	got, dups := ParsePlanTasks(md)
+	want := []PlanTask{{1, "One"}, {2, "Two"}, {3, "Three"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ParsePlanTasks = %+v; want %+v", got, want)
+	}
+	if !reflect.DeepEqual(dups, []int{2, 1}) {
+		t.Errorf("duplicates = %v; want [2 1]", dups)
+	}
+}
+
+func TestParsePlanTasks_SkipsFencedCode(t *testing.T) {
+	md := "### Task 1: Real\n\n" +
+		"```markdown\n### Task 9: In backticks\n```\n\n" +
+		"~~~\n### Task 8: In tildes\n~~~\n\n" +
+		"````markdown\n```go\n### Task 7: In a longer fence\n```\n### Task 6: Still inside\n````\n\n" +
+		"  ```\n### Task 5: In an indented fence\n  ```\n\n" +
+		"### Task 2: Also real\n"
+	got, dups := ParsePlanTasks(md)
+	want := []PlanTask{{1, "Real"}, {2, "Also real"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ParsePlanTasks = %+v; want %+v", got, want)
+	}
+	if len(dups) != 0 {
+		t.Errorf("duplicates = %v; want none", dups)
 	}
 }
 

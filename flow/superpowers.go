@@ -2,6 +2,7 @@ package flow
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -21,7 +22,8 @@ var (
 	planPathRe   = regexp.MustCompile(`^docs/superpowers/plans/[^/]+\.md$`)
 	ledgerPathRe = regexp.MustCompile(`^\.superpowers/sdd/[^/]+/progress\.md$`)
 
-	taskHeadingRe = regexp.MustCompile(`(?m)^#{2,4}\s+Task\s+(\d+)\s*[:.]\s*(.+?)\s*$`)
+	taskHeadingRe = regexp.MustCompile(`^#{2,4}\s+Task\s+(\d+)\s*[:.]\s*(.+?)\s*$`)
+	fenceRe       = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
 	ledgerHeadRe  = regexp.MustCompile(`^# SDD ledger\s+[—-]\s+plan:\s*(.+?)\s*$`)
 	completeRe    = regexp.MustCompile(`(?m)^Task\s+(\d+):\s*complete\b(?:\s*\(commits\s+([0-9a-f]{4,40}\.\.[0-9a-f]{4,40}))?`)
 	refRe         = regexp.MustCompile(`docs/superpowers/(?:specs|plans)/[^/\s"'` + "`" + `()<>]+\.md`)
@@ -66,17 +68,44 @@ type PlanTask struct {
 	Title string
 }
 
-// ParsePlanTasks lists the task headings of a plan in document order.
-func ParsePlanTasks(md string) []PlanTask {
-	tasks := []PlanTask{}
-	for _, m := range taskHeadingRe.FindAllStringSubmatch(normalizeNewlines(md), -1) {
+// ParsePlanTasks lists the task headings of a plan in document order, leaving
+// out headings inside fenced code blocks. When a task number repeats, the
+// first heading wins and dups lists the number once.
+func ParsePlanTasks(md string) (tasks []PlanTask, dups []int) {
+	tasks = []PlanTask{}
+	seen := map[int]bool{}
+	fence := "" // the fence of the open code block, "" outside one
+	for _, line := range strings.Split(normalizeNewlines(md), "\n") {
+		if f := fenceRe.FindStringSubmatch(line); f != nil {
+			switch {
+			case fence == "":
+				fence = f[1]
+			case f[1][0] == fence[0] && len(f[1]) >= len(fence) && strings.TrimSpace(line[len(f[0]):]) == "":
+				fence = ""
+			}
+			continue
+		}
+		if fence != "" {
+			continue
+		}
+		m := taskHeadingRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
 		n, err := strconv.Atoi(m[1])
 		if err != nil {
 			continue
 		}
+		if seen[n] {
+			if !slices.Contains(dups, n) {
+				dups = append(dups, n)
+			}
+			continue
+		}
+		seen[n] = true
 		tasks = append(tasks, PlanTask{Index: n, Title: m[2]})
 	}
-	return tasks
+	return tasks, dups
 }
 
 // Ledger is the parsed progress file of a subagent-driven run.
