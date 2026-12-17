@@ -86,6 +86,11 @@
     return true
   }
 
+  // True while a replayed chunk of scrollback is still being parsed: the screen is not current yet.
+  export function isReplaying(): boolean {
+    return replaying > 0
+  }
+
   // Rows of the live screen (the bottom of the buffer, wherever the user has scrolled to),
   // read to see whether a question or permission prompt is open.
   export function visibleLines(): string[] {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  type Globals = { __sentKeys?: string[]; __visibleLines?: string[]; __keysAccepted?: boolean }
+  type Globals = { __sentKeys?: string[]; __visibleLines?: string[]; __keysAccepted?: boolean; __replaying?: boolean }
   const g = globalThis as Globals
 
   let { id }: { id: string; active: boolean; onGone: () => void } = $props()
@@ -9,6 +9,9 @@
     if (g.__keysAccepted === false) return false
     ;(g.__sentKeys ??= []).push(data)
     return true
+  }
+  export function isReplaying(): boolean {
+    return g.__replaying ?? false
   }
   export function visibleLines(): string[] {
     return g.__visibleLines ?? []

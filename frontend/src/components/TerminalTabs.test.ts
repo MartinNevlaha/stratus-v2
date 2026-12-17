@@ -39,7 +39,7 @@ function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
   }))
 }
 
-type Globals = { __sentKeys?: string[]; __visibleLines?: string[]; __keysAccepted?: boolean }
+type Globals = { __sentKeys?: string[]; __visibleLines?: string[]; __keysAccepted?: boolean; __replaying?: boolean }
 const g = globalThis as Globals
 
 beforeEach(() => {
@@ -47,6 +47,7 @@ beforeEach(() => {
   g.__sentKeys = []
   g.__visibleLines = []
   g.__keysAccepted = true
+  g.__replaying = false
 })
 
 afterEach(() => {
@@ -208,8 +209,8 @@ async function chooseMode(target: HTMLElement, label: string) {
   await vi.waitFor(() => expect(target.querySelector('button.mode-badge')).not.toBeNull())
   ;(target.querySelector('button.mode-badge') as HTMLButtonElement).click()
   await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
-  const row = [...target.querySelectorAll('fieldset label')].find((l) => l.textContent?.includes(label))!
-  ;(row.querySelector('input') as HTMLInputElement).click()
+  const row = [...target.querySelectorAll('fieldset button')].find((b) => b.textContent?.includes(label))!
+  ;(row as HTMLButtonElement).click()
 }
 
 it('should send two Shift+Tab presses when switching from default to plan', async () => {
@@ -257,6 +258,35 @@ it('should say the mode cannot be switched by key when the session is in dontAsk
     await chooseMode(target, 'plán')
     await vi.waitFor(() => expect(target.textContent).toContain('Tento režim sa nedá prepnúť klávesou.'))
     expect(g.__sentKeys).toEqual([])
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should send nothing while the terminal is still replaying its scrollback', async () => {
+  g.__replaying = true
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await chooseMode(target, 'plán')
+    await vi.waitFor(() => expect(target.textContent).toContain('Terminál sa ešte načítava. Skús to o chvíľu.'))
+    expect(g.__sentKeys).toEqual([])
+    expect(target.querySelector('button.mode-badge')?.textContent).not.toContain('→')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should select the tab of a lead whose mode badge is clicked', async () => {
+  sessionStorage.setItem('stratus-terminal-selected', 'lead-1')
+  stubFetch([lead(), lead({ id: 'lead-2', label: 'Vedenie 2' })])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelectorAll('button.mode-badge').length).toBe(2))
+    const tabs = () => [...target.querySelectorAll('[role="tab"]')]
+    expect(tabs()[0].getAttribute('aria-selected')).toBe('true')
+    ;(target.querySelectorAll('button.mode-badge')[1] as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(tabs()[1].getAttribute('aria-selected')).toBe('true'))
   } finally {
     await unmount(app)
   }

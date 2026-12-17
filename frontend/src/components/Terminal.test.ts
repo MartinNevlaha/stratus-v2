@@ -70,7 +70,10 @@ afterEach(() => {
 function setup() {
   const target = document.createElement('div')
   document.body.appendChild(target)
-  const app = mount(Terminal, { target, props: { id: 't1', active: true, onGone: () => {} } })
+  const app = mount(Terminal, { target, props: { id: 't1', active: true, onGone: () => {} } }) as unknown as {
+    isReplaying(): boolean
+    sendKeys(data: string): boolean
+  }
   flushSync()
   const ws = FakeWebSocket.instances[0]
   const term = xterm.instances[0]
@@ -83,7 +86,7 @@ it('should attach to its own terminal without creating one when the socket opens
   try {
     expect(ws.sentOfType('create')).toEqual([{ type: 'create', data: { id: 't1', attach_only: true } }])
   } finally {
-    await unmount(app)
+    await unmount(app as never)
   }
 })
 
@@ -100,7 +103,7 @@ it('should not send the answers xterm generates while parsing a replay, but send
     term.dataHandler!('ls\r')
     expect(ws.sentOfType('input')).toEqual([{ type: 'input', data: { id: 't1', data: 'ls\r' } }])
   } finally {
-    await unmount(app)
+    await unmount(app as never)
   }
 })
 
@@ -111,7 +114,7 @@ it('should still forward answers generated while parsing live output', async () 
     term.dataHandler!('\x1b[?1;2c')
     expect(ws.sentOfType('input')).toHaveLength(1)
   } finally {
-    await unmount(app)
+    await unmount(app as never)
   }
 })
 
@@ -130,6 +133,32 @@ it('should resize the terminal after taking it back with Zobraziť tu', async ()
     flushSync()
     expect(ws.sentOfType('resize')).toEqual([{ type: 'resize', data: { id: 't1', rows: 24, cols: 80 } }])
   } finally {
-    await unmount(app)
+    await unmount(app as never)
+  }
+})
+
+it('should report replaying until the replayed chunk is parsed', async () => {
+  const { app, ws, term } = setup()
+  try {
+    expect(app.isReplaying()).toBe(false)
+    ws.receive({ type: 'output', data: 'old output', replay: true })
+    expect(app.isReplaying()).toBe(true)
+    term.writes[0].cb!()
+    expect(app.isReplaying()).toBe(false)
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should say whether sendKeys sent the data', async () => {
+  const { app, ws } = setup()
+  try {
+    expect(app.sendKeys('\x1b[Z')).toBe(true)
+    expect(ws.sentOfType('input')).toEqual([{ type: 'input', data: { id: 't1', data: '\x1b[Z' } }])
+    ws.readyState = 3
+    expect(app.sendKeys('\x1b[Z')).toBe(false)
+    expect(ws.sentOfType('input')).toHaveLength(1)
+  } finally {
+    await unmount(app as never)
   }
 })

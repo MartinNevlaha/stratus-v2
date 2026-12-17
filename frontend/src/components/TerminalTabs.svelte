@@ -44,7 +44,7 @@
   let pending = $state<Record<string, PendingMode>>({})
   let mismatch = $state<Record<string, { expected: string; actual: string }>>({})
   // Mounted terminals by id: a switch goes to the terminal whose badge was used, not the selected tab.
-  const terminalRefs: Record<string, { sendKeys(data: string): boolean; visibleLines(): string[] } | undefined> = {}
+  const terminalRefs: Record<string, { sendKeys(data: string): boolean; visibleLines(): string[]; isReplaying(): boolean } | undefined> = {}
   let menuEl: HTMLDivElement | undefined = $state()
   let plusEl: HTMLButtonElement | undefined = $state()
 
@@ -131,6 +131,11 @@
     const ref = terminalRefs[t.id]
     if (!ref) return
     error = null
+    // The screen is read below, so it has to be current: a replay still being parsed shows blank rows.
+    if (ref.isReplaying()) {
+      error = 'Terminál sa ešte načítava. Skús to o chvíľu.'
+      return
+    }
     // The hook state alone can miss an open dialog, so the screen is read as well.
     if (modeSwitchLocked(t.session) || terminalShowsDialog(ref.visibleLines())) {
       error = 'V termináli je otvorená otázka alebo žiadosť o povolenie. Odpovedz na ňu a potom prepni režim.'
@@ -235,7 +240,11 @@
             pending={pending[t.id] ?? null}
             mismatch={mismatch[t.id] ?? null}
             onSwitch={(target) => switchMode(t, target)}
-            onOpen={() => (mismatch = dropEntry(mismatch, t.id))}
+            onOpen={() => {
+              // The switch runs on the selected tab: only that terminal is fitted to its pane.
+              select(t.id)
+              mismatch = dropEntry(mismatch, t.id)
+            }}
           />
           <svg class="status" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" aria-label="Remote Control"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
         {/if}

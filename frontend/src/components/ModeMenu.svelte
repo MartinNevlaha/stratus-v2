@@ -105,13 +105,20 @@
     <div class="heading">Režim relácie</div>
     <div class="terminal-label">{terminal.label}</div>
     {#each OPTIONS as o (o.mode)}
-      <label class="row" class:bypass={o.mode === 'bypassPermissions'}>
-        <input type="radio" name="mode-{terminal.id}" value={o.mode} checked={o.mode === mode} onclick={() => choose(o.mode)} />
+      <!-- Buttons, not radios: arrow keys must never commit a mode, only an explicit click or Enter does. -->
+      <button
+        type="button"
+        class="row"
+        class:bypass={o.mode === 'bypassPermissions'}
+        aria-pressed={o.mode === mode}
+        onclick={() => choose(o.mode)}
+      >
+        <span class="mark" aria-hidden="true">{o.mode === mode ? '●' : '○'}</span>
         <span class="text">
           <span class="name">{MODE_LABELS[o.mode]}</span>
           <span class="desc">{o.description}</span>
         </span>
-      </label>
+      </button>
     {/each}
     <div class="footer">
       Prepne sa len tvojím kliknutím a len vtedy, keď v relácii nie je otvorená otázka ani žiadosť o povolenie. Stratus pošle do terminálu Shift+Tab a nový režim potvrdí ďalšia udalosť hooku.
@@ -165,6 +172,12 @@
   .terminal-label { padding: 0 4px 6px; color: #8b949e; font-size: 12px; }
 
   .row {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
     display: flex;
     align-items: flex-start;
     gap: 8px;
@@ -174,7 +187,8 @@
   }
 
   .row:hover { background: #21262d; }
-  .row input { margin-top: 3px; }
+  .mark { flex: none; width: 13px; margin-top: 1px; color: #8b949e; font-size: 12px; line-height: 18px; }
+  .row[aria-pressed='true'] .mark { color: #58a6ff; }
   .text { display: flex; flex-direction: column; }
   .name { color: #e6edf3; }
   .row.bypass .name { color: #ff7b72; font-weight: 600; }

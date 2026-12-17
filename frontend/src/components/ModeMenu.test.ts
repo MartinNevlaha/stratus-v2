@@ -27,13 +27,18 @@ function badge(target: HTMLElement): HTMLButtonElement {
   return target.querySelector('button.mode-badge') as HTMLButtonElement
 }
 
+function optionButton(target: HTMLElement, name: string): HTMLButtonElement {
+  const found = [...target.querySelectorAll('fieldset button')].find((b) => b.textContent?.includes(name))
+  if (!found) throw new Error(`no option "${name}"`)
+  return found as HTMLButtonElement
+}
+
 it('should call onSwitch with plan when plán is chosen', async () => {
   const { target, app, onSwitch } = render(lead())
   try {
     badge(target).click()
     await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
-    const row = [...target.querySelectorAll('label')].find((l) => l.textContent?.includes('plán'))!
-    ;(row.querySelector('input') as HTMLInputElement).click()
+    optionButton(target, 'plán').click()
     expect(onSwitch).toHaveBeenCalledWith('plan')
     await vi.waitFor(() => expect(target.querySelector('fieldset')).toBeNull())
   } finally {
@@ -65,5 +70,34 @@ it('should show the pending target and the mismatch hint on the badge', async ()
     expect(badge(mismatch.target).title).toBe('Režim nesedí: čakal sa plán, relácia hlási auto.')
   } finally {
     await unmount(mismatch.app)
+  }
+})
+
+it('should not switch when arrow keys move over the options', async () => {
+  const { target, app, onSwitch } = render(lead(), { })
+  try {
+    badge(target).click()
+    await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
+    for (const key of ['ArrowDown', 'ArrowUp']) {
+      const option = optionButton(target, 'plán')
+      option.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      option.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }))
+    }
+    expect(onSwitch).not.toHaveBeenCalled()
+    expect(target.querySelector('fieldset')).not.toBeNull()
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should mark the current mode as pressed', async () => {
+  const { target, app } = render(lead())
+  try {
+    badge(target).click()
+    await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
+    expect(optionButton(target, 'predvolený').getAttribute('aria-pressed')).toBe('true')
+    expect(optionButton(target, 'plán').getAttribute('aria-pressed')).toBe('false')
+  } finally {
+    await unmount(app)
   }
 })
