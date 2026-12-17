@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -923,5 +924,41 @@ func TestNewerVersion(t *testing.T) {
 		if got := NewerVersion(c.installed, c.running); got != c.want {
 			t.Errorf("NewerVersion(%q, %q) = %v, want %v", c.installed, c.running, got, c.want)
 		}
+	}
+}
+
+func TestStartServer_DoesNotPassInheritedDescriptors(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "marker")
+	writeFile(t, marker, "x", 0o644)
+	// syscall.Open, unlike os.Open, leaves close-on-exec off, the way the
+	// window's C libraries open their descriptors.
+	fd, err := syscall.Open(marker, syscall.O_RDONLY, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", marker, err)
+	}
+	t.Cleanup(func() { syscall.Close(fd) })
+
+	out := filepath.Join(t.TempDir(), "fd-target")
+	m := newManager(t, new(atomic.Int64))
+	m.Stratus = filepath.Join(t.TempDir(), "stratus")
+	writeFile(t, m.Stratus, fmt.Sprintf("#!/bin/sh\nreadlink /proc/$$/fd/%d > %s 2>/dev/null; true\n", fd, out), 0o755)
+	m.Spawn = func(cmd *exec.Cmd) error {
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		return cmd.Wait()
+	}
+
+	root := makeRoot(t)
+	if err := m.startServer(root, filepath.Join(m.LogDir, "server.log")); err != nil {
+		t.Fatalf("startServer: %v", err)
+	}
+
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read the fake server's output: %v", err)
+	}
+	if strings.Contains(string(got), marker) {
+		t.Errorf("the server inherited descriptor %d, which points to %s", fd, strings.TrimSpace(string(got)))
 	}
 }

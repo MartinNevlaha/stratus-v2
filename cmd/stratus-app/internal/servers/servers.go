@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -21,6 +23,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Health is the answer of GET /api/health. Servers from v0.26.0 leave
@@ -288,6 +292,12 @@ func (m *Manager) startServer(root, logPath string) error {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// Descriptors the window's C libraries (GTK, WebKit, Mesa) opened without
+	// close-on-exec would otherwise leak into the server and its terminals;
+	// Go closes only close-on-exec descriptors in the child.
+	if err := unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC); err != nil {
+		log.Printf("servers: mark inherited descriptors close-on-exec: %v", err)
+	}
 	spawn := m.Spawn
 	if spawn == nil {
 		spawn = (*exec.Cmd).Start
