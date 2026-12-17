@@ -93,7 +93,7 @@ func drainHub(ch chan Message) []Message {
 
 func TestLeadCommand_VedenieModelEffortModeAndRemoteControl(t *testing.T) {
 	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop", "plan")
-	want := []string{"/u/.local/bin/claude", "--model", "fable", "--effort", "high", "--permission-mode", "plan",
+	want := []string{"/u/.local/bin/claude", "--model", "opus", "--effort", "high", "--permission-mode", "plan",
 		"--allow-dangerously-skip-permissions", "--remote-control", "Vedenie · shop", "--name", "Vedenie · shop"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("leadCommand = %q, want %q", got, want)

@@ -68,7 +68,7 @@ func blocksRemoteControl(name, value string) bool {
 
 // leadCommand is the command line of a lead terminal.
 func leadCommand(claudeBin, rcName, mode string) []string {
-	return []string{claudeBin, "--model", "fable", "--effort", "high", "--permission-mode", mode,
+	return []string{claudeBin, "--model", "opus", "--effort", "high", "--permission-mode", mode,
 		"--allow-dangerously-skip-permissions", "--remote-control", rcName, "--name", rcName}
 }
 
