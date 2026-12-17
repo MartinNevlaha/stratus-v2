@@ -132,4 +132,81 @@ describe('App', () => {
     ;[...target.querySelectorAll('button')].find((b) => b.textContent === 'Reštartovať servery')!.click()
     await vi.waitFor(() => expect(text()).toContain('alfa: too old'))
   })
+  it('should hold a focus for the recreated iframe when the project is re-opened', async () => {
+    api.openProject.mockResolvedValueOnce({ port: 41777, url: 'http://127.0.0.1:41777/' })
+    await start(stateOf([project('/p/alfa')], { last_open: '/p/alfa' }))
+    await vi.waitFor(() => expect(frames()).toHaveLength(1))
+    const old = frames()[0]
+    old.dispatchEvent(new Event('load'))
+    const oldPost = vi.spyOn(old.contentWindow!, 'postMessage')
+
+    let resolveOpen!: (v: { port: number; url: string }) => void
+    api.openProject.mockReturnValueOnce(new Promise((r) => { resolveOpen = r }))
+    onState(stateOf([project('/p/alfa', { running: false })]))
+    onFocus('/p/alfa', 'lead-1')
+    flushSync()
+    expect(oldPost).not.toHaveBeenCalled()
+
+    resolveOpen({ port: 41999, url: 'http://127.0.0.1:41999/' })
+    await vi.waitFor(() => expect(frames()[0]?.getAttribute('src')).toBe('http://127.0.0.1:41999/'))
+    const fresh = frames()[0]
+    const freshPost = vi.spyOn(fresh.contentWindow!, 'postMessage')
+    expect(freshPost).not.toHaveBeenCalled()
+    fresh.dispatchEvent(new Event('load'))
+    expect(freshPost).toHaveBeenCalledWith({ type: APP_MSG.showTerminal, id: 'lead-1' }, 'http://127.0.0.1:41999')
+    expect(oldPost).not.toHaveBeenCalled()
+  })
+
+  it('should hold a focus that lands while a banner restart re-opens the project', async () => {
+    api.openProject.mockResolvedValueOnce({ port: 41777, url: 'http://127.0.0.1:41777/' })
+    await start(stateOf([project('/p/alfa', { outdated: true, version: '0.26.0' })], { last_open: '/p/alfa' }))
+    await vi.waitFor(() => expect(frames()).toHaveLength(1))
+    const old = frames()[0]
+    old.dispatchEvent(new Event('load'))
+    const oldPost = vi.spyOn(old.contentWindow!, 'postMessage')
+
+    let resolveRestart!: () => void
+    api.restartServer.mockReturnValueOnce(new Promise<void>((r) => { resolveRestart = r }))
+    api.openProject.mockResolvedValue({ port: 41999, url: 'http://127.0.0.1:41999/' })
+    ;[...target.querySelectorAll('button')].find((b) => b.textContent === 'Reštartovať servery')!.click()
+    await vi.waitFor(() => expect(api.restartServer).toHaveBeenCalled())
+    onFocus('/p/alfa', 'lead-1')
+    expect(oldPost).not.toHaveBeenCalled()
+
+    resolveRestart()
+    await vi.waitFor(() => expect(frames()[0]?.getAttribute('src')).toBe('http://127.0.0.1:41999/'))
+    const fresh = frames()[0]
+    const freshPost = vi.spyOn(fresh.contentWindow!, 'postMessage')
+    fresh.dispatchEvent(new Event('load'))
+    expect(freshPost).toHaveBeenCalledWith({ type: APP_MSG.showTerminal, id: 'lead-1' }, 'http://127.0.0.1:41999')
+    expect(oldPost).not.toHaveBeenCalled()
+  })
+
+  it('should not recreate the iframe of a project removed while it was opening', async () => {
+    let resolveOpen!: (v: { port: number; url: string }) => void
+    api.openProject.mockReturnValue(new Promise((r) => { resolveOpen = r }))
+    await start(stateOf([project('/p/alfa', { running: false })], { last_open: '/p/alfa' }))
+    await vi.waitFor(() => expect(api.openProject).toHaveBeenCalled())
+    onState(stateOf([]))
+    flushSync()
+    resolveOpen({ port: 41777, url: 'http://127.0.0.1:41777/' })
+    await new Promise((r) => setTimeout(r, 0))
+    flushSync()
+    expect(frames()).toHaveLength(0)
+  })
+
+  it('should not accept the old open answer for a project removed and added again', async () => {
+    let resolveOpen!: (v: { port: number; url: string }) => void
+    api.openProject.mockReturnValue(new Promise((r) => { resolveOpen = r }))
+    await start(stateOf([project('/p/alfa', { running: false })], { last_open: '/p/alfa' }))
+    await vi.waitFor(() => expect(api.openProject).toHaveBeenCalled())
+    onState(stateOf([]))
+    onState(stateOf([project('/p/alfa', { running: false })]))
+    flushSync()
+    resolveOpen({ port: 41777, url: 'http://127.0.0.1:41777/' })
+    await new Promise((r) => setTimeout(r, 0))
+    flushSync()
+    expect(frames()).toHaveLength(0)
+    expect(text()).not.toContain('Spúšťam server projektu')
+  })
 })

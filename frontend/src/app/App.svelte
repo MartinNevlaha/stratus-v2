@@ -38,6 +38,11 @@
   const pendingFocus = new Map<string, string>()
   const inflight = new Map<string, Promise<void>>()
   let generation = 0
+  // Bumped when a project is dropped, so an open answer that was asked for
+  // before the removal is ignored even if the project is added again.
+  const epochs = new Map<string, number>()
+  const epochOf = (root: string) => epochs.get(root) ?? 0
+  let restartingRoot = '' // the project restartAll is working on
 
   function message(e: unknown): string {
     return e instanceof Error ? e.message : String(e)
@@ -53,6 +58,8 @@
     const o = opened[root]
     const win = frameEls.get(root)?.contentWindow
     if (id === undefined || !o || !win || !loadedKeys.has(o.key)) return
+    // The iframe is about to be replaced: wait for the new one's load.
+    if (inflight.has(root) || restartingRoot === root) return
     pendingFocus.delete(root)
     win.postMessage({ type: APP_MSG.showTerminal, id }, new URL(o.url).origin)
   }
@@ -68,15 +75,19 @@
     if (running) return running
     pending[root] = true
     delete openErrors[root]
+    const epoch = epochOf(root)
     const p = (async () => {
       try {
         const { url } = await openProject(root)
+        if (epoch !== epochOf(root)) return
         opened[root] = { url, key: `${root}#${++generation}` }
       } catch (e) {
-        openErrors[root] = message(e)
+        if (epoch === epochOf(root)) openErrors[root] = message(e)
       } finally {
-        delete pending[root]
-        inflight.delete(root)
+        if (epoch === epochOf(root)) {
+          delete pending[root]
+          inflight.delete(root)
+        }
       }
     })()
     inflight.set(root, p)
@@ -90,6 +101,8 @@
   }
 
   function dropProject(root: string) {
+    epochs.set(root, epochOf(root) + 1)
+    inflight.delete(root)
     delete opened[root]
     delete openErrors[root]
     delete pending[root]
@@ -100,7 +113,8 @@
   function onState(s: AppState) {
     appState = s
     const roots = new Set(s.projects.map((p) => p.root))
-    for (const root of Object.keys(opened)) if (!roots.has(root)) dropProject(root)
+    const known = new Set([...Object.keys(opened), ...Object.keys(pending), ...Object.keys(openErrors), ...inflight.keys()])
+    for (const root of known) if (!roots.has(root)) dropProject(root)
     if (selectedRoot !== null && !roots.has(selectedRoot)) selectedRoot = null
   }
 
@@ -124,12 +138,16 @@
     restartErrors = []
     for (const p of [...outdated]) {
       restarting = p.name
+      restartingRoot = p.root
       try {
         await restartServer(p.root)
         // The dashboard does not reload itself after a restart.
         if (opened[p.root]) await open(p.root)
       } catch (e) {
         restartErrors = [...restartErrors, `${p.name}: ${message(e)}`]
+      } finally {
+        restartingRoot = ''
+        deliverFocus(p.root)
       }
     }
     restarting = ''
