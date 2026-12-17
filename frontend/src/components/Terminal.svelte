@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte'
   import { Terminal } from '@xterm/xterm'
   import { FitAddon } from '@xterm/addon-fit'
+  import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes'
   import '@xterm/xterm/css/xterm.css'
   import SttButton from './SttButton.svelte'
   import ImageUploadToast from './ImageUploadToast.svelte'
@@ -213,10 +214,16 @@
       // xterm's escape hatch is Shift+drag on Linux/Windows, Alt+drag on macOS —
       // but the macOS one is opt-in.
       macOptionClickForcesSelection: true,
+      // The graphemes addon below uses the proposed unicode API.
+      allowProposedApi: true,
     })
 
     fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
+    // Claude Code lays out its screen with emoji two columns wide (📁, ✅, ⏱️, 👨‍👩‍👧).
+    // xterm's default Unicode 6 table makes them one column, so Claude Code's redraws
+    // land in the wrong cells and leave stale characters behind. Measure them alike.
+    term.loadAddon(new UnicodeGraphemesAddon())
     term.open(container)
     // Double rAF: first frame lets the browser finish the current render
     // cycle, second frame ensures the flex layout has fully settled and the

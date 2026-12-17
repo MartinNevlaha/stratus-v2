@@ -8,6 +8,8 @@ const xterm = vi.hoisted(() => ({
     dataHandler: ((d: string) => void) | null
     keyHandler: ((e: KeyboardEvent) => boolean) | null
     pasted: string[]
+    options: Record<string, unknown>
+    addons: object[]
   }>,
 }))
 
@@ -19,8 +21,9 @@ vi.mock('@xterm/xterm', () => ({
     dataHandler: ((d: string) => void) | null = null
     keyHandler: ((e: KeyboardEvent) => boolean) | null = null
     pasted: string[] = []
-    constructor() { xterm.instances.push(this) }
-    loadAddon() {}
+    addons: object[] = []
+    constructor(public options: Record<string, unknown>) { xterm.instances.push(this) }
+    loadAddon(addon: object) { this.addons.push(addon) }
     open() {}
     onData(fn: (d: string) => void) { this.dataHandler = fn }
     onSelectionChange() { return { dispose() {} } }
@@ -43,6 +46,7 @@ vi.mock('$lib/api', async (importOriginal) => ({ ...(await importOriginal<object
 const clip = vi.hoisted(() => ({ readClipboard: vi.fn() }))
 vi.mock('$lib/embed', async (importOriginal) => ({ ...(await importOriginal<object>()), readClipboard: clip.readClipboard }))
 
+import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes'
 import Terminal from './Terminal.svelte'
 
 class FakeWebSocket {
@@ -98,6 +102,16 @@ it('should attach to its own terminal without creating one when the socket opens
   const { app, ws } = setup()
   try {
     expect(ws.sentOfType('create')).toEqual([{ type: 'create', data: { id: 't1', attach_only: true } }])
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should measure emoji the way Claude Code does, with the graphemes addon', async () => {
+  const { app, term } = setup()
+  try {
+    expect(term.options.allowProposedApi).toBe(true)
+    expect(term.addons.some((a) => a instanceof UnicodeGraphemesAddon)).toBe(true)
   } finally {
     await unmount(app as never)
   }

@@ -25,6 +25,7 @@
   "dependencies": {
     "@types/d3-force": "^3.0.10",
     "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-unicode-graphemes": "^0.4.0",
     "@xterm/xterm": "^5.5.0",
     "chart.js": "^4.5.1",
     "d3-force": "^3.0.0",
