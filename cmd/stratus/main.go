@@ -566,16 +566,12 @@ func cmdHook() {
 // hookHandlers answers `stratus hook <name>`; the stratus plugin's hooks/hooks.json
 // registers each of them with Claude Code.
 var hookHandlers = map[string]hooks.Handler{
-	"phase_guard":              hooks.PhaseGuard,
-	"workflow_existence_guard": hooks.WorkflowExistenceGuard,
-	"delegation_guard":         hooks.DelegationGuard,
-	"bash_write_guard":         hooks.BashWriteGuard,
-	"watcher":                  hooks.Watcher,
-	"workflow_stop_guard":      hooks.WorkflowStopGuard,
-	"session_start":            hooks.SessionStart,
-	"agent_activity":           hooks.AgentActivity,
-	"inbox":                    hooks.Inbox,
-	"session_end":              hooks.SessionEnd,
+	"phase_guard":    hooks.PhaseGuard,
+	"watcher":        hooks.Watcher,
+	"session_start":  hooks.SessionStart,
+	"agent_activity": hooks.AgentActivity,
+	"inbox":          hooks.Inbox,
+	"session_end":    hooks.SessionEnd,
 }
 
 func parseInitFlags() (force bool, target string) {
@@ -734,12 +730,9 @@ func printInitSummary() {
   error-handling        — consistent error patterns`
 
 	const ccHooks = `Hooks registered by the stratus plugin (.claude/skills/stratus/hooks/hooks.json):
-  PreToolUse  phase_guard              — blocks writes during review/verify (read-only bash allowed)
-  PreToolUse  workflow_existence_guard — requires session-scoped active workflow for Task delegation
-  PreToolUse  delegation_guard         — requires an active workflow for delivery-agent delegation
-  PreToolUse  bash_write_guard         — blocks file-modifying bash commands for delivery agents without workflow
-  PostToolUse watcher                  — queues modified files for vexor reindexing
-  SessionStart session_start           — registers the session and lists active workflows for the agent
+  PreToolUse  phase_guard     — keeps architect agents to docs
+  PostToolUse watcher         — queues modified files for vexor reindexing
+  SessionStart session_start  — registers the session and tells it how Stratus flows work
 
 Statusline registered in .claude/settings.json — workflow status visible in Claude Code status bar
 

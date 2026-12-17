@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// fakeAPI serves the dashboard state and single workflows, and records every POST.
+// fakeAPI serves the running flows and records every POST.
 type fakeAPI struct {
 	mu    sync.Mutex
 	posts []string // "<path> <body>"
@@ -25,7 +25,7 @@ func (f *fakeAPI) posted() []string {
 	return append([]string(nil), f.posts...)
 }
 
-func startFakeAPI(t *testing.T, state dashboardState) *fakeAPI {
+func startFakeAPI(t *testing.T, flows []map[string]any) *fakeAPI {
 	t.Helper()
 	f := &fakeAPI{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,16 +37,9 @@ func startFakeAPI(t *testing.T, state dashboardState) *fakeAPI {
 			_, _ = w.Write([]byte(`{}`))
 			return
 		}
-		if r.URL.Path == "/api/dashboard/state" {
-			_ = json.NewEncoder(w).Encode(state)
+		if r.URL.Path == "/api/flows" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"flows": flows})
 			return
-		}
-		id, _ := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/api/workflows/"))
-		for _, wf := range state.Workflows {
-			if wf["id"] == id {
-				_ = json.NewEncoder(w).Encode(wf)
-				return
-			}
 		}
 		http.NotFound(w, r)
 	}))
@@ -57,97 +50,63 @@ func startFakeAPI(t *testing.T, state dashboardState) *fakeAPI {
 	return f
 }
 
-func TestDelegationGuard_RecordsAllowedDelegation(t *testing.T) {
-	api := startFakeAPI(t, dashboardState{Workflows: []map[string]any{
-		{"id": "spec-x", "session_id": "s1", "type": "spec", "phase": "implement"},
-	}})
+func TestSessionStart_TellsRunningFlowAndRegistersSession(t *testing.T) {
+	api := startFakeAPI(t, runningFlows)
 
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Agent",
-		SessionID: "s1",
-		ToolInput: map[string]any{"subagent_type": "delivery-backend-engineer", "workflow_id": "spec-x"},
-	})
-
-	if !decision.Continue {
-		t.Fatalf("expected the delegation to be allowed, got %+v", decision)
-	}
-	want := `/api/workflows/spec-x/delegate {"agent_id":"delivery-backend-engineer","workflow_id":"spec-x"}`
-	if got := api.posted(); len(got) != 1 || got[0] != want {
-		t.Fatalf("posts = %v, want [%s]", got, want)
-	}
-}
-
-func TestDelegationGuard_DoesNotRecordBlockedDelegation(t *testing.T) {
-	t.Setenv("CLAUDE_PROJECT_DIR", t.TempDir()) // not the Stratus repo: no self-repo escape hatch
-	t.Chdir(t.TempDir())
-	api := startFakeAPI(t, dashboardState{})
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Agent",
-		SessionID: "s1",
-		Cwd:       t.TempDir(),
-		ToolInput: map[string]any{"subagent_type": "delivery-backend-engineer"},
-	})
-
-	if decision.Continue {
-		t.Fatalf("expected a block without a workflow, got %+v", decision)
-	}
-	for _, p := range api.posted() {
-		if strings.Contains(p, "/delegate") {
-			t.Fatalf("a blocked delegation was recorded: %v", api.posted())
-		}
-	}
-}
-
-func TestSessionStart_TellsActiveWorkflowsAndRegistersSession(t *testing.T) {
-	api := startFakeAPI(t, dashboardState{Workflows: []map[string]any{
-		{"id": "spec-x", "type": "spec", "phase": "implement", "title": "Add mods", "total_tasks": 2,
-			"tasks": []any{map[string]any{"status": "done"}, map[string]any{"status": "pending"}}},
-		{"id": "bug-gone", "type": "bug", "phase": "fix", "aborted": true},
-		{"id": "spec-done", "type": "spec", "phase": "complete"},
-	}})
-
-	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s9", Cwd: "/home/u/projects/shop"})
+	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s1", Cwd: "/home/u/projects/shop"})
 
 	if !decision.Continue {
 		t.Fatalf("SessionStart must never block, got %+v", decision)
 	}
-	for _, want := range []string{"spec-x", "Add mods", "implement", "1/2", "/resume"} {
+	for _, want := range []string{wantFlowInstruction, "Your running flow: Dark mode (flow-dark-mode)."} {
 		if !strings.Contains(decision.Context, want) {
 			t.Errorf("context lacks %q: %q", want, decision.Context)
 		}
 	}
-	for _, gone := range []string{"bug-gone", "spec-done"} {
-		if strings.Contains(decision.Context, gone) {
-			t.Errorf("context lists the inactive workflow %s: %q", gone, decision.Context)
-		}
-	}
 	want := []string{
-		`/api/sessions {"content_session_id":"s9","project":"shop"}`,
-		`/api/peers {"project":"shop","project_root":"/home/u/projects/shop","runtime":"claude-code","session_key":"s9"}`,
+		`/api/sessions {"content_session_id":"s1","project":"shop"}`,
+		`/api/peers {"project":"shop","project_root":"/home/u/projects/shop","runtime":"claude-code","session_key":"s1"}`,
 	}
 	if got := api.posted(); len(got) < len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("posts = %v, want them to start with %v", got, want)
 	}
 }
 
-func TestSessionStart_AddsNothingWithoutActiveWorkflows(t *testing.T) {
-	startFakeAPI(t, dashboardState{Workflows: []map[string]any{{"id": "spec-done", "phase": "complete"}}})
+func TestSessionStart_NoWorkflowRegistrationLine(t *testing.T) {
+	// A server that still reports an old active workflow must not bring the line back.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/flows":
+			_ = json.NewEncoder(w).Encode(map[string]any{"flows": runningFlows})
+		case "/api/dashboard/state":
+			_ = json.NewEncoder(w).Encode(map[string]any{"workflows": []map[string]any{
+				{"id": "spec-x", "session_id": "s1", "type": "spec", "phase": "implement", "title": "Old"},
+			}})
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	u, _ := url.Parse(server.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
 
-	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s9"})
+	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s1", Cwd: t.TempDir()})
 
-	if !decision.Continue || decision.Context != "" {
-		t.Fatalf("got %+v, want allow with no context", decision)
+	for _, gone := range []string{"Register a workflow", "register_workflow", "transition_phase", "/resume", "Active Stratus workflows"} {
+		if strings.Contains(decision.Context, gone) {
+			t.Errorf("context still mentions %q: %q", gone, decision.Context)
+		}
 	}
 }
 
 func TestSessionStart_AllowsWhenAPIIsDown(t *testing.T) {
 	t.Setenv("STRATUS_PORT", "1")
 
-	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s9"})
+	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s9", Cwd: t.TempDir()})
 
-	if !decision.Continue || decision.Context != "" {
-		t.Fatalf("got %+v, want allow with no context", decision)
+	if !decision.Continue || decision.Context != wantFlowInstruction {
+		t.Fatalf("got %+v, want allow with the flow instruction only", decision)
 	}
 }
 

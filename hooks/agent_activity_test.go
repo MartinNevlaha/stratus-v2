@@ -319,3 +319,47 @@ func TestBuildAgentEvent_ToolFailureIgnored(t *testing.T) {
 		t.Error("PostToolUseFailure must not produce a workflow-agent event")
 	}
 }
+
+func TestAgentActivity_PostsFlowObservation(t *testing.T) {
+	type posted struct {
+		path string
+		body map[string]any
+	}
+	var got []posted
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		got = append(got, posted{r.URL.Path, body})
+		_, _ = w.Write([]byte(`{"recorded":true,"flow_id":"flow-x"}`))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+
+	d := AgentActivity(HookEvent{
+		HookEventName: "PostToolUse", SessionID: "s1", Cwd: "/repo", ToolName: "Skill",
+		ToolInput: map[string]any{"skill": "superpowers:brainstorming", "args": "dark mode"},
+	})
+
+	if !d.Continue {
+		t.Error("AgentActivity must always allow")
+	}
+	var observed []map[string]any
+	for _, p := range got {
+		if p.path == "/api/flows/observe" {
+			observed = append(observed, p.body)
+		}
+	}
+	want := map[string]any{"session_id": "s1", "cwd": "/repo", "kind": "skill", "skill": "superpowers:brainstorming", "args": "dark mode"}
+	if len(observed) != 1 || !reflect.DeepEqual(observed[0], want) {
+		t.Fatalf("observations = %v, want exactly %v", observed, want)
+	}
+
+	t.Setenv("STRATUS_PORT", "1") // API down: still allowed
+	if d := AgentActivity(HookEvent{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "Bash",
+		ToolInput: map[string]any{"command": "gh pr create"}}); !d.Continue {
+		t.Error("an unreachable API must not block the tool call")
+	}
+}

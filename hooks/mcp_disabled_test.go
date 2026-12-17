@@ -21,8 +21,13 @@ func TestMCPDisabledNotice_FlagsDisabledStratusServer(t *testing.T) {
 	dir := t.TempDir()
 	writeSettings(t, dir, "settings.local.json", `{"disabledMcpjsonServers":["stratus"]}`)
 	got := mcpDisabledNotice([]string{dir})
-	if !strings.Contains(got, "DISABLED") || !strings.Contains(got, "/mcp") {
+	if !strings.Contains(got, "is disabled for this project") || !strings.Contains(got, "flow_start") || !strings.Contains(got, "/mcp") {
 		t.Errorf("notice = %q", got)
+	}
+	for _, gone := range []string{"DISABLED", "register_workflow", "transition_phase"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("notice still says %q: %q", gone, got)
+		}
 	}
 }
 
@@ -58,7 +63,7 @@ func TestSessionStart_WarnsAboutDisabledMCPEvenWithoutWorkflows(t *testing.T) {
 	writeSettings(t, dir, "settings.local.json", `{"disabledMcpjsonServers":["stratus"]}`)
 	t.Setenv("STRATUS_PORT", "1") // API unreachable: the warning must not depend on it
 	d := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s1", Cwd: dir})
-	if !d.Continue || !strings.Contains(d.Context, "DISABLED") {
+	if !d.Continue || !strings.Contains(d.Context, "is disabled for this project") {
 		t.Errorf("decision = %+v", d)
 	}
 }

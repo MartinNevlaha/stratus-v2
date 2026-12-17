@@ -223,6 +223,32 @@ func TestPluginHooks_OmitAgentTeamsEvents(t *testing.T) {
 	}
 }
 
+// The workflow guards went with the spec/bug workflows: neither the plugin nor the
+// handler table may carry them.
+func TestPluginHooks_OmitWorkflowGuards(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string]json.RawMessage `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	for _, name := range []string{"workflow_existence_guard", "delegation_guard", "bash_write_guard", "workflow_stop_guard"} {
+		if strings.Contains(string(data), "stratus hook "+name) {
+			t.Errorf("hooks.json still runs %q", name)
+		}
+		if _, ok := hookHandlers[name]; ok {
+			t.Errorf("hookHandlers still handles %q", name)
+		}
+	}
+	if !strings.Contains(string(data), "stratus hook phase_guard") {
+		t.Error("hooks.json lost phase_guard, which keeps architect agents to docs")
+	}
+}
+
 // The session state (running, waiting, mode, StopFailure) is fed by the agent_activity hook.
 func TestPluginHooks_FeedSessionState(t *testing.T) {
 	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")

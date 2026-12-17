@@ -13,9 +13,9 @@ import (
 
 // AgentActivity reports subagent lifecycle (SubagentStart/SubagentStop) and tool calls
 // (PostToolUse inside a subagent) to the Stratus API, so the dashboard can show agents
-// of normal workflows, and the state of the Claude session itself (running, waiting,
-// permission mode, StopFailure) for the session list. Best-effort side effects: it
-// always allows.
+// of normal workflows, the state of the Claude session itself (running, waiting,
+// permission mode, StopFailure) for the session list, and the Superpowers skills and
+// files a flow follows. Best-effort side effects: it always allows.
 func AgentActivity(event HookEvent) Decision {
 	client := &http.Client{Timeout: time.Second}
 	if payload, ok := buildAgentEvent(event); ok {
@@ -23,6 +23,9 @@ func AgentActivity(event HookEvent) Decision {
 	}
 	if payload, ok := sessionEvent(event, os.Getenv("STRATUS_TERMINAL_ID")); ok {
 		postJSON(client, "/api/claude-sessions/events", payload)
+	}
+	if payload, ok := flowObservation(event); ok {
+		postJSON(client, "/api/flows/observe", payload)
 	}
 	return Decision{Continue: true}
 }
@@ -262,8 +265,8 @@ var (
 )
 
 // bashWrittenPaths extracts files a shell command writes via redirection or tee. It is a
-// heuristic for the dashboard's per-task file list, not a security boundary (that is
-// bash_write_guard's job). Targets with spaces in quotes are skipped.
+// heuristic for the dashboard's per-task file list and for flow observation, not a
+// security boundary. Targets with spaces in quotes are skipped.
 func bashWrittenPaths(command string) []string {
 	var out []string
 	seen := map[string]bool{}
