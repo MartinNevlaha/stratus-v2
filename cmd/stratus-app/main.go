@@ -133,10 +133,12 @@ func executable() (string, error) {
 func runApp(hidden bool) error {
 	// Servers the window starts need what the user's login shell sets up (go,
 	// nvm's node, brew), which a window started from the menu or at login
-	// lacks. Resolve it in the background: the window does not wait for it,
-	// only the first server start or stratus command does.
+	// lacks. The base is taken before DefaultWebKitEnv changes the environment.
+	// Resolving starts in the background once application.New returns (a second
+	// instance exits inside New, and must not fork a login shell for nothing);
+	// the window does not wait for it, only the first server start or stratus
+	// command does.
 	loginEnv := resolveLoginEnv(os.Environ(), os.Getenv("SHELL"))
-	go loginEnv()
 
 	if err := desktop.DefaultWebKitEnv(os.Getenv, os.Setenv); err != nil {
 		return err
@@ -155,6 +157,7 @@ func runApp(hidden bool) error {
 		},
 		Linux: application.LinuxOptions{DisableQuitOnLastWindowClosed: true, ProgramName: "stratus-app"},
 	})
+	go loginEnv()
 
 	home, err := os.UserHomeDir()
 	if err != nil {

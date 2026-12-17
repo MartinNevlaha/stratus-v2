@@ -9,6 +9,7 @@ package loginenv
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -20,7 +21,9 @@ const marker = "__STRATUS_APP_ENV__"
 
 // Resolve runs shell as an interactive login shell with env and returns the
 // environment it ends up with, as KEY=VALUE entries. It fails when the shell
-// fails or outlives ctx, prints no marker, or the result has no PATH.
+// fails or outlives ctx, prints no marker, or the result has no PATH. A shell
+// that exits 0 but leaves a background job holding its stdout open counts as
+// successful: the output it printed is used.
 func Resolve(ctx context.Context, shell string, env []string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, shell, "-l", "-i", "-c", "printf %s "+marker+"; command env -0")
 	cmd.Env = env
@@ -29,11 +32,15 @@ func Resolve(ctx context.Context, shell string, env []string) ([]string, error) 
 	cmd.Stderr = nil
 	// An interactive shell must not take over the terminal the app may run in.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// On timeout kill the whole process group, not only the shell: the rc files'
+	// children (an ssh-add askpass dialog, say) would otherwise survive.
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	// A child of an rc file can hold stdout open after the shell is killed.
 	cmd.WaitDelay = time.Second
 
 	out, err := cmd.Output()
-	if err != nil {
+	// ErrWaitDelay: the shell itself succeeded, only a child kept stdout open.
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return nil, fmt.Errorf("run %s -l -i: %w", shell, err)
 	}
 	_, after, found := bytes.Cut(out, []byte(marker))

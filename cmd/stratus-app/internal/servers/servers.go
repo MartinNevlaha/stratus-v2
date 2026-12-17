@@ -96,9 +96,9 @@ func isExecutable(path string) bool {
 // ServerEnv is the environment to run Stratus with in dir: base without the
 // CLAUDE* variables of the session the app may run in, without STRATUS_PORT
 // (which would override every project's port) and without its PWD (replaced by
-// dir, where the process runs), and with the directory of stratusBin,
-// <home>/.local/bin and <home>/go/bin put in front of PATH when missing; an
-// app started from the desktop menu lacks them.
+// dir, where the process runs; none when dir is empty), and with the
+// directory of stratusBin, <home>/.local/bin and <home>/go/bin put in front of
+// PATH when missing; an app started from the desktop menu lacks them.
 func ServerEnv(base []string, stratusBin, home, dir string) []string {
 	env := make([]string, 0, len(base)+1)
 	path := ""
@@ -119,7 +119,11 @@ func ServerEnv(base []string, stratusBin, home, dir string) []string {
 			front = append(front, dir)
 		}
 	}
-	return append(env, "PATH="+strings.Join(append(front, dirs...), string(os.PathListSeparator)), "PWD="+dir)
+	env = append(env, "PATH="+strings.Join(append(front, dirs...), string(os.PathListSeparator)))
+	if dir != "" {
+		env = append(env, "PWD="+dir)
+	}
+	return env
 }
 
 // LogPath is where the output of root's server goes: the project's name plus
