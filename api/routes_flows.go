@@ -1,0 +1,227 @@
+package api
+
+import (
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/MartinNevlaha/stratus-v2/flow"
+)
+
+// maxFlowBody caps the body of the flow routes; observations carry file paths and a
+// shell command, never a document.
+const maxFlowBody = 1 << 20
+
+// initFlows creates the flow tracker, documents ended flows through the workflow
+// autodoc pipeline and announces every change to the dashboard.
+func (s *Server) initFlows() {
+	s.flows = flow.NewTracker(s.db)
+	s.flows.SetDocumenter(&flowDocumenter{coord: s.coordinator, db: s.db})
+	s.flows.SetNotify(func(f *flow.Flow) { s.hub.BroadcastJSON("flow_updated", withoutContents(f)) })
+}
+
+func (s *Server) registerFlowRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/flows", s.handleStartFlow)
+	mux.HandleFunc("POST /api/flows/observe", s.handleObserveFlow)
+	mux.HandleFunc("GET /api/flows", s.handleListFlows)
+	mux.HandleFunc("GET /api/flows/{id}", s.handleGetFlow)
+	mux.HandleFunc("PUT /api/flows/{id}/steps", s.handleSetFlowSteps)
+	mux.HandleFunc("POST /api/flows/{id}/close", s.handleCloseFlow)
+}
+
+// withoutContents returns a copy of f without the spec, plan and ledger texts, which run
+// to tens of KB and are polled every few seconds; the stored flow keeps them.
+func withoutContents(f *flow.Flow) *flow.Flow {
+	c := *f
+	c.DesignContent, c.PlanContent, c.LedgerContent = "", "", ""
+	return &c
+}
+
+// flowError maps a tracker error to a response: invalid input to 400 with its message,
+// an unknown flow to 404, anything else to a generic 500 (the detail goes to the log).
+func flowError(w http.ResponseWriter, op string, err error) {
+	switch {
+	case errors.Is(err, flow.ErrInvalid):
+		jsonErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, flow.ErrNotFound):
+		jsonErr(w, http.StatusNotFound, "flow not found")
+	default:
+		log.Printf("flows: %s: %v", op, err)
+		jsonErr(w, http.StatusInternalServerError, op+" failed")
+	}
+}
+
+func decodeFlowBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxFlowBody)
+	if err := decodeBody(r, v); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			jsonErr(w, http.StatusBadRequest, "body is larger than 1 MiB")
+			return false
+		}
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleStartFlow(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Title     string   `json:"title"`
+		Reason    string   `json:"reason"`
+		SessionID string   `json:"session_id"`
+		Steps     []string `json:"steps"`
+	}
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	f, err := s.flows.Start(flow.StartInput{Title: in.Title, Reason: in.Reason, SessionID: in.SessionID, Steps: in.Steps})
+	if err != nil {
+		flowError(w, "start flow", err)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	json200(w, f)
+}
+
+func (s *Server) handleSetFlowSteps(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Steps  []string `json:"steps"`
+		Reason string   `json:"reason"`
+	}
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	f, err := s.flows.SetSteps(r.PathValue("id"), in.Steps, in.Reason)
+	if err != nil {
+		flowError(w, "set flow steps", err)
+		return
+	}
+	json200(w, f)
+}
+
+func (s *Server) handleObserveFlow(w http.ResponseWriter, r *http.Request) {
+	var in flow.Observation
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.SessionID) == "" {
+		jsonErr(w, http.StatusBadRequest, "session_id is required")
+		return
+	}
+	if in.Kind != "skill" && in.Kind != "file" && in.Kind != "bash" {
+		jsonErr(w, http.StatusBadRequest, "kind must be one of: skill, file, bash")
+		return
+	}
+	f, err := s.flows.Observe(in)
+	if err != nil {
+		flowError(w, "observe flow", err)
+		return
+	}
+	if f == nil {
+		json200(w, map[string]any{"recorded": false, "flow_id": ""})
+		return
+	}
+	json200(w, map[string]any{"recorded": true, "flow_id": f.ID})
+}
+
+func (s *Server) handleListFlows(w http.ResponseWriter, r *http.Request) {
+	status := "all"
+	if v := queryStr(r, "status"); v != "" {
+		status = v
+	}
+	switch status {
+	case "running", "done", "abandoned", "all":
+	default:
+		jsonErr(w, http.StatusBadRequest, "status must be one of: running, done, abandoned, all")
+		return
+	}
+	limit := 50
+	if v := queryStr(r, "limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 200 {
+			jsonErr(w, http.StatusBadRequest, "limit must be a number from 1 to 200")
+			return
+		}
+		limit = n
+	}
+	flows, err := s.flows.List(status, limit)
+	if err != nil {
+		flowError(w, "list flows", err)
+		return
+	}
+	json200(w, map[string]any{"flows": blankedFlows(flows)})
+}
+
+// blankedFlows is the list payload: never null, without the long texts.
+func blankedFlows(flows []*flow.Flow) []*flow.Flow {
+	out := make([]*flow.Flow, len(flows))
+	for i, f := range flows {
+		out[i] = withoutContents(f)
+	}
+	return out
+}
+
+func (s *Server) handleGetFlow(w http.ResponseWriter, r *http.Request) {
+	f, err := s.flows.Get(r.PathValue("id"))
+	if err != nil {
+		flowError(w, "get flow", err)
+		return
+	}
+	json200(w, f)
+}
+
+func (s *Server) handleCloseFlow(w http.ResponseWriter, r *http.Request) {
+	f, err := s.flows.Close(r.PathValue("id"))
+	if err != nil {
+		flowError(w, "close flow", err)
+		return
+	}
+	json200(w, f)
+}
+
+// agentOwner is what a subagent is attributed to: the active workflow or running flow of
+// its session. TaskIndex is nil for a flow.
+type agentOwner struct {
+	ID, Title, Phase string
+	TaskIndex        *int
+}
+
+// agentOwnerForSession returns the active workflow of the session, else its running flow,
+// else nil.
+func (s *Server) agentOwnerForSession(sessionID string) *agentOwner {
+	if wf := s.activeWorkflowForSession(sessionID); wf != nil {
+		return &agentOwner{ID: wf.ID, Title: wf.Title, Phase: string(wf.Phase), TaskIndex: wf.CurrentTask}
+	}
+	if sessionID == "" || s.flows == nil {
+		return nil
+	}
+	f, err := s.flows.RunningForSession(sessionID)
+	if err != nil {
+		log.Printf("flows: running flow of session: %v", err)
+		return nil
+	}
+	if f == nil {
+		return nil
+	}
+	return flowOwner(f)
+}
+
+// flowOwner attributes agents to the running step, or to the last step that was started
+// when none runs.
+func flowOwner(f *flow.Flow) *agentOwner {
+	o := &agentOwner{ID: f.ID, Title: f.Title}
+	if c := f.Current(); c != nil {
+		o.Phase = string(c.Key)
+		return o
+	}
+	for i := len(f.Steps) - 1; i >= 0; i-- {
+		if f.Steps[i].Status != "pending" {
+			o.Phase = string(f.Steps[i].Key)
+			break
+		}
+	}
+	return o
+}

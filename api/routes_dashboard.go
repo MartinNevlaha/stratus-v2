@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 )
 
@@ -49,11 +51,21 @@ func (s *Server) handleDashboardState(w http.ResponseWriter, r *http.Request) {
 		workflows = []*orchestration.WorkflowState{}
 	}
 
+	flows := []*flow.Flow{}
+	if s.flows != nil {
+		running, err := s.flows.List("running", 200)
+		if err != nil {
+			log.Printf("dashboard: list running flows: %v", err)
+		}
+		flows = blankedFlows(running)
+	}
+
 	recentEvents, _ := s.db.SearchEvents(searchEventsDefaults())
 	govStats, _ := s.db.GovernanceStats()
 
 	json200(w, map[string]any{
 		"workflows":       workflows,
+		"flows":           flows,
 		"recent_events":   nilSlice(recentEvents),
 		"governance":      govStats,
 		"vexor_available": s.vexor.Available(),

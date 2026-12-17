@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -94,7 +95,7 @@ func (s *Server) handleWorkflowAgentEvent(w http.ResponseWriter, r *http.Request
 		jsonErr(w, http.StatusBadRequest, "agent_id is required")
 		return
 	}
-	wf := s.activeWorkflowForSession(in.SessionID)
+	wf := s.agentOwnerForSession(in.SessionID)
 	if wf == nil {
 		json200(w, map[string]any{"recorded": false})
 		return
@@ -114,7 +115,7 @@ func (s *Server) handleWorkflowAgentEvent(w http.ResponseWriter, r *http.Request
 	case "start":
 		err := s.db.StartWorkflowAgent(db.WorkflowAgent{
 			ID: in.AgentID, WorkflowID: wf.ID, SessionID: in.SessionID, AgentType: in.AgentType,
-			Phase: string(wf.Phase), TaskIndex: wf.CurrentTask, TranscriptPath: in.TranscriptPath,
+			Phase: wf.Phase, TaskIndex: wf.TaskIndex, TranscriptPath: in.TranscriptPath,
 		})
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "record agent start failed")
@@ -207,6 +208,19 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, "list workflows failed")
 		return
 	}
+	owners := make([]agentOwner, 0, len(active))
+	for _, wf := range active {
+		owners = append(owners, agentOwner{ID: wf.ID, Title: wf.Title})
+	}
+	if s.flows != nil {
+		running, err := s.flows.List("running", 200)
+		if err != nil {
+			log.Printf("flows: list running flows for agents: %v", err)
+		}
+		for _, f := range running {
+			owners = append(owners, agentOwner{ID: f.ID, Title: f.Title})
+		}
+	}
 	status, agentType := queryStr(r, "status"), queryStr(r, "type")
 	type row struct {
 		db.WorkflowAgent
@@ -214,7 +228,7 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 		Idle          bool   `json:"idle"`
 	}
 	rows := []row{}
-	for _, wf := range active {
+	for _, wf := range owners {
 		agents, err := s.db.ListWorkflowAgents(wf.ID)
 		if err != nil {
 			continue

@@ -14,6 +14,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/events"
+	"github.com/MartinNevlaha/stratus-v2/flow"
 	insightllm "github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/onboarding"
 	wiki_engine "github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
@@ -34,6 +35,7 @@ type Server struct {
 	coordinator   *orchestration.Coordinator
 	vexor         *vexor.Client
 	hub           *Hub
+	flows         *flow.Tracker
 	terminal      *terminal.Manager
 	terminals     terminalControl        // termMgr, or a fake in tests; nil without a manager
 	terminalsMu   sync.Mutex             // one terminal create at a time, so labels stay unique
@@ -102,6 +104,7 @@ func NewServer(
 		vaultSync:     newVaultSyncForConfig(cfg, database),
 		lookClaude:    defaultLookClaude,
 	}
+	s.initFlows()
 	if termMgr != nil {
 		s.terminals = termMgr
 		// First the callback, then the cleanup: exits while no server ran are never reported.
@@ -271,6 +274,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/claude-sessions/events", s.handleSessionEvent)
 	mux.HandleFunc("GET /api/claude-sessions", s.handleListClaudeSessions)
 	mux.HandleFunc("PUT /api/workflow-agents/{id}/status", s.handleSetWorkflowAgentStatus)
+
+	// Flows
+	s.registerFlowRoutes(mux)
 
 	// System
 	mux.HandleFunc("GET /api/system/version", s.handleVersion)

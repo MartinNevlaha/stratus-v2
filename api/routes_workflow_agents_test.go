@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 )
 
@@ -253,5 +254,73 @@ func TestIdleThrottle_AllowsAgainAfterTheWindow(t *testing.T) {
 	time.Sleep(70 * time.Millisecond)
 	if !th.allow("wf") {
 		t.Fatal("must pass again after the window")
+	}
+}
+
+// flowAgentServer is a server whose session s-flow leads a running flow in its plan step.
+func flowAgentServer(t *testing.T) (*Server, string) {
+	t.Helper()
+	s, _ := flowTestServer(t)
+	f, err := s.flows.Observe(flow.Observation{SessionID: "s-flow", Kind: "skill", Skill: "superpowers:writing-plans"})
+	if err != nil || f == nil {
+		t.Fatalf("observe: %v %v", f, err)
+	}
+	return s, f.ID
+}
+
+func TestHandleWorkflowAgentEvent_RecordsAgentOfFlow(t *testing.T) {
+	s, id := flowAgentServer(t)
+	for _, body := range []string{
+		`{"event":"start","session_id":"s-flow","agent_id":"fa1","agent_type":"general-purpose"}`,
+		`{"event":"tool","session_id":"s-flow","agent_id":"fa1","tool_name":"Edit","files":["x.go"],"summary":"x.go"}`,
+		`{"event":"stop","session_id":"s-flow","agent_id":"fa1","last_assistant_message":"done"}`,
+	} {
+		w := postAgentEvent(t, s, body)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"recorded":true`) {
+			t.Fatalf("%s -> %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	agents, err := s.db.ListWorkflowAgents(id)
+	if err != nil || len(agents) != 1 {
+		t.Fatalf("agents = %+v err=%v", agents, err)
+	}
+	a := agents[0]
+	if a.Phase != "plan" || a.TaskIndex != nil || a.Status != "done" || a.ToolCalls != 1 {
+		t.Errorf("unexpected agent: %+v", a)
+	}
+}
+
+func TestHandleWorkflowAgentEvent_FlowOwnerPhaseFallsBackToLastStartedStep(t *testing.T) {
+	s, id := flowAgentServer(t)
+	// Ending the plan step leaves no running step; the agent still belongs to the last started one.
+	f, _ := s.flows.Get(id)
+	f.Steps[0].Status = "done"
+	row, _ := s.db.GetFlow(id)
+	b, _ := json.Marshal(f)
+	row.StateJSON = string(b)
+	_ = s.db.SaveFlow(row)
+	if o := s.agentOwnerForSession("s-flow"); o == nil || o.Phase != "plan" {
+		t.Errorf("owner = %+v, want phase plan", o)
+	}
+}
+
+func TestHandleListAllAgents_IncludesAgentsOfRunningFlows(t *testing.T) {
+	s, id := flowAgentServer(t)
+	postAgentEvent(t, s, `{"event":"start","session_id":"s-flow","agent_id":"fa1","agent_type":"general-purpose"}`)
+	w := httptest.NewRecorder()
+	s.handleListAllAgents(w, httptest.NewRequest("GET", "/api/workflow-agents", nil))
+	var out struct {
+		Agents []struct {
+			ID            string `json:"id"`
+			WorkflowID    string `json:"workflow_id"`
+			WorkflowTitle string `json:"workflow_title"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Agents) != 1 {
+		t.Fatalf("agents = %s", w.Body.String())
+	}
+	f, _ := s.flows.Get(id)
+	if a := out.Agents[0]; a.WorkflowID != id || a.WorkflowTitle != f.Title {
+		t.Errorf("agent = %+v, want flow %s %q", a, id, f.Title)
 	}
 }

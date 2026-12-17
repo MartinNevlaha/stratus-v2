@@ -1,0 +1,263 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/orchestration"
+	"github.com/MartinNevlaha/stratus-v2/vexor"
+)
+
+// flowTestServer builds a server with a wired flow tracker and a mux with the flow routes.
+func flowTestServer(t *testing.T) (*Server, http.Handler) {
+	t.Helper()
+	database := setupTestDB(t)
+	t.Cleanup(func() { database.Close() })
+	s := &Server{
+		db:          database,
+		coordinator: orchestration.NewCoordinator(database),
+		hub:         NewHub(),
+		vexor:       vexor.New("__nonexistent_vexor_binary__", "", 1, 1),
+	}
+	s.initFlows()
+	mux := http.NewServeMux()
+	s.registerFlowRoutes(mux)
+	return s, mux
+}
+
+func doFlow(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func decodeFlow(t *testing.T, w *httptest.ResponseRecorder) flow.Flow {
+	t.Helper()
+	var f flow.Flow
+	if err := json.Unmarshal(w.Body.Bytes(), &f); err != nil {
+		t.Fatalf("decode flow: %v (%s)", err, w.Body.String())
+	}
+	return f
+}
+
+func TestFlowRoutes_StartStepsGetClose(t *testing.T) {
+	_, h := flowTestServer(t)
+
+	w := doFlow(h, "POST", "/api/flows", `{"title":"Add search","reason":"new feature","session_id":"s1","steps":["clarify","plan"]}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start = %d %s", w.Code, w.Body.String())
+	}
+	f := decodeFlow(t, w)
+	if f.ID == "" || f.Status != "running" || len(f.Steps) != 2 {
+		t.Fatalf("unexpected flow: %+v", f)
+	}
+
+	w = doFlow(h, "PUT", "/api/flows/"+f.ID+"/steps", `{"steps":["clarify","plan","implement"],"reason":"bigger"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("steps = %d %s", w.Code, w.Body.String())
+	}
+	if got := decodeFlow(t, w); len(got.Steps) != 3 {
+		t.Errorf("steps = %+v", got.Steps)
+	}
+
+	w = doFlow(h, "GET", "/api/flows/"+f.ID, "")
+	if w.Code != http.StatusOK || decodeFlow(t, w).ID != f.ID {
+		t.Fatalf("get = %d %s", w.Code, w.Body.String())
+	}
+
+	w = doFlow(h, "POST", "/api/flows/"+f.ID+"/close", "")
+	if w.Code != http.StatusOK || decodeFlow(t, w).Status != "done" {
+		t.Fatalf("close = %d %s", w.Code, w.Body.String())
+	}
+	if w = doFlow(h, "POST", "/api/flows/"+f.ID+"/close", ""); w.Code != http.StatusBadRequest {
+		t.Errorf("second close = %d, want 400", w.Code)
+	}
+	if w = doFlow(h, "GET", "/api/flows/nope", ""); w.Code != http.StatusNotFound {
+		t.Errorf("get unknown = %d, want 404", w.Code)
+	}
+	if w = doFlow(h, "POST", "/api/flows/nope/close", ""); w.Code != http.StatusNotFound {
+		t.Errorf("close unknown = %d, want 404", w.Code)
+	}
+	if w = doFlow(h, "PUT", "/api/flows/nope/steps", `{"steps":["plan"],"reason":"x"}`); w.Code != http.StatusNotFound {
+		t.Errorf("steps unknown = %d, want 404", w.Code)
+	}
+}
+
+func TestFlowRoutes_StartRejectsInvalid(t *testing.T) {
+	_, h := flowTestServer(t)
+	w := doFlow(h, "POST", "/api/flows", `{"title":"","reason":"r","session_id":"s1","steps":["plan"]}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "title") {
+		t.Errorf("empty title = %d %s", w.Code, w.Body.String())
+	}
+	w = doFlow(h, "POST", "/api/flows", `{"title":"t","reason":"r","session_id":"s1","steps":["bogus"]}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "steps") {
+		t.Errorf("bad step = %d %s", w.Code, w.Body.String())
+	}
+	if w = doFlow(h, "POST", "/api/flows", `{not json`); w.Code != http.StatusBadRequest {
+		t.Errorf("bad json = %d", w.Code)
+	}
+}
+
+func TestFlowRoutes_ListValidatesQuery(t *testing.T) {
+	_, h := flowTestServer(t)
+	doFlow(h, "POST", "/api/flows", `{"title":"A","reason":"r","session_id":"s1","steps":["plan"]}`)
+
+	for _, q := range []string{"status=bogus", "limit=0", "limit=201", "limit=abc"} {
+		w := doFlow(h, "GET", "/api/flows?"+q, "")
+		name := strings.SplitN(q, "=", 2)[0]
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), name) {
+			t.Errorf("%s = %d %s, want 400 naming %s", q, w.Code, w.Body.String(), name)
+		}
+	}
+	for _, q := range []string{"", "status=all", "status=running&limit=200", "limit=1"} {
+		w := doFlow(h, "GET", "/api/flows?"+q, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%q = %d %s", q, w.Code, w.Body.String())
+		}
+		var out struct {
+			Flows []flow.Flow `json:"flows"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Flows) != 1 {
+			t.Errorf("%q -> %s", q, w.Body.String())
+		}
+	}
+	w := doFlow(h, "GET", "/api/flows?status=done", "")
+	if !strings.Contains(w.Body.String(), `"flows":[]`) {
+		t.Errorf("done list = %s, want an empty array", w.Body.String())
+	}
+}
+
+func TestFlowRoutes_ObserveRecordsSkill(t *testing.T) {
+	_, h := flowTestServer(t)
+	w := doFlow(h, "POST", "/api/flows/observe", `{"session_id":"s1","kind":"skill","skill":"superpowers:writing-plans"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("observe = %d %s", w.Code, w.Body.String())
+	}
+	var out struct {
+		Recorded bool   `json:"recorded"`
+		FlowID   string `json:"flow_id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || !out.Recorded || out.FlowID == "" {
+		t.Fatalf("observe body = %s", w.Body.String())
+	}
+	w = doFlow(h, "GET", "/api/flows/"+out.FlowID, "")
+	f := decodeFlow(t, w)
+	if c := f.Current(); c == nil || c.Key != flow.Plan {
+		t.Errorf("current step = %+v", c)
+	}
+
+	// An event that concerns no flow is not an error.
+	w = doFlow(h, "POST", "/api/flows/observe", `{"session_id":"other","kind":"file","paths":["/tmp/x.go"]}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"recorded":false`) {
+		t.Errorf("unrelated observe = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestFlowRoutes_ObserveRejectsUnknownKind(t *testing.T) {
+	_, h := flowTestServer(t)
+	w := doFlow(h, "POST", "/api/flows/observe", `{"session_id":"s1","kind":"voice"}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "kind") {
+		t.Errorf("unknown kind = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestFlowRoutes_ObserveRejectsMissingSession(t *testing.T) {
+	_, h := flowTestServer(t)
+	for _, body := range []string{`{"kind":"skill","skill":"superpowers:writing-plans"}`, `{"session_id":"  ","kind":"skill"}`} {
+		w := doFlow(h, "POST", "/api/flows/observe", body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "session_id is required") {
+			t.Errorf("%s = %d %s", body, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestFlowRoutes_ObserveRejectsOversizedBody(t *testing.T) {
+	_, h := flowTestServer(t)
+	big := `{"session_id":"s1","kind":"bash","command":"` + strings.Repeat("a", 1<<20+10) + `"}`
+	if w := doFlow(h, "POST", "/api/flows/observe", big); w.Code != http.StatusBadRequest {
+		t.Errorf("oversized observe = %d, want 400", w.Code)
+	}
+}
+
+func TestFlowRoutes_ListBlanksFileContents(t *testing.T) {
+	s, h := flowTestServer(t)
+	w := doFlow(h, "POST", "/api/flows", `{"title":"A","reason":"r","session_id":"s1","steps":["plan"]}`)
+	f := decodeFlow(t, w)
+	stored, _ := s.flows.Get(f.ID)
+	stored.ApplyDesign("/x/spec.md", "docs/superpowers/specs/spec.md", "DESIGN BODY")
+	stored.ApplyPlan("/x/plan.md", "docs/superpowers/plans/plan.md", "PLAN BODY")
+	stored.ApplyLedger("/x/progress.md", "LEDGER BODY", 1)
+	row, _ := s.db.GetFlow(f.ID)
+	b, _ := json.Marshal(stored)
+	row.StateJSON = string(b)
+	if err := s.db.SaveFlow(row); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	list := doFlow(h, "GET", "/api/flows", "")
+	for _, body := range []string{"DESIGN BODY", "PLAN BODY", "LEDGER BODY"} {
+		if strings.Contains(list.Body.String(), body) {
+			t.Errorf("list leaks %q", body)
+		}
+	}
+	if !strings.Contains(list.Body.String(), "docs/superpowers/plans/plan.md") {
+		t.Errorf("list lost plan_rel: %s", list.Body.String())
+	}
+	full := doFlow(h, "GET", "/api/flows/"+f.ID, "")
+	for _, body := range []string{"DESIGN BODY", "PLAN BODY", "LEDGER BODY"} {
+		if !strings.Contains(full.Body.String(), body) {
+			t.Errorf("single flow lacks %q", body)
+		}
+	}
+}
+
+func TestDashboardState_IncludesRunningFlows(t *testing.T) {
+	s, h := flowTestServer(t)
+	state := func() map[string]json.RawMessage {
+		w := httptest.NewRecorder()
+		s.handleDashboardState(w, httptest.NewRequest("GET", "/api/dashboard/state", nil))
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return m
+	}
+	if got := string(state()["flows"]); got != "[]" {
+		t.Fatalf("flows = %s, want []", got)
+	}
+	w := doFlow(h, "POST", "/api/flows", `{"title":"Live","reason":"r","session_id":"s1","steps":["plan"]}`)
+	f := decodeFlow(t, w)
+	var flows []flow.Flow
+	if err := json.Unmarshal(state()["flows"], &flows); err != nil || len(flows) != 1 || flows[0].ID != f.ID {
+		t.Fatalf("flows = %s", state()["flows"])
+	}
+	doFlow(h, "POST", "/api/flows/"+f.ID+"/close", "")
+	if got := string(state()["flows"]); got != "[]" {
+		t.Errorf("flows after close = %s, want []", got)
+	}
+}
+
+func TestFlowRoutes_NotifyBroadcastsBlankedCopy(t *testing.T) {
+	s, h := flowTestServer(t)
+	ch := make(chan Message, 8)
+	s.hub.mu.Lock()
+	s.hub.clients[&wsClient{send: ch}] = struct{}{}
+	s.hub.mu.Unlock()
+	doFlow(h, "POST", "/api/flows", `{"title":"A","reason":"r","session_id":"s1","steps":["plan"]}`)
+	select {
+	case m := <-ch:
+		if m.Type != "flow_updated" {
+			t.Errorf("type = %s", m.Type)
+		}
+		if f, ok := m.Payload.(*flow.Flow); !ok || f.PlanContent != "" {
+			t.Errorf("payload = %#v", m.Payload)
+		}
+	default:
+		t.Error("no flow_updated broadcast")
+	}
+}
