@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { closeFlow } from '$lib/api'
-  import { STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
-  import type { Flow } from '$lib/types'
+  import { closeFlow, setTaskDifficulty } from '$lib/api'
+  import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
+  import type { Difficulty, Flow, FlowTask } from '$lib/types'
 
   let { flow, collapsed = false }: { flow: Flow; collapsed?: boolean } = $props()
 
@@ -18,6 +18,36 @@
 
   let progress = $derived(taskProgress(flow))
   let badge = $derived(flow.outcome ? (OUTCOME_LABELS[flow.outcome] ?? flow.outcome) : '')
+
+  const DIFFICULTIES = Object.keys(DIFFICULTY_LABELS) as Difficulty[]
+
+  let approved = $derived(!!flow.approval && !flow.approval.stale)
+  let editable = $derived(flow.status === 'running' && !approved)
+  let waiting = $derived(!!flow.plan_rel && !approved)
+
+  function levelOf(t: FlowTask): Difficulty {
+    return t.difficulty || 'normal'
+  }
+
+  function isDefault(t: FlowTask): boolean {
+    return !t.difficulty || t.difficulty_by === 'default'
+  }
+
+  function clock(ts: string): string {
+    const d = new Date(ts)
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  }
+
+  async function handleDifficulty(t: FlowTask, e: Event & { currentTarget: HTMLSelectElement }) {
+    const select = e.currentTarget
+    error = ''
+    try {
+      await setTaskDifficulty(flow.id, t.index, select.value as Difficulty)
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err)
+      select.value = levelOf(t)
+    }
+  }
 
   function fmt(ts: string): string {
     return new Date(ts).toLocaleString('sk-SK', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -74,9 +104,28 @@
             <span class="task-mark">{t.status === 'done' ? '✓' : '○'}</span>
             <span class="task-title">{t.index}. {t.title}</span>
             {#if t.commits}<code>{t.commits}</code>{/if}
+            {#if editable}
+              <select class="difficulty" aria-label="Náročnosť úlohy {t.index}" value={levelOf(t)} onchange={e => handleDifficulty(t, e)}>
+                {#each DIFFICULTIES as d}<option value={d}>{DIFFICULTY_LABELS[d]}</option>{/each}
+              </select>
+              {#if isDefault(t)}<span class="difficulty-note">bežná (predvolená)</span>{/if}
+            {:else}
+              <span class="difficulty-note">{isDefault(t) ? 'bežná (predvolená)' : DIFFICULTY_LABELS[levelOf(t)]}</span>
+            {/if}
+            {#if t.difficulty_by === 'plan' && t.difficulty_reason}<span class="difficulty-reason">{t.difficulty_reason}</span>{/if}
           </div>
         {/each}
       </div>
+    {/if}
+
+    {#if flow.approval && approved}
+      <div class="approval">Plán schválený {clock(flow.approval.at)} · {flow.approval.summary}</div>
+    {:else if waiting}
+      <div class="approval waiting">Čaká na schválenie: Vedenie zavolá flow_approve a Claude Code sa ťa opýta v termináli.</div>
+    {/if}
+
+    {#if flow.branch}
+      <div class="paths">Vetva {flow.branch}{flow.worktree ? ` · ${flow.worktree}` : ''}</div>
     {/if}
 
     {#if flow.design_rel || flow.design_path || flow.plan_rel || flow.plan_path}
@@ -133,6 +182,10 @@
   .task.done { color: #8b949e; }
   .task-mark { width: 12px; color: #3fb950; }
   .task-title { flex: 1; }
+  .difficulty { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px; font-size: 11px; padding: 1px 4px; }
+  .difficulty-note, .difficulty-reason { font-size: 11px; color: #8b949e; }
+  .approval { font-size: 12px; color: #3fb950; }
+  .approval.waiting { color: #d29922; }
   code { background: #21262d; padding: 1px 4px; border-radius: 4px; font-size: 11px; color: #8b949e; }
   .paths { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: #8b949e; }
 

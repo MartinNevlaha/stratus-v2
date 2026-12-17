@@ -160,11 +160,26 @@ export interface FlowHistoryEntry {
   reason: string
 }
 
+export type Difficulty = 'simple' | 'normal' | 'hard'
+
 export interface FlowTask {
   index: number
   title: string
   status: 'pending' | 'done'
   commits?: string
+  difficulty: Difficulty | ''
+  difficulty_reason?: string
+  difficulty_by: 'plan' | 'default' | 'používateľ' | ''
+}
+
+export interface FlowApproval {
+  at: string
+  by: string
+  summary: string
+  plan_rel: string
+  plan_sha: string
+  tasks: number
+  stale?: boolean
 }
 
 export interface Flow {
@@ -182,6 +197,9 @@ export interface Flow {
   plan_path?: string
   plan_rel?: string
   ledger_path?: string
+  branch?: string
+  worktree?: string
+  approval?: FlowApproval
   tasks: FlowTask[]
   rulings: string[]
   warnings: string[]

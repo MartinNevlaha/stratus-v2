@@ -1,5 +1,6 @@
 import type {
   Flow,
+  Difficulty,
   DashboardState,
   Event,
   SearchResult,
@@ -120,6 +121,8 @@ export const triggerVexorIndex = () => post<VexorIndexStatus>('/retrieve/vexor-i
 export const listFlows = (status: 'running' | 'done' | 'abandoned' | 'all' = 'running', limit = 20) =>
   get<{ flows: Flow[] }>('/flows', { status, limit: String(limit) })
 export const closeFlow = (id: string) => post<Flow>(`/flows/${encodeURIComponent(id)}/close`)
+export const setTaskDifficulty = (flowId: string, index: number, difficulty: Difficulty) =>
+  put<Flow>(`/flows/${encodeURIComponent(flowId)}/tasks/${index}/difficulty`, { difficulty })
 export const listWorkflows = () => get<WorkflowState[]>('/workflows')
 export const getWorkflowAgents = (id: string) =>
   get<WorkflowAgentsResponse>(`/workflows/${encodeURIComponent(id)}/agents`)

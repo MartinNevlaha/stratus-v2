@@ -1,4 +1,4 @@
-import type { Flow, FlowStepStatus } from './types'
+import type { Difficulty, Flow, FlowStepStatus } from './types'
 
 export const STEP_LABELS: Record<string, string> = {
   clarify: 'Ujasnenie',
@@ -6,6 +6,12 @@ export const STEP_LABELS: Record<string, string> = {
   plan: 'Plán',
   implement: 'Realizácia',
   finish: 'Zlúčenie',
+}
+
+export const DIFFICULTY_LABELS: Record<Difficulty, string> = {
+  simple: 'jednoduchá',
+  normal: 'bežná',
+  hard: 'náročná',
 }
 
 export function stepClass(status: FlowStepStatus): string {

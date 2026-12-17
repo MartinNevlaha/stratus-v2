@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { STEP_LABELS, stepClass, taskProgress } from './flow'
+import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from './flow'
 import type { Flow } from './types'
 
 const base = { tasks: [] } as unknown as Flow
@@ -37,5 +37,11 @@ describe('stepClass', () => {
     expect(stepClass('done')).toBe('done')
     expect(stepClass('skipped')).toBe('skipped')
     expect(stepClass('pending')).toBe('pending')
+  })
+})
+
+describe('DIFFICULTY_LABELS', () => {
+  it('should label every difficulty in Slovak', () => {
+    expect(DIFFICULTY_LABELS).toEqual({ simple: 'jednoduchá', normal: 'bežná', hard: 'náročná' })
   })
 })
