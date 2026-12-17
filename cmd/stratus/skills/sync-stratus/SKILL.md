@@ -269,7 +269,6 @@ Run /sync-stratus again to verify the updated installation.
 ```
 
 **Never touch:**
-- Coordinator skill files (`spec`, `bug`, `learn`, `spec-complex`)
 - `.stratus.json`, `.mcp.json`, `.claude/settings.json`, `.claude/skills/stratus/hooks/hooks.json`
 - Any file the user said 'n' or did not confirm
 
