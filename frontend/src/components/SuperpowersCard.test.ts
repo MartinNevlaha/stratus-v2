@@ -68,9 +68,14 @@ it('should name the marketplace that has the latest version', async () => {
   const { target, cleanup } = await render()
   try {
     await vi.waitFor(() => expect(target.textContent).toContain('Marketplace claude-plugins-official zatiaľ ponúka commit 22f0b46.'))
-    const text = target.textContent ?? ''
-    expect(text).toContain('Verziu 7.1.0 má marketplace obra/superpowers-marketplace:')
-    expect(target.querySelector('code')?.textContent).toBe('claude plugin marketplace add obra/superpowers-marketplace')
+    const note = target.querySelector('.note')
+    expect(note?.textContent).toContain('Verziu 7.1.0 má marketplace obra/superpowers-marketplace:')
+    expect([...(note?.querySelectorAll('code') ?? [])].map((c) => c.textContent)).toEqual([
+      'claude plugin marketplace add obra/superpowers-marketplace',
+      'claude plugin install superpowers@superpowers-marketplace',
+      'claude plugin uninstall superpowers@claude-plugins-official',
+    ])
+    expect(note?.textContent?.trim().endsWith('.')).toBe(true)
   } finally { await cleanup() }
 })
 

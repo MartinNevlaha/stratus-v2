@@ -5,6 +5,7 @@
   import type { SuperpowersInstall, SuperpowersStatus, SuperpowersUpdateEvent } from '$lib/types'
 
   const MARKETPLACE_ADD = 'claude plugin marketplace add obra/superpowers-marketplace'
+  const INSTALL = 'claude plugin install superpowers@superpowers-marketplace'
 
   let status = $state<SuperpowersStatus | null>(null)
   let loadError = $state<string | null>(null)
@@ -127,7 +128,9 @@
     {#each behind as [mkt, offers]}
       <div class="note" role="status">
         Marketplace {mkt} zatiaľ ponúka {offers || 'neznámu verziu'}.
-        Verziu {status.latest} má marketplace obra/superpowers-marketplace: <code>{MARKETPLACE_ADD}</code>
+        Verziu {status.latest} má marketplace obra/superpowers-marketplace: pridaj ho príkazom <code>{MARKETPLACE_ADD}</code>,
+        nainštaluj z neho Superpowers príkazom <code>{INSTALL}</code> a starú inštaláciu odstráň príkazom
+        <code>claude plugin uninstall superpowers@{mkt}</code>.
       </div>
     {/each}
   {/if}
