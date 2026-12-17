@@ -291,13 +291,22 @@
     // to Ctrl+Insert, Ctrl+Alt+C, and Ctrl+C-with-a-selection (the selection is
     // cleared afterwards so the next Ctrl+C reaches the shell as SIGINT).
     // Returning false stops xterm from forwarding the key to the shell.
+    // Shift+Insert and Ctrl+Shift+V also trigger the browser's own paste, which xterm
+    // sends bracketed through onData. Count native paste events: when one arrives while the
+    // clipboard read is pending, the browser already pasted and the read result is dropped;
+    // otherwise the text goes through term.paste (bracketed, LF turned into CR).
+    let nativePastes = 0
     const pasteFromClipboard = () => {
+      const before = nativePastes
       readClipboard().then((text) => {
-        if (text && canSend()) {
+        if (nativePastes !== before) return
+        if (text) {
           autoScroll = true
-          send('input', { id, data: text })
+          term.paste(text)
         }
-      }).catch(() => showCopyStatus('Paste failed'))
+      }).catch(() => {
+        if (nativePastes === before) showCopyStatus('Paste failed')
+      })
     }
 
     term.attachCustomKeyEventHandler((e) => {
@@ -334,6 +343,7 @@
     // Text paste falls through to xterm's native handler. Capture phase: xterm's
     // own paste listener stops propagation at its textarea, below this container.
     const onPaste = async (e: ClipboardEvent) => {
+      nativePastes++
       const items = e.clipboardData?.items
       if (!items) return
       for (const item of items) {

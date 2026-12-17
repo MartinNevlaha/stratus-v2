@@ -6,6 +6,8 @@ const xterm = vi.hoisted(() => ({
   instances: [] as Array<{
     writes: Array<{ data: string; cb?: () => void }>
     dataHandler: ((d: string) => void) | null
+    keyHandler: ((e: KeyboardEvent) => boolean) | null
+    pasted: string[]
   }>,
 }))
 
@@ -15,12 +17,15 @@ vi.mock('@xterm/xterm', () => ({
     cols = 80
     writes: Array<{ data: string; cb?: () => void }> = []
     dataHandler: ((d: string) => void) | null = null
+    keyHandler: ((e: KeyboardEvent) => boolean) | null = null
+    pasted: string[] = []
     constructor() { xterm.instances.push(this) }
     loadAddon() {}
     open() {}
     onData(fn: (d: string) => void) { this.dataHandler = fn }
     onSelectionChange() { return { dispose() {} } }
-    attachCustomKeyEventHandler() {}
+    attachCustomKeyEventHandler(fn: (e: KeyboardEvent) => boolean) { this.keyHandler = fn }
+    paste(text: string) { this.pasted.push(text) }
     write(data: string, cb?: () => void) { this.writes.push({ data, cb }) }
     writeln() {}
     scrollToBottom() {}
@@ -34,6 +39,9 @@ vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }))
 
 const api = vi.hoisted(() => ({ uploadTerminalFile: vi.fn() }))
 vi.mock('$lib/api', async (importOriginal) => ({ ...(await importOriginal<object>()), uploadTerminalFile: api.uploadTerminalFile }))
+
+const clip = vi.hoisted(() => ({ readClipboard: vi.fn() }))
+vi.mock('$lib/embed', async (importOriginal) => ({ ...(await importOriginal<object>()), readClipboard: clip.readClipboard }))
 
 import Terminal from './Terminal.svelte'
 
@@ -67,6 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
   api.uploadTerminalFile.mockReset()
+  clip.readClipboard.mockReset()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -302,6 +311,88 @@ it('should let a text paste reach xterm', async () => {
     expect(e.defaultPrevented).toBe(false)
     expect(api.uploadTerminalFile).not.toHaveBeenCalled()
     expect(ws.sentOfType('input')).toEqual([])
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+// A paste shortcut reads the clipboard itself, but the browser may also run a native paste for the
+// same key press; the text must reach the terminal once, whichever path wins.
+function pressPasteShortcut(term: { keyHandler: ((e: KeyboardEvent) => boolean) | null }) {
+  const e = new KeyboardEvent('keydown', { key: 'V', ctrlKey: true, shiftKey: true })
+  return term.keyHandler!(e)
+}
+
+function nativeTextPaste(target: HTMLElement) {
+  const e = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(e, 'clipboardData', { value: { items: [{ type: 'text/plain', getAsFile: () => null }] } })
+  target.querySelector('.terminal-container')!.dispatchEvent(e)
+}
+
+it('should not paste again through the shortcut when a native paste already ran', async () => {
+  const { target, app, ws, term } = setup()
+  try {
+    let read!: (text: string) => void
+    clip.readClipboard.mockReturnValueOnce(new Promise<string>((r) => { read = r }))
+    expect(pressPasteShortcut(term)).toBe(false)
+    nativeTextPaste(target)
+    read('hello')
+    await settle()
+    expect(term.pasted).toEqual([])
+    expect(ws.sentOfType('input')).toEqual([])
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should paste the clipboard text once through xterm when no native paste follows the shortcut', async () => {
+  const { app, ws, term } = setup()
+  try {
+    clip.readClipboard.mockResolvedValueOnce('hello\nworld')
+    pressPasteShortcut(term)
+    await vi.waitFor(() => expect(term.pasted).toEqual(['hello\nworld']))
+    expect(ws.sentOfType('input')).toEqual([])
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should not paste an empty clipboard', async () => {
+  const { app, term } = setup()
+  try {
+    clip.readClipboard.mockResolvedValueOnce('')
+    pressPasteShortcut(term)
+    await settle()
+    expect(term.pasted).toEqual([])
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should show Paste failed when the clipboard read fails and no native paste ran', async () => {
+  const { target, app, term } = setup()
+  try {
+    clip.readClipboard.mockRejectedValueOnce(new Error('denied'))
+    pressPasteShortcut(term)
+    await settle()
+    flushSync()
+    expect(target.textContent).toContain('Paste failed')
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should not show Paste failed when the clipboard read fails after a native paste', async () => {
+  const { target, app, term } = setup()
+  try {
+    let fail!: (e: Error) => void
+    clip.readClipboard.mockReturnValueOnce(new Promise<string>((_, rej) => { fail = rej }))
+    pressPasteShortcut(term)
+    nativeTextPaste(target)
+    fail(new Error('denied'))
+    await settle()
+    flushSync()
+    expect(target.textContent).not.toContain('Paste failed')
   } finally {
     await unmount(app as never)
   }
