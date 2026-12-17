@@ -220,3 +220,18 @@ it('should show no branch line when the branch is unknown', async () => {
     expect(target.textContent).not.toContain('Vetva')
   } finally { await cleanup() }
 })
+
+it('should list the kinds granted until the flow ends', async () => {
+  const grant = { at: '2026-12-17T10:00:00Z', by: 'používateľ' }
+  const { target, cleanup } = await render({ ...flow, release_grants: { deploy: grant, push: grant } } as Flow)
+  try {
+    expect(target.querySelector('.grant')?.textContent?.trim()).toBe('Povolené do konca flow: push, nasadenie')
+  } finally { await cleanup() }
+})
+
+it('should show no grant line when nothing was granted', async () => {
+  const { target, cleanup } = await render(flow)
+  try {
+    expect(target.textContent).not.toContain('Povolené do konca flow')
+  } finally { await cleanup() }
+})

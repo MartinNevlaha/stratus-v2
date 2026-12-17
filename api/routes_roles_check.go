@@ -13,12 +13,15 @@ import (
 // maxRoleLaunches is how many allowed launches of role agents the server remembers.
 const maxRoleLaunches = 500
 
-// RoleLaunch is an allowed launch of a role agent, as the check saw it.
+// RoleLaunch is an allowed launch of a role agent, as the check saw it. AgentID is the
+// agent whose start event it was linked to, empty until then.
 type RoleLaunch struct {
 	SessionID  string          `json:"session_id"`
 	ToolUseID  string          `json:"tool_use_id"`
+	AgentID    string          `json:"agent_id,omitempty"`
 	Role       roles.Role      `json:"role"`
 	Tasks      []int           `json:"tasks,omitempty"`
+	Final      bool            `json:"final,omitempty"`
 	Difficulty flow.Difficulty `json:"difficulty"`
 	Model      string          `json:"model"`
 	Effort     string          `json:"effort"`
@@ -75,7 +78,7 @@ func (s *Server) handleRolesCheck(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.recordRoleLaunch(RoleLaunch{SessionID: req.SessionID, ToolUseID: req.ToolUseID, Role: role, Tasks: v.Tasks,
-		Difficulty: v.Difficulty, Model: req.Model, Effort: req.Effort, Raised: v.Raised, At: time.Now()})
+		Final: v.Final, Difficulty: v.Difficulty, Model: req.Model, Effort: req.Effort, Raised: v.Raised, At: time.Now()})
 	json200(w, map[string]any{"allow": true, "reason": ""})
 }
 
@@ -87,4 +90,47 @@ func (s *Server) recordRoleLaunch(l RoleLaunch) {
 	if n := len(s.roleLaunches) - maxRoleLaunches; n > 0 {
 		s.roleLaunches = append([]RoleLaunch(nil), s.roleLaunches[n:]...)
 	}
+}
+
+// linkRoleLaunch links the oldest unlinked launch of the session's role to the agent that
+// started. Agents that are not role agents link nothing.
+func (s *Server) linkRoleLaunch(sessionID, agentType, agentID string) {
+	role, ok := roles.RoleForAgent(agentType)
+	if !ok {
+		return
+	}
+	s.roleLaunchesMu.Lock()
+	defer s.roleLaunchesMu.Unlock()
+	for i := range s.roleLaunches {
+		if l := &s.roleLaunches[i]; l.AgentID == "" && l.SessionID == sessionID && l.Role == role {
+			l.AgentID = agentID
+			return
+		}
+	}
+}
+
+// agentRole is what an agent row shows of the role launch linked to the agent.
+type agentRole struct {
+	Role       roles.Role      `json:"role"`
+	RoleLabel  string          `json:"role_label"`
+	Tasks      []int           `json:"tasks,omitempty"`
+	Final      bool            `json:"final,omitempty"`
+	Difficulty flow.Difficulty `json:"difficulty"`
+	Model      string          `json:"model"`
+	Effort     string          `json:"effort,omitempty"`
+	Raised     string          `json:"raised,omitempty"`
+}
+
+// agentRoles returns the role of every agent a launch is linked to, by agent id.
+func (s *Server) agentRoles() map[string]*agentRole {
+	s.roleLaunchesMu.Lock()
+	defer s.roleLaunchesMu.Unlock()
+	out := map[string]*agentRole{}
+	for _, l := range s.roleLaunches {
+		if l.AgentID != "" {
+			out[l.AgentID] = &agentRole{Role: l.Role, RoleLabel: l.Role.Label(), Tasks: l.Tasks, Final: l.Final,
+				Difficulty: l.Difficulty, Model: l.Model, Effort: l.Effort, Raised: l.Raised}
+		}
+	}
+	return out
 }

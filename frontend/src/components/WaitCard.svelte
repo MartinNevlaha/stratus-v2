@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { answerWait, releaseWait } from '$lib/api'
+  import { answerWait, decideWait, grantRelease, releaseWait } from '$lib/api'
   import { messageOf } from '$lib/apiMessage'
+  import { releaseKindsText, releaseLabel } from '$lib/flow'
+  import { pushToast, refreshDashboard } from '$lib/store'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
   import type { Wait } from '$lib/types'
 
@@ -19,6 +21,15 @@
   // One single-select question: clicking an option answers at once.
   let oneClick = $derived(questions.length === 1 && !questions[0].multiSelect)
   let header = $derived(wait.flow_title || `Relácia ${wait.session_id.slice(0, 8)}`)
+  let title = $derived(wait.kind === 'release' ? `${header}: ${releaseKindsText(wait.release_kinds)} v režime bez povolení` : header)
+
+  // A release wait ends without a decision when its hold times out or no window is left; a
+  // decision that arrives later finds it no longer held.
+  let decideEnded = $state(false)
+  let releaseEnded = $derived(wait.kind === 'release' && (wait.state !== 'held' || decideEnded))
+  // A permission request for a release command can let the rest of the flow's commands of its kind through.
+  let canGrant = $derived(wait.kind === 'permission' && !!wait.release_kind && !!wait.flow_id)
+  let granted = $state(false)
 
   function choiceOf(i: number): Choice {
     return choices[i] ?? { picked: [], other: false, otherText: '' }
@@ -65,11 +76,38 @@
   }
 
   const release = () => run(() => releaseWait(wait.id))
+
+  const ONCE_ONLY = 'Povolené raz; povolenie do konca flow sa neuložilo, flow už skončil.'
+
+  async function decide(decision: 'once' | 'flow' | 'deny') {
+    busy = true
+    error = ''
+    try {
+      await decideWait(wait.id, decision)
+      // Stay busy, like run: the card goes away with the next refresh.
+    } catch (e) {
+      const msg = messageOf(e)
+      if (msg.startsWith('wait is not held')) {
+        decideEnded = true
+        refreshDashboard()
+      } else if (msg.startsWith('the command is allowed once; the flow grant was not saved')) {
+        // The command went through once, so the card stays busy; the toast outlives the card.
+        error = ONCE_ONLY
+        pushToast('warn', ONCE_ONLY)
+      } else {
+        error = msg
+        busy = false
+      }
+    }
+  }
+
+  // Only offered when canGrant, so the flow and the kind are set.
+  const grant = () => run(async () => { await grantRelease(wait.flow_id!, wait.release_kind!); granted = true })
 </script>
 
-<div class="wait-card">
+<div class="wait-card" class:ended={releaseEnded}>
   <div class="wait-header">
-    <span class="wait-who">{header}</span>
+    <span class="wait-who">{title}</span>
     {#if wait.terminal_id}
       <button class="link" onclick={() => { terminalFocus.id = wait.terminal_id ?? null }}>Otvoriť terminál</button>
     {/if}
@@ -78,7 +116,34 @@
   {#if wait.kind === 'permission'}
     <div class="wait-tool">Povolenie: {wait.tool_name}</div>
     {#if wait.detail}<code>{wait.detail}</code>{/if}
-    <div class="note">Povoľuje sa v termináli.</div>
+    {#if canGrant}
+      {#if granted}
+        <div class="granted">Povolené do konca flow</div>
+      {:else}
+        <div class="actions">
+          <button class="send" disabled={busy} onclick={grant}>Povoliť do konca flow</button>
+        </div>
+      {/if}
+      <div class="note">Túto žiadosť povoľ v termináli; ďalšie pôjdu bez pýtania.</div>
+    {:else}
+      <div class="note">Povoľuje sa v termináli.</div>
+    {/if}
+  {:else if wait.kind === 'release'}
+    {#if wait.command}<code>{wait.command}</code>{/if}
+    {#if releaseEnded}
+      <div class="note">Žiadosť už skončila.</div>
+    {:else}
+      <div class="actions">
+        <button class="send" disabled={busy} onclick={() => decide('once')}>Povoliť raz</button>
+        {#if wait.flow_id}
+          <button class="send" disabled={busy} onclick={() => decide('flow')}>Povoliť do konca flow</button>
+        {/if}
+        <button class="deny" disabled={busy} onclick={() => decide('deny')}>Zamietnuť</button>
+      </div>
+      {#if wait.flow_id && (wait.release_kinds?.length ?? 0) > 1}
+        <div class="hint">Do konca flow sa povolí: {releaseLabel(wait.release_kind ?? '')}</div>
+      {/if}
+    {/if}
   {:else}
     {#each questions as q, i (i)}
       {@const c = choiceOf(i)}
@@ -150,7 +215,11 @@
   .chip { font-size: 11px; padding: 1px 8px; border-radius: 12px; background: #21262d; color: #8b949e; }
   .option { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; background: #21262d; border: 1px solid #30363d; border-radius: 6px; padding: 6px 10px; color: #c9d1d9; cursor: pointer; font-size: 13px; }
   .option:hover:not(:disabled) { border-color: #58a6ff; }
-  .option:disabled, .send:disabled, .link:disabled { opacity: 0.5; cursor: default; }
+  .option:disabled, .send:disabled, .deny:disabled, .link:disabled { opacity: 0.5; cursor: default; }
+  .wait-card.ended { border-color: #30363d; opacity: 0.6; }
+  .deny { padding: 5px 12px; border: 1px solid #f85149; border-radius: 6px; background: none; color: #f85149; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .hint { font-size: 12px; color: #8b949e; }
+  .granted { font-size: 13px; color: #3fb950; }
   .choice { display: flex; align-items: baseline; gap: 6px; font-size: 13px; color: #c9d1d9; }
   .o-label { font-weight: 600; }
   .o-desc { font-size: 12px; color: #8b949e; font-weight: 400; }

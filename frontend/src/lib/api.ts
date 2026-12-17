@@ -1,6 +1,7 @@
 import type {
   Flow,
   Difficulty,
+  ReleaseKind,
   DashboardState,
   Event,
   SearchResult,
@@ -127,6 +128,13 @@ export const closeFlow = (id: string) => post<Flow>(`/flows/${encodeURIComponent
 export const answerWait = (id: string, answers: Record<string, string>) =>
   post<unknown>(`/waits/${encodeURIComponent(id)}/answer`, { answers })
 export const releaseWait = (id: string) => post<unknown>(`/waits/${encodeURIComponent(id)}/release`)
+export const decideWait = (id: string, decision: 'once' | 'flow' | 'deny') =>
+  post<unknown>(`/waits/${encodeURIComponent(id)}/decide`, { decision })
+export const grantRelease = (flowId: string, kind: ReleaseKind) =>
+  post<Flow>(`/flows/${encodeURIComponent(flowId)}/release-grant`, { kind })
+export const getReleaseConfig = () => get<{ deploy_commands: string[] }>('/config/release')
+export const updateReleaseConfig = (c: { deploy_commands: string[] }) =>
+  put<{ deploy_commands: string[] }>('/config/release', c)
 export const getQuestionsConfig = () => get<{ wait_seconds: number }>('/config/questions')
 export const updateQuestionsConfig = (c: { wait_seconds: number }) =>
   put<{ wait_seconds: number }>('/config/questions', c)

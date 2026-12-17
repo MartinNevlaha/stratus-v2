@@ -95,6 +95,11 @@ func (s *Server) handleWorkflowAgentEvent(w http.ResponseWriter, r *http.Request
 		jsonErr(w, http.StatusBadRequest, "agent_id is required")
 		return
 	}
+	if in.Event == "start" {
+		// Before the owner lookup: a launch in a session without a flow must not be left
+		// for a later agent of the same role.
+		s.linkRoleLaunch(in.SessionID, in.AgentType, in.AgentID)
+	}
 	wf := s.agentOwnerForSession(in.SessionID)
 	if wf == nil {
 		json200(w, map[string]any{"recorded": false})
@@ -223,10 +228,11 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	status, agentType := queryStr(r, "status"), queryStr(r, "type")
 	type row struct {
-		db.WorkflowAgent
+		agentRow
 		WorkflowTitle string `json:"workflow_title"`
 		Idle          bool   `json:"idle"`
 	}
+	linked := s.agentRoles()
 	rows := []row{}
 	for _, wf := range owners {
 		agents, err := s.db.ListWorkflowAgents(wf.ID)
@@ -250,7 +256,7 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 			case (status == "done" || status == "failed") && a.Status != status:
 				continue
 			}
-			rows = append(rows, row{WorkflowAgent: a, WorkflowTitle: wf.Title, Idle: idle})
+			rows = append(rows, row{agentRow: agentRow{a, linked[a.ID]}, WorkflowTitle: wf.Title, Idle: idle})
 		}
 	}
 	json200(w, map[string]any{"agents": rows})
@@ -279,7 +285,18 @@ func (s *Server) handleListWorkflowAgents(w http.ResponseWriter, r *http.Request
 		jsonErr(w, http.StatusInternalServerError, "list agents failed")
 		return
 	}
-	json200(w, map[string]any{"agents": agents, "conflicts": fileConflicts(agents)})
+	linked := s.agentRoles()
+	rows := make([]agentRow, len(agents))
+	for i, a := range agents {
+		rows[i] = agentRow{a, linked[a.ID]}
+	}
+	json200(w, map[string]any{"agents": rows, "conflicts": fileConflicts(agents)})
+}
+
+// agentRow is an agent with the role launch linked to it; agents without one have no role fields.
+type agentRow struct {
+	db.WorkflowAgent
+	*agentRole
 }
 
 func (s *Server) handleListWorkflowLogs(w http.ResponseWriter, r *http.Request) {

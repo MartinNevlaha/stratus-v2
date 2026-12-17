@@ -79,6 +79,15 @@ export interface WorkflowAgent {
   suggestion: number
   tokens_in: number
   tokens_out: number
+  // The role launch linked to the agent; absent for agents that are not role agents.
+  role?: string
+  role_label?: string
+  tasks?: number[]
+  final?: boolean
+  difficulty?: Difficulty
+  model?: string
+  effort?: string
+  raised?: string
 }
 
 export interface TranscriptStep {
@@ -182,6 +191,14 @@ export interface FlowApproval {
   stale?: boolean
 }
 
+// What rule 3 asks the user about.
+export type ReleaseKind = 'push' | 'merge-main' | 'pr-merge' | 'deploy'
+
+export interface FlowGrant {
+  at: string
+  by: string
+}
+
 export interface Flow {
   id: string
   title: string
@@ -200,6 +217,7 @@ export interface Flow {
   branch?: string
   worktree?: string
   approval?: FlowApproval
+  release_grants?: Partial<Record<ReleaseKind, FlowGrant>>
   tasks: FlowTask[]
   rulings: string[]
   warnings: string[]
@@ -221,10 +239,11 @@ export interface WaitQuestion {
   multiSelect: boolean
 }
 
-// Something Claude waits for: a question held for the window, or a permission request.
+// Something Claude waits for: a question held for the window, a permission request, or a
+// release command held for the user's decision (rule 3).
 export interface Wait {
   id: string
-  kind: 'question' | 'permission'
+  kind: 'question' | 'permission' | 'release'
   session_id: string
   agent_id?: string
   terminal_id?: string
@@ -235,6 +254,10 @@ export interface Wait {
   state: 'held' | 'terminal'
   created_at: string
   questions?: WaitQuestion[]
+  // A permission request for a release command: its kind. A release wait: the kind a flow decision grants.
+  release_kind?: ReleaseKind
+  release_kinds?: ReleaseKind[] // a release wait: every kind of its command
+  command?: string // a release wait: the held command
 }
 
 export interface DashboardState {

@@ -140,13 +140,14 @@ type Launch struct {
 }
 
 // Verdict is the answer of Check. On a launch that passed the marker checks, Tasks,
-// Difficulty (after a raise), From (before it) and Model and Effort (what the
-// table expects) say what was found; Raised is the reason of a raise that took
+// Final, Difficulty (after a raise), From (before it) and Model and Effort (what
+// the table expects) say what was found; Raised is the reason of a raise that took
 // effect, empty when the level did not change.
 type Verdict struct {
 	Allow            bool
 	Reason           string
 	Tasks            []int
+	Final            bool
 	Difficulty, From flow.Difficulty
 	Raised           string
 	Model, Effort    string
@@ -204,7 +205,7 @@ func Check(t Table, in Launch, fv FlowView) Verdict {
 		}
 		d = m.Difficulty
 	}
-	v := Verdict{Tasks: m.Tasks, Difficulty: d, From: d}
+	v := Verdict{Tasks: m.Tasks, Final: m.Final, Difficulty: d, From: d}
 	if m.Raise != "" && d != flow.Hard {
 		v.Difficulty, v.Raised = difficultyOrder[rank(d)+1], m.Raise
 	}

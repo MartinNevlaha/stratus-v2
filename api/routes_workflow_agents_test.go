@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -322,5 +323,104 @@ func TestHandleListAllAgents_IncludesAgentsOfRunningFlows(t *testing.T) {
 	f, _ := s.flows.Get(id)
 	if a := out.Agents[0]; a.WorkflowID != id || a.WorkflowTitle != f.Title {
 		t.Errorf("agent = %+v, want flow %s %q", a, id, f.Title)
+	}
+}
+
+// listAgentRows reads GET /api/workflow-agents and the flow's own agent list, keyed by agent id.
+func listAgentRows(t *testing.T, s *Server, flowID string) (all, own map[string]map[string]any) {
+	t.Helper()
+	read := func(w *httptest.ResponseRecorder) map[string]map[string]any {
+		var out struct {
+			Agents []map[string]any `json:"agents"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", w.Body.String(), err)
+		}
+		rows := map[string]map[string]any{}
+		for _, a := range out.Agents {
+			rows[a["id"].(string)] = a
+		}
+		return rows
+	}
+	w := httptest.NewRecorder()
+	s.handleListAllAgents(w, httptest.NewRequest("GET", "/api/workflow-agents", nil))
+	all = read(w)
+	req := httptest.NewRequest("GET", "/api/workflows/"+flowID+"/agents", nil)
+	req.SetPathValue("id", flowID)
+	w = httptest.NewRecorder()
+	s.handleListWorkflowAgents(w, req)
+	return all, read(w)
+}
+
+func TestAgentList_ShowsLinkedRole(t *testing.T) {
+	s, h, f := rolesCheckServer(t)
+	if a := doCheck(t, h, checkBody("implementacia", "sonnet", "high", "Stratus: task 1; raise: BLOCKED twice")); !a.Allow {
+		t.Fatalf("answer = %+v", a)
+	}
+	if w := postAgentEvent(t, s, `{"event":"start","session_id":"s1","agent_id":"ag1","agent_type":"implementacia"}`); w.Code != http.StatusOK {
+		t.Fatalf("start = %d %s", w.Code, w.Body.String())
+	}
+	all, own := listAgentRows(t, s, f.ID)
+	for name, rows := range map[string]map[string]map[string]any{"workflow-agents": all, "flow agents": own} {
+		row := rows["ag1"]
+		if row == nil {
+			t.Fatalf("%s: no row for ag1: %+v", name, rows)
+		}
+		want := map[string]any{"role": "implement", "role_label": "Implementácia", "difficulty": "hard",
+			"model": "sonnet", "effort": "high", "raised": "BLOCKED twice", "tasks": []any{float64(1)}}
+		for k, v := range want {
+			if !reflect.DeepEqual(row[k], v) {
+				t.Errorf("%s: %s = %#v, want %#v", name, k, row[k], v)
+			}
+		}
+		if _, ok := row["final"]; ok {
+			t.Errorf("%s: final = %v, want absent", name, row["final"])
+		}
+	}
+	if l := s.roleLaunches[0]; l.AgentID != "ag1" {
+		t.Errorf("launch agent = %q, want ag1", l.AgentID)
+	}
+}
+
+func TestAgentList_LinksOldestUnlinkedLaunchOfSessionAndRole(t *testing.T) {
+	s, h, f := rolesCheckServer(t)
+	other := strings.Replace(checkBody("kontrola", "opus", "low", "Stratus: difficulty simple"), `"s1"`, `"other"`, 1)
+	for _, body := range []string{
+		other,
+		checkBody("kontrola", "opus", "high", "Stratus: final"),
+		checkBody("kontrola", "opus", "medium", "Stratus: task 2"),
+		checkBody("implementacia", "sonnet", "medium", "Stratus: task 1"),
+	} {
+		if a := doCheck(t, h, body); !a.Allow {
+			t.Fatalf("answer = %+v for %s", a, body)
+		}
+	}
+	for _, body := range []string{
+		`{"event":"start","session_id":"s1","agent_id":"k1","agent_type":"kontrola"}`,
+		`{"event":"start","session_id":"s1","agent_id":"i1","agent_type":"implementacia"}`,
+		`{"event":"start","session_id":"s1","agent_id":"k2","agent_type":"kontrola"}`,
+		`{"event":"start","session_id":"s1","agent_id":"g1","agent_type":"general-purpose"}`,
+	} {
+		if w := postAgentEvent(t, s, body); w.Code != http.StatusOK {
+			t.Fatalf("%s -> %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	all, _ := listAgentRows(t, s, f.ID)
+	if k1 := all["k1"]; k1["final"] != true || k1["difficulty"] != "hard" || k1["effort"] != "high" || k1["tasks"] != nil {
+		t.Errorf("k1 = %+v, want the final review", k1)
+	}
+	if k2 := all["k2"]; !reflect.DeepEqual(k2["tasks"], []any{float64(2)}) || k2["difficulty"] != "normal" || k2["role_label"] != "Kontrola" {
+		t.Errorf("k2 = %+v, want the review of task 2", k2)
+	}
+	if i1 := all["i1"]; i1["role"] != "implement" || !reflect.DeepEqual(i1["tasks"], []any{float64(1)}) {
+		t.Errorf("i1 = %+v, want implementation of task 1", i1)
+	}
+	for _, k := range []string{"role", "role_label", "tasks", "difficulty", "model", "effort", "raised", "final"} {
+		if v, ok := all["g1"][k]; ok {
+			t.Errorf("g1 has %s = %v; a non-role agent has no launch", k, v)
+		}
+	}
+	if s.roleLaunches[0].AgentID != "" {
+		t.Errorf("the launch of session other was linked to %q", s.roleLaunches[0].AgentID)
 	}
 }

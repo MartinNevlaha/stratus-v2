@@ -182,7 +182,7 @@ func TestCheck_FinalIsHard(t *testing.T) {
 	if v.Allow || v.Difficulty != flow.Hard || v.Reason != want {
 		t.Errorf("verdict = %+v", v)
 	}
-	if v := Check(Default(), Launch{Role: Review, Model: "opus", Effort: "high", Prompt: "Stratus: final"}, FlowView{}); !v.Allow {
+	if v := Check(Default(), Launch{Role: Review, Model: "opus", Effort: "high", Prompt: "Stratus: final"}, FlowView{}); !v.Allow || !v.Final {
 		t.Errorf("final without a flow = %+v", v)
 	}
 }

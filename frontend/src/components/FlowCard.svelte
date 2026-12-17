@@ -1,6 +1,6 @@
 <script lang="ts">
   import { closeFlow, setTaskDifficulty } from '$lib/api'
-  import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
+  import { DIFFICULTY_LABELS, STEP_LABELS, grantedLabels, stepClass, taskProgress } from '$lib/flow'
   import type { Difficulty, Flow, FlowTask } from '$lib/types'
 
   let { flow, collapsed = false }: { flow: Flow; collapsed?: boolean } = $props()
@@ -24,6 +24,7 @@
   let approved = $derived(!!flow.approval && !flow.approval.stale)
   let editable = $derived(flow.status === 'running' && !approved)
   let waiting = $derived(!!flow.plan_rel && !approved)
+  let granted = $derived(grantedLabels(flow))
 
   function levelOf(t: FlowTask): Difficulty {
     return t.difficulty || 'normal'
@@ -124,6 +125,10 @@
       <div class="approval waiting">Čaká na schválenie: Vedenie zavolá flow_approve a Claude Code sa ťa opýta v termináli.</div>
     {/if}
 
+    {#if granted.length}
+      <div class="grant">Povolené do konca flow: {granted.join(', ')}</div>
+    {/if}
+
     {#if flow.branch}
       <div class="paths">Vetva {flow.branch}{flow.worktree ? ` · ${flow.worktree}` : ''}</div>
     {/if}
@@ -186,6 +191,7 @@
   .difficulty-note, .difficulty-reason { font-size: 11px; color: #8b949e; }
   .approval { font-size: 12px; color: #3fb950; }
   .approval.waiting { color: #d29922; }
+  .grant { font-size: 12px; color: #d29922; }
   code { background: #21262d; padding: 1px 4px; border-radius: 4px; font-size: 11px; color: #8b949e; }
   .paths { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: #8b949e; }
 
