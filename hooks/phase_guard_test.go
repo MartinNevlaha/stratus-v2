@@ -547,6 +547,15 @@ func TestPhaseGuard_KontrolaBashWriteProbes(t *testing.T) {
 		"git branch -d x", "git branch --delete x", "git update-ref refs/heads/x HEAD", "git tag -d v1",
 		"git worktree remove x", "git update-index --assume-unchanged f", "git read-tree HEAD",
 		"git --no-pager stash", "git stash -u", "unzip a.zip", "unzip -d out a.zip",
+		// a stash a line break or comment cannot hide
+		"git stash\ngo test ./...", "go test ./...\ngit stash\ngo test ./...", "git stash # x", "git stash\r\nls",
+		"git stash push -m x", "git stash pop",
+		// creating a tag, changing a branch's upstream
+		"git tag v1", "git tag -- v1 HEAD", "git branch -u origin/x", "git branch --set-upstream-to=origin/x",
+		"git branch --unset-upstream",
+		// a hard verb after a prefix is still in command position
+		"sudo unlink f", "FOO=1 shred f", "cd sub && unlink f", "echo x | xargs unlink", "\\unlink f", "$(unlink f)",
+		"if git branch -D x; then ls; fi",
 	}
 	for _, cmd := range denied {
 		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "kontrola", Cwd: root, ToolInput: map[string]any{"command": cmd}})
@@ -569,6 +578,10 @@ func TestPhaseGuard_KontrolaBashWriteProbes(t *testing.T) {
 		"git --no-pager log --grep add", "git log --grep=checkout", "go test ./... | tee /dev/null", "unzip -l a.zip",
 		"git branch", "git branch -a", "git branch --list 'v*'", "git tag -l", "git worktree list",
 		"find . -name '*.go' -print",
+		// a hard verb as an argument or a help request, a tag listing
+		"grep -rn unlink .", "echo shred", "git update-index --help", "git branch --help", "git tag", "git tag -l",
+		"git tag --list", "git tag --contains abc123", "git tag -l 'v*'", "git tag --points-at HEAD",
+		"git tag --sort=-creatordate", "git stash list", "git stash show -p", "git stash list | head",
 	}
 	for _, cmd := range allowed {
 		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "kontrola", Cwd: root, ToolInput: map[string]any{"command": cmd}})
@@ -649,6 +662,14 @@ func TestPhaseGuard_DiagnostikaBashWriteProbes(t *testing.T) {
 		{"cd " + root + " && echo x > f", worktree, false},
 		{"cd && git checkout .", worktree, false},
 		{"pushd " + root + "; gofmt -w a.go", worktree, false},
+		{"cd -P " + root + " && git checkout -- f", worktree, false},
+		{"cd -- " + root + " && git checkout -- f", worktree, false},
+		{"cd -L -- " + root + " && git checkout -- f", worktree, false},
+		{"\\cd " + root + " && git checkout -- f", worktree, false},
+		{"cd -e -@ " + root + " && git checkout -- f", worktree, false},
+		{"cd -P && git checkout -- f", worktree, false},
+		{"cd -P sub && git checkout -- f", worktree, true},
+		{"cd -- sub && git checkout -- f", worktree, true},
 		{"cd sub && git checkout -- f", worktree, true},
 		{"cd " + worktree + " && gofmt -w a.go", root, false},
 		{"cd " + root + " && git log --oneline", worktree, true},

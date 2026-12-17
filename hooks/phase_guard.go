@@ -259,10 +259,8 @@ func roleBashAllowed(event HookEvent, inside func(path string) bool) bool {
 	if hasWriteVerb(strings.ToLower(view)) {
 		return false
 	}
-	for _, re := range roleHardVerbRes {
-		if re.MatchString(view) {
-			return false
-		}
+	if roleHardVerb(view) {
+		return false
 	}
 	soft := hasSoftWriteVerb(view)
 	if !wrote && !soft {
@@ -324,7 +322,8 @@ func writeArgsInside(command, cwd, root string, inside func(path string) bool) b
 }
 
 // cdRe finds a cd or pushd and its target (empty when it has none: it goes home).
-var cdRe = regexp.MustCompile(`(?:^|[\s;&|(])(?:cd|pushd)(?:\s+("[^"]*"|'[^']*'|[^\s;&|)]+))?`)
+// A backslash before the name (`\cd`) and options or `--` before the target are skipped.
+var cdRe = regexp.MustCompile(`(?:^|[\s;&|(])\\?(?:cd|pushd)(?:\s+-[A-Za-z@]+)*(?:\s+--)?(?:\s+("[^"]*"|'[^']*'|[^\s;&|)]+))?`)
 
 // cdInside reports whether every cd or pushd in a command that writes stays in the worktree: a
 // later relative write would otherwise land wherever it went.
@@ -357,9 +356,7 @@ func underRoot(path, root string) bool {
 // change the working tree, formatters in write mode, installers and downloads. They are matched
 // on the original case, since flags like -O and -o differ.
 var softWriteVerbRes = []*regexp.Regexp{
-	regexp.MustCompile(gitPrefix + `(?:(?:checkout|restore|clean|apply|am|revert|switch|pull)(?:\s|$)` +
-		// `git stash list` and `git stash show` only read
-		`|stash(?:\s+(?:push|pop|apply|drop|clear|save|branch|create|store)\b|\s+-\S+|\s*(?:$|[;&|)])))`),
+	regexp.MustCompile(gitPrefix + `(?:checkout|restore|clean|apply|am|revert|switch|pull)(?:\s|$)`),
 	regexp.MustCompile(`\b(?:gofmt|goimports)\b[^;&|]*\s-w\b`),
 	regexp.MustCompile(`\bgo\s+(?:fmt|generate|get)\b`),
 	regexp.MustCompile(`\bgo\s+mod\s+(?:tidy|vendor)\b`),
@@ -376,15 +373,90 @@ var softWriteVerbRes = []*regexp.Regexp{
 	regexp.MustCompile(`\bsed\b[^;&|]*\s(?:-[a-zA-Z]*i\S*|--in-place\S*)(?:\s|$)`),
 }
 
+// cmdPos matches where a command starts: the start of a segment, after `$(`, a backtick or a
+// brace, past environment assignments, sudo-like prefixes and shell keywords, and an optional
+// backslash. Verbs matched here are not mistaken for an argument (`grep unlink .`).
+const cmdPos = "(?:^|[;&|(`{\n])\\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\\S*|" +
+	"(?:sudo|env|nice|nohup|time|command|exec|builtin|xargs|if|then|else|elif|do|while|until|!)(?:\\s+-\\S+)*)\\s+)*\\\\?"
+
 // roleHardVerbRes match commands that delete files or change the repository's refs and index.
 // Both roles are refused them everywhere: refs are shared with the project's checkout.
 var roleHardVerbRes = []*regexp.Regexp{
-	regexp.MustCompile(`\bfind\b[^;&|]*\s-(?:delete|fprint\w*|fls)\b`),
-	regexp.MustCompile(`(?:^|[\s;&|(])(?:unlink|shred)(?:\s|$)`),
-	regexp.MustCompile(gitPrefix + `branch\b[^;&|]*\s(?:-[a-zA-Z]*[fdDmMcC][a-zA-Z]*|--(?:force|delete|move|copy))(?:\s|=|$)`),
-	regexp.MustCompile(gitPrefix + `tag\b[^;&|]*\s(?:-[a-zA-Z]*[dfasmu][a-zA-Z]*|--(?:delete|force|annotate|sign|message))(?:\s|=|$)`),
-	regexp.MustCompile(gitPrefix + `worktree\s+(?:remove|prune|move|lock|unlock|repair)(?:\s|$)`),
-	regexp.MustCompile(gitPrefix + `(?:update-ref|update-index|read-tree|symbolic-ref)(?:\s|$)`),
+	regexp.MustCompile(cmdPos + `find\b[^;&|]*\s-(?:delete|fprint\w*|fls)\b`),
+	regexp.MustCompile(cmdPos + `(?:unlink|shred)(?:\s|$)`),
+	regexp.MustCompile(cmdPos + gitPrefix + `branch\b[^;&|]*\s(?:-[a-zA-Z]*[fdDmMcCu][a-zA-Z]*|` +
+		`--(?:force|delete|move|copy|set-upstream-to|unset-upstream|edit-description))(?:\s|=|$)`),
+	regexp.MustCompile(cmdPos + gitPrefix + `tag\b[^;&|]*\s(?:-[a-zA-Z]*[dfasmu][a-zA-Z]*|--(?:delete|force|annotate|sign|message))(?:\s|=|$)`),
+	regexp.MustCompile(cmdPos + gitPrefix + `worktree\s+(?:remove|prune|move|lock|unlock|repair)(?:\s|$)`),
+	regexp.MustCompile(cmdPos + gitPrefix + `(?:update-ref|update-index|read-tree|symbolic-ref)(?:\s|$)`),
+}
+
+var gitTagRe = regexp.MustCompile(cmdPos + gitPrefix + `tag(?:\s+([^;&|\n]*)|$)`)
+
+// tagListFlags make `git tag` a listing: its positional arguments are patterns or commits.
+var tagListFlags = map[string]bool{
+	"-l": true, "--list": true, "-v": true, "--verify": true, "--contains": true, "--no-contains": true,
+	"--points-at": true, "--merged": true, "--no-merged": true, "--column": true, "--no-column": true,
+}
+
+// gitTagCreates reports whether the segment runs `git tag <name>`: a positional argument and no
+// listing flag.
+func gitTagCreates(seg string) bool {
+	for _, m := range gitTagRe.FindAllStringSubmatch(seg, -1) {
+		listing, positional := false, false
+		for _, arg := range strings.Fields(m[1]) {
+			switch {
+			case tagListFlags[arg] || strings.HasPrefix(arg, "--sort") || strings.HasPrefix(arg, "--format") ||
+				strings.HasPrefix(arg, "-n") || strings.HasPrefix(arg, "--points-at"):
+				listing = true
+			case !strings.HasPrefix(arg, "-"):
+				positional = true
+			}
+		}
+		if positional && !listing {
+			return true
+		}
+	}
+	return false
+}
+
+// roleHardVerb reports whether a segment of the command runs one of roleHardVerbRes or creates
+// a tag. A segment that asks for --help only prints text.
+func roleHardVerb(view string) bool {
+	for _, seg := range commandSplit.Split(view, -1) {
+		if strings.Contains(seg, " --help") {
+			continue
+		}
+		for _, re := range roleHardVerbRes {
+			if re.MatchString(seg) {
+				return true
+			}
+		}
+		if gitTagCreates(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+var gitStashRe = regexp.MustCompile(gitPrefix + `stash(?:\s|$)`)
+
+// stashReadRe is what, on the same line, makes `git stash` a read: its next word.
+var stashReadRe = regexp.MustCompile(`^[ \t]+(?:list|show)(?:\s|$)`)
+
+// gitStashWrites reports whether the command runs `git stash` as anything but `list` or `show`.
+// Only the next word on the same line counts, so a newline, `#` or CRLF cannot hide a bare stash.
+func gitStashWrites(view string) bool {
+	for _, loc := range gitStashRe.FindAllStringIndex(view, -1) {
+		end := loc[1]
+		if end > 0 && (view[end-1] == ' ' || view[end-1] == '\t' || view[end-1] == '\n' || view[end-1] == '\r') {
+			end--
+		}
+		if !stashReadRe.MatchString(view[end:]) {
+			return true
+		}
+	}
+	return false
 }
 
 // toNullRe is a download or output flag that goes to /dev/null: nothing is written.
@@ -406,6 +478,9 @@ func hasSoftWriteVerb(view string) bool {
 		if re.MatchString(view) {
 			return true
 		}
+	}
+	if gitStashWrites(view) {
+		return true
 	}
 	for _, seg := range commandSplit.Split(view, -1) {
 		if blackRe.MatchString(seg) && !strings.Contains(seg, "--check") && !strings.Contains(seg, "--diff") {
