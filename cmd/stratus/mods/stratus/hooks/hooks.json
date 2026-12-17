@@ -11,7 +11,8 @@
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ],
     "UserPromptSubmit": [
-      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook inbox"}]}
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook inbox"}]},
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ],
     "PostToolUse": [
       {"matcher": "Write|Edit|NotebookEdit", "hooks": [{"type": "command", "command": "stratus hook watcher"}]},
@@ -25,13 +26,19 @@
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ],
     "SessionStart": [
-      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook session_start"}]}
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook session_start"}]},
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ],
     "SessionEnd": [
-      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook session_end"}]}
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook session_end"}]},
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ],
     "Stop": [
-      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook workflow_stop_guard"}]}
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook workflow_stop_guard"}]},
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
+    ],
+    "StopFailure": [
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ]
   }
 }

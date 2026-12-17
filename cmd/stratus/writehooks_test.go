@@ -222,3 +222,34 @@ func TestPluginHooks_OmitAgentTeamsEvents(t *testing.T) {
 		}
 	}
 }
+
+// The session state (running, waiting, mode, StopFailure) is fed by the agent_activity hook.
+func TestPluginHooks_FeedSessionState(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	for _, event := range []string{"UserPromptSubmit", "Stop", "StopFailure", "SessionStart", "SessionEnd", "Notification", "PostToolUse"} {
+		found := false
+		for _, g := range file.Hooks[event] {
+			for _, h := range g.Hooks {
+				if h.Command == "stratus hook agent_activity" {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s has no entry running %q", event, "stratus hook agent_activity")
+		}
+	}
+}

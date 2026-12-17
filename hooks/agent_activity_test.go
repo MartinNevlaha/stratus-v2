@@ -1,6 +1,12 @@
 package hooks
 
 import (
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -198,5 +204,108 @@ func TestBuildAgentEvent_NotificationTypesThatAreNotWaitingIgnored(t *testing.T)
 		if _, ok := buildAgentEvent(HookEvent{HookEventName: "Notification", SessionID: "s1", Message: "x", NotificationType: typ}); !ok {
 			t.Errorf("notification_type %q should raise a waiting event", typ)
 		}
+	}
+}
+
+func TestSessionEvent_MapsHookEvents(t *testing.T) {
+	tests := []struct {
+		name     string
+		event    HookEvent
+		want     string
+		wantType string
+		wantMsg  string
+		wantOK   bool
+	}{
+		{"session start", HookEvent{HookEventName: "SessionStart"}, "session_start", "", "", true},
+		{"prompt", HookEvent{HookEventName: "UserPromptSubmit"}, "prompt", "", "", true},
+		{"ask user question", HookEvent{HookEventName: "PreToolUse", ToolName: "AskUserQuestion",
+			ToolInput: map[string]any{"questions": []any{map[string]any{"question": "Approve the plan?"}}}},
+			"waiting", "ask_user_question", "Approve the plan?", true},
+		{"other pre tool use", HookEvent{HookEventName: "PreToolUse", ToolName: "Bash"}, "", "", "", false},
+		{"post tool use", HookEvent{HookEventName: "PostToolUse", ToolName: "Bash"}, "tool", "", "", true},
+		{"permission prompt", HookEvent{HookEventName: "Notification", NotificationType: "permission_prompt", Message: "needs Bash"},
+			"waiting", "permission_prompt", "needs Bash", true},
+		{"idle prompt", HookEvent{HookEventName: "Notification", NotificationType: "idle_prompt", Message: "waiting for input"},
+			"waiting", "idle_prompt", "waiting for input", true},
+		{"untyped notification", HookEvent{HookEventName: "Notification", Message: "hello"},
+			"waiting", "notification", "hello", true},
+		{"auth success notification", HookEvent{HookEventName: "Notification", NotificationType: "auth_success", Message: "x"}, "", "", "", false},
+		{"stop", HookEvent{HookEventName: "Stop"}, "stop", "", "", true},
+		{"stop failure", HookEvent{HookEventName: "StopFailure"}, "stop_failure", "", "", true},
+		{"session end", HookEvent{HookEventName: "SessionEnd"}, "session_end", "", "", true},
+		{"subagent start", HookEvent{HookEventName: "SubagentStart", AgentID: "a1"}, "subagent_start", "", "", true},
+		{"subagent stop", HookEvent{HookEventName: "SubagentStop", AgentID: "a1"}, "", "", "", false},
+		{"unrelated event", HookEvent{HookEventName: "PreCompact"}, "", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.event.SessionID = "s1"
+			got, ok := sessionEvent(tt.event, "")
+			if ok != tt.wantOK {
+				t.Fatalf("ok = %v, want %v (payload %v)", ok, tt.wantOK, got)
+			}
+			if !ok {
+				return
+			}
+			if got["event"] != tt.want || got["session_id"] != "s1" {
+				t.Errorf("payload = %v, want event %q for session s1", got, tt.want)
+			}
+			if tt.wantType != "" && got["waiting_type"] != tt.wantType {
+				t.Errorf("waiting_type = %v, want %q", got["waiting_type"], tt.wantType)
+			}
+			if tt.wantMsg != "" && got["message"] != tt.wantMsg {
+				t.Errorf("message = %v, want %q", got["message"], tt.wantMsg)
+			}
+		})
+	}
+}
+
+func TestSessionEvent_NeedsSessionID(t *testing.T) {
+	if _, ok := sessionEvent(HookEvent{HookEventName: "Stop"}, "lead-1"); ok {
+		t.Error("an event without a session id must be ignored")
+	}
+}
+
+func TestSessionEvent_CarriesModeTerminalAndError(t *testing.T) {
+	got, ok := sessionEvent(HookEvent{
+		HookEventName: "StopFailure", SessionID: "s1", PermissionMode: "auto", Error: "rate_limit",
+	}, "lead-1")
+	if !ok {
+		t.Fatal("StopFailure must produce a session event")
+	}
+	if got["error"] != "rate_limit" || got["permission_mode"] != "auto" || got["terminal_id"] != "lead-1" {
+		t.Errorf("payload = %v, want error rate_limit, permission_mode auto, terminal_id lead-1", got)
+	}
+}
+
+func TestAgentActivity_PostsSessionEventWithTerminalID(t *testing.T) {
+	type posted struct {
+		path string
+		body map[string]any
+	}
+	var got []posted
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		got = append(got, posted{r.URL.Path, body})
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+	t.Setenv("STRATUS_TERMINAL_ID", "lead-1")
+
+	d := AgentActivity(HookEvent{HookEventName: "UserPromptSubmit", SessionID: "s1"})
+
+	if !d.Continue {
+		t.Error("AgentActivity must always allow")
+	}
+	if len(got) != 1 || got[0].path != "/api/claude-sessions/events" {
+		t.Fatalf("posts = %v, want exactly one to /api/claude-sessions/events", got)
+	}
+	if got[0].body["event"] != "prompt" || got[0].body["terminal_id"] != "lead-1" {
+		t.Errorf("body = %v, want event prompt, terminal_id lead-1", got[0].body)
 	}
 }
