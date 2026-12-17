@@ -72,7 +72,7 @@ Order: tasks run 1→16. Tasks 10–13 depend only on the HTTP shapes of Tasks 1
 
 ---
 
-### Task 1: Per-session state store and `/api/sessions`
+### Task 1: Per-session state store and `/api/claude-sessions`
 
 **Files:**
 - Modify: `db/schema.go` (append to the `schema` const)
@@ -112,7 +112,7 @@ func (d *DB) ListClaudeSessions(since time.Time) ([]ClaudeSession, error) // ter
 func (d *DB) EndTerminalSessions(terminalID string) ([]ClaudeSession, error) // deletes; returns them with State "ended"
 func (d *DB) DeleteSessionsNotInTerminals(live []string) (int, error)       // deletes rows bound to a terminal not in live
 ```
-- Produces (HTTP): `POST /api/sessions/events` body `{"event","session_id","terminal_id","permission_mode","waiting_type","message","error"}` → 200 `{"changed":bool}`; when changed, WS broadcast `session_state` with the returned `ClaudeSession`. `GET /api/sessions` → `{"sessions":[ClaudeSession]}` with `since = now − 24h`.
+- Produces (HTTP): `POST /api/claude-sessions/events` body `{"event","session_id","terminal_id","permission_mode","waiting_type","message","error"}` → 200 `{"changed":bool}`; when changed, WS broadcast `session_state` with the returned `ClaudeSession`. `GET /api/claude-sessions` → `{"sessions":[ClaudeSession]}` with `since = now − 24h`.
 
 Transitions:
 
@@ -175,12 +175,12 @@ Timestamps are `now.UTC().Format(time.RFC3339Nano)`.
 func TestHandleSessionEvent_RejectsUnknownEvent(t *testing.T)    // {"event":"bogus","session_id":"s1"} → 400
 func TestHandleSessionEvent_RequiresSessionID(t *testing.T)      // {"event":"prompt"} → 400
 func TestHandleSessionEvent_BroadcastsOnlyOnChange(t *testing.T) // two identical waiting posts → exactly one "session_state" message, its data session_id "s1", state "waiting"; second response {"changed":false}
-func TestHandleListSessions_ReturnsStoredSessions(t *testing.T)  // after a prompt event → 1 session, state "working"
+func TestHandleListClaudeSessions_ReturnsStoredSessions(t *testing.T)  // after a prompt event → 1 session, state "working"
 ```
 
 - [ ] **Step 6: Run them to see them fail** — `go test ./api/ -run 'SessionEvent|ListSessions' -v` → FAIL
 
-- [ ] **Step 7: Implement `handleSessionEvent` and `handleListSessions`** in `api/routes_sessions.go`; register `POST /api/sessions/events` and `GET /api/sessions`. Body capped with `http.MaxBytesReader` at 64 KiB; `session_id` longer than 200 bytes → 400.
+- [ ] **Step 7: Implement `handleSessionEvent` and `handleListClaudeSessions`** in `api/routes_sessions.go`; register `POST /api/claude-sessions/events` and `GET /api/claude-sessions`. Body capped with `http.MaxBytesReader` at 64 KiB; `session_id` longer than 200 bytes → 400.
 
 - [ ] **Step 8: Run** — `go test ./db/ ./api/` → PASS
 
@@ -196,12 +196,12 @@ func TestHandleListSessions_ReturnsStoredSessions(t *testing.T)  // after a prom
 - Modify: `cmd/stratus/mods/stratus/hooks/hooks.json`, `cmd/stratus/writehooks_test.go`
 
 **Interfaces:**
-- Consumes: `POST /api/sessions/events` and the event names from Task 1.
+- Consumes: `POST /api/claude-sessions/events` and the event names from Task 1.
 - Produces: `func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool)`.
 
 Mapping (hook event → `event`): SessionStart → `session_start`; UserPromptSubmit → `prompt`; PreToolUse with tool `AskUserQuestion` → `waiting`, `waiting_type` `ask_user_question`, `message` = first question text (the extraction `waitingEvent` already does); PostToolUse → `tool`; Notification with `notificationMeansWaiting(type)` → `waiting`, `waiting_type` = the notification type or `notification` when empty, `message` = `message`; other Notification types → none; Stop → `stop`; StopFailure → `stop_failure` with `error`; SessionEnd → `session_end`; SubagentStart → `subagent_start`; SubagentStop and the rest → none. Every payload carries `session_id` (missing → none), `terminal_id` from env `STRATUS_TERMINAL_ID`, and `permission_mode` when present.
 
-`AgentActivity` posts the workflow-agent event when `buildAgentEvent` yields one, as today, and then the session event to `/api/sessions/events` when `sessionEvent` yields one, with the same 1 s client; it always allows.
+`AgentActivity` posts the workflow-agent event when `buildAgentEvent` yields one, as today, and then the session event to `/api/claude-sessions/events` when `sessionEvent` yields one, with the same 1 s client; it always allows.
 
 hooks.json: add `{"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}` to `UserPromptSubmit`, `Stop`, `SessionStart`, `SessionEnd` and a new `StopFailure` key, keeping every existing entry.
 
@@ -210,7 +210,7 @@ hooks.json: add `{"matcher": "", "hooks": [{"type": "command", "command": "strat
 ```go
 func TestSessionEvent_MapsHookEvents(t *testing.T) // table over the mapping above, incl. Notification "auth_success" → ok false and SubagentStop → ok false
 func TestSessionEvent_CarriesModeTerminalAndError(t *testing.T) // StopFailure {permission_mode "auto", error "rate_limit"}, terminalID "lead-1" → payload "error" "rate_limit", "permission_mode" "auto", "terminal_id" "lead-1"
-func TestAgentActivity_PostsSessionEventWithTerminalID(t *testing.T) // httptest server; t.Setenv("STRATUS_PORT", port); t.Setenv("STRATUS_TERMINAL_ID", "lead-1"); UserPromptSubmit → one POST to /api/sessions/events with "event":"prompt","terminal_id":"lead-1"; Decision.Continue true
+func TestAgentActivity_PostsSessionEventWithTerminalID(t *testing.T) // httptest server; t.Setenv("STRATUS_PORT", port); t.Setenv("STRATUS_TERMINAL_ID", "lead-1"); UserPromptSubmit → one POST to /api/claude-sessions/events with "event":"prompt","terminal_id":"lead-1"; Decision.Continue true
 // cmd/stratus/writehooks_test.go
 func TestPluginHooks_FeedSessionState(t *testing.T) // UserPromptSubmit, Stop, StopFailure, SessionStart, SessionEnd, Notification, PostToolUse each have an entry running "stratus hook agent_activity"
 ```
@@ -333,7 +333,7 @@ func (s *Server) onTerminalExit(id string)                  // ends its sessions
   - `POST /api/terminals` `{"kind":"lead"|"shell","permission_mode":"…"}` → 201 `{"id","label","warnings":[…]}`. 400 `kind must be lead or shell`; 400 for a lead with another mode: `permission_mode must be one of default, acceptEdits, plan, auto, bypassPermissions`; 500 `claude not found: install Claude Code or put it on PATH`.
   - `DELETE /api/terminals/{id}` → 204; 404 on `ErrNotFound`.
   - `GET /api/terminals/preflight` → `{"warnings":[…],"next_lead_name":"<label> · <project>"}`.
-  - `GET /api/sessions` items gain `terminal_label` from `List()`.
+  - `GET /api/claude-sessions` items gain `terminal_label` from `List()`.
   - WS broadcast `terminals_changed` `{"id":…}` after create, delete and holder exit.
 
 Lead: `label = nextLabel("Vedenie", live leads)`, `rcName = label + " · " + filepath.Base(projectRoot)`, `CreateOptions{Kind: KindLead, Label: label, PermissionMode: mode, Command: leadCommand(claude, rcName, mode), Unset: leadUnset(os.Environ())}`. Shell: `nextLabel("Terminál", live shells)`, no command, no unset. Warnings are Slovak:
@@ -361,7 +361,7 @@ func TestHandleCreateTerminal_LeadPassesCommandUnsetAndMeta(t *testing.T)
 func TestHandleCreateTerminal_ShellHasNoCommand(t *testing.T)
 func TestHandleListTerminals_JoinsLatestSession(t *testing.T)
 func TestHandleDeleteTerminal_Unknown404(t *testing.T)
-func TestHandleListSessions_AddsTerminalLabel(t *testing.T)
+func TestHandleListClaudeSessions_AddsTerminalLabel(t *testing.T)
 func TestOnTerminalExit_EndsItsSessions(t *testing.T) // session on "t1" → onTerminalExit("t1") → ListClaudeSessions empty; hub got "session_state" (state "ended") and "terminals_changed"
 ```
 
@@ -744,7 +744,7 @@ func TestNewerVersion(t *testing.T) // (0.27.0,0.26.0) true; (0.26.0,0.26.0) fal
 - Create: `cmd/stratus-app/internal/watch/watch.go`, `watch_test.go`
 
 **Interfaces:**
-- Consumes: `projects.Project`, `servers.Manager` (Port/Probe), `GET /api/sessions` (with `terminal_label`).
+- Consumes: `projects.Project`, `servers.Manager` (Port/Probe), `GET /api/claude-sessions` (with `terminal_label`).
 - Produces:
 ```go
 type Session struct {
@@ -772,7 +772,7 @@ type ProjectState struct {
 }
 type Notification struct{ ID, Root, TerminalID, Title, Body string }
 type Fetch func(ctx context.Context, p projects.Project) ProjectState
-func FetchFrom(m *servers.Manager, client *http.Client) Fetch // Probe, then GET /api/sessions; counts by state
+func FetchFrom(m *servers.Manager, client *http.Client) Fetch // Probe, then GET /api/claude-sessions; counts by state
 func Diff(prev, next ProjectState, first bool) []Notification
 func WaitingText(s Session) string
 func FailureText(code string) string
