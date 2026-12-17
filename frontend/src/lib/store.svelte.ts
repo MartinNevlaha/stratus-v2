@@ -142,7 +142,7 @@ export function initStore() {
     appState.connected = false
   })
 
-  const updateTypes = ['workflow_updated', 'workflow_aborted', 'workflow_deleted', 'event_saved', 'governance_indexed']
+  const updateTypes = ['workflow_updated', 'workflow_aborted', 'workflow_deleted', 'flow_updated', 'event_saved', 'governance_indexed']
   for (const type of updateTypes) {
     wsClient.on(type, () => { refreshDashboard() })
   }

@@ -143,8 +143,56 @@ export interface SearchResult {
   doc_type?: string
 }
 
+export type FlowStatus = 'running' | 'done' | 'abandoned'
+export type FlowStepStatus = 'pending' | 'running' | 'done' | 'skipped'
+
+export interface FlowStep {
+  key: string
+  status: FlowStepStatus
+  started_at?: string
+  ended_at?: string
+}
+
+export interface FlowHistoryEntry {
+  at: string
+  by: string
+  change: string
+  reason: string
+}
+
+export interface FlowTask {
+  index: number
+  title: string
+  status: 'pending' | 'done'
+  commits?: string
+}
+
+export interface Flow {
+  id: string
+  title: string
+  reason: string
+  status: FlowStatus
+  outcome?: string
+  lead_session: string
+  sessions: string[]
+  steps: FlowStep[]
+  history: FlowHistoryEntry[]
+  design_path?: string
+  design_rel?: string
+  plan_path?: string
+  plan_rel?: string
+  ledger_path?: string
+  tasks: FlowTask[]
+  rulings: string[]
+  warnings: string[]
+  created_at: string
+  updated_at: string
+  ended_at?: string
+}
+
 export interface DashboardState {
   workflows: WorkflowState[]
+  flows: Flow[]
   recent_events: Event[]
   governance: { total_chunks: number; by_type: Array<{ type: string; count: number }> }
   vexor_available: boolean

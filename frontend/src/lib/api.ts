@@ -1,4 +1,5 @@
 import type {
+  Flow,
   DashboardState,
   Event,
   SearchResult,
@@ -115,6 +116,9 @@ export const triggerReIndex = () => post<{ status: string }>('/retrieve/index')
 export const triggerVexorIndex = () => post<VexorIndexStatus>('/retrieve/vexor-index')
 
 // Workflows
+export const listFlows = (status: 'running' | 'done' | 'abandoned' | 'all' = 'running', limit = 20) =>
+  get<{ flows: Flow[] }>('/flows', { status, limit: String(limit) })
+export const closeFlow = (id: string) => post<Flow>(`/flows/${encodeURIComponent(id)}/close`)
 export const listWorkflows = () => get<WorkflowState[]>('/workflows')
 export const getWorkflowAgents = (id: string) =>
   get<WorkflowAgentsResponse>(`/workflows/${encodeURIComponent(id)}/agents`)
