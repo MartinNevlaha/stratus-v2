@@ -92,9 +92,12 @@ type Observation struct {
 	Paths     []string `json:"paths"`
 }
 
-// Start starts a flow for the session. A running flow the session leads ends
-// as replaced: done when all its steps are done or skipped, else abandoned. A
-// running flow the session only joined keeps running without the session.
+// Start starts a flow for the session. A running flow the session leads and
+// Stratus created on its own is adopted: it takes the title, reason and steps,
+// keeps its progress and id, and is not documented. Any other running flow the
+// session leads ends as replaced: done when all its steps are done or skipped,
+// else abandoned. A running flow the session only joined keeps running without
+// the session.
 func (t *Tracker) Start(in StartInput) (*Flow, error) {
 	title, reason := strings.TrimSpace(in.Title), strings.TrimSpace(in.Reason)
 	if err := checkText("title", title, 200); err != nil {
@@ -117,6 +120,16 @@ func (t *Tracker) Start(in StartInput) (*Flow, error) {
 	old, err := t.RunningForSession(in.SessionID)
 	if err != nil {
 		return nil, fmt.Errorf("start flow: %w", err)
+	}
+	if old != nil && old.LeadSession == in.SessionID && stratusCreated(old) {
+		old.Title, old.Reason = title, reason
+		old.History = append(old.History, HistoryEntry{At: at, By: "vedenie", Change: "flow prevzatý"})
+		old.SetSteps(steps, reason, "vedenie", at)
+		if err := t.save(old, at); err != nil {
+			return nil, fmt.Errorf("start flow: adopt %s: %w", old.ID, err)
+		}
+		t.publish(old, false)
+		return old, nil
 	}
 	if old != nil && old.LeadSession != in.SessionID {
 		if err := t.detach(old, in.SessionID); err != nil {
@@ -568,6 +581,21 @@ func parseSteps(steps []string) ([]StepKey, error) {
 		keys = append(keys, k)
 	}
 	return keys, nil
+}
+
+// stratusCreated reports whether Stratus started f on its own and Vedenie has
+// not taken it over yet: the first history entry is by stratus and none is by
+// vedenie.
+func stratusCreated(f *Flow) bool {
+	if len(f.History) == 0 || f.History[0].By != "stratus" {
+		return false
+	}
+	for _, h := range f.History {
+		if h.By == "vedenie" {
+			return false
+		}
+	}
+	return true
 }
 
 // allStepsDone reports whether every step is done or skipped, and one is done.

@@ -388,6 +388,55 @@ func TestTrackerStart_FinishedSessionFlowEndsDone(t *testing.T) {
 	}
 }
 
+func TestTrackerStart_AdoptsStratusCreatedFlow(t *testing.T) {
+	tr, s, d, _ := newTestTracker(t)
+	root := t.TempDir()
+	auto := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:writing-plans", Args: "Tmavý režim"})
+	if auto == nil || auto.History[0].By != "stratus" {
+		t.Fatalf("auto flow = %+v", auto)
+	}
+	spec := filepath.Join(root, "docs/superpowers/specs/a-design.md")
+	plan := filepath.Join(root, "docs/superpowers/plans/a.md")
+	writeFile(t, spec, "# A\n")
+	writeFile(t, plan, planMD)
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{spec, plan}})
+
+	got := mustStart(t, tr, "Tmavý režim v dashboarde", "s1", "clarify", "plan", "implement", "finish")
+	if got.ID != auto.ID || got.Title != "Tmavý režim v dashboarde" || got.Reason != "because" || got.Status != "running" {
+		t.Fatalf("adopted flow = %+v", got)
+	}
+	if got.DesignRel != "docs/superpowers/specs/a-design.md" || got.PlanRel != "docs/superpowers/plans/a.md" || len(got.Tasks) != 2 {
+		t.Fatalf("design %q plan %q tasks %+v", got.DesignRel, got.PlanRel, got.Tasks)
+	}
+	if len(got.Steps) != 4 || stepOf(got, Plan).Status != "running" || stepOf(got, Finish).Status != "pending" {
+		t.Fatalf("steps = %+v", got.Steps)
+	}
+	if last := got.History[len(got.History)-1]; last.By != "vedenie" {
+		t.Fatalf("history = %+v", got.History)
+	}
+	if calls := d.calls(); len(calls) != 0 {
+		t.Fatalf("adopted flow documented: %v", calls)
+	}
+	if all, err := tr.List("all", 0); err != nil || len(all) != 1 {
+		t.Fatalf("List = %d flows, %v; want 1", len(all), err)
+	}
+	if st := storedFlow(t, s, auto.ID); st.Title != got.Title || st.Status != "running" || len(st.Steps) != 4 {
+		t.Fatalf("stored = %+v", st)
+	}
+
+	// Once adopted the flow is Vedenie's: the next flow_start replaces it.
+	next := mustStart(t, tr, "Ďalšia zmena", "s1", "plan")
+	if next.ID == auto.ID {
+		t.Fatalf("second start adopted again: %+v", next)
+	}
+	if old := storedFlow(t, s, auto.ID); old.Status != "abandoned" || old.Outcome != "replaced" {
+		t.Fatalf("adopted flow after the next start: %s/%s", old.Status, old.Outcome)
+	}
+	if calls := d.calls(); len(calls) != 1 || calls[0] != auto.ID {
+		t.Fatalf("documenter calls = %v", calls)
+	}
+}
+
 func TestTrackerObserve_SkillStartsStep(t *testing.T) {
 	tr, s, _, notified := newTestTracker(t)
 	f := mustStart(t, tr, "Krok", "s1", "clarify", "plan")
