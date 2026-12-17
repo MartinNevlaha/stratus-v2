@@ -10,7 +10,6 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -19,9 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -37,11 +34,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/watch"
 )
 
-const (
-	windowName      = "main"
-	versionInterval = time.Minute
-	versionTimeout  = 10 * time.Second
-)
+const windowName = "main"
 
 func main() {
 	log.SetPrefix("stratus-app: ")
@@ -178,7 +171,7 @@ func runApp(hidden bool) error {
 	}
 	mgr := &servers.Manager{Stratus: stratusBin, Home: home, LogDir: filepath.Join(appDir, "logs")}
 	watcher := &watch.Watcher{Fetch: watch.FetchFrom(mgr, nil), Projects: registry.List}
-	var installed versionCache
+	installed := &servers.VersionPoller{Read: mgr.InstalledVersion}
 
 	token, err := shell.NewToken()
 	if err != nil {
@@ -208,6 +201,7 @@ func runApp(hidden bool) error {
 		ReadClipboard:  app.Clipboard.Text,
 		WriteClipboard: app.Clipboard.SetText,
 	})
+	installed.Republish = shellSrv.Republish
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:      windowName,
@@ -228,13 +222,29 @@ func runApp(hidden bool) error {
 	})
 
 	view := newTrayView(app, shellSrv.Focus)
-	notes := &notifier{ns: ns, focus: shellSrv.Focus, byID: make(map[string]watch.Notification)}
+	notes := watch.NewNotifier(
+		// Wails sends a repeated ID with replaces_id, so a session's next
+		// waiting episode replaces its old notification and shows again.
+		func(n watch.Notification) error {
+			return ns.SendNotification(notifications.NotificationOptions{ID: n.ID, Title: n.Title, Body: n.Body})
+		},
+		func(root, terminalID string) {
+			showWindow()
+			shellSrv.Focus(root, terminalID)
+		},
+	)
 	watcher.OnChange = func(states []watch.ProjectState) {
 		shellSrv.Publish(states) // synchronously: the shell keeps publications in order
 		view.update(states)
 	}
-	watcher.OnNotify = notes.send
-	ns.OnNotificationResponse(notes.clicked)
+	watcher.OnNotify = notes.Notify
+	ns.OnNotificationResponse(func(result notifications.NotificationResult) {
+		if result.Error != nil {
+			log.Printf("notification response: %v", result.Error)
+			return
+		}
+		notes.Clicked(result.Response.ID, result.Response.ActionIdentifier == notifications.DefaultActionIdentifier)
+	})
 
 	// Nothing publishes before the app runs: tray updates need the GTK main
 	// loop, and work handed to it before Run could overtake the tray's own
@@ -245,7 +255,7 @@ func runApp(hidden bool) error {
 		go serveShell(ln, shellSrv)
 		go watcher.Run(ctx)
 		if !stratusMissing {
-			go watchVersion(ctx, mgr, &installed, shellSrv)
+			go installed.Run(ctx)
 		}
 	})
 
@@ -289,31 +299,29 @@ func serveShell(ln net.Listener, shellSrv *shell.Server) {
 
 // trayView keeps the tray's icon, tooltip and menu in step with the projects.
 // Only the Watcher's OnChange calls update, and the Watcher serializes it, so
-// the fields that remember what the tray shows need no lock.
+// shown, what the tray shows, needs no lock.
 type trayView struct {
 	app   *application.App
 	tray  *application.SystemTray
 	menu  *application.Menu
 	focus func(root, terminalID string)
 
-	entries   []tray.Entry
-	tooltip   string
-	attention bool
+	shown tray.Shown
 }
 
 // newTrayView sets the tray up before the app runs, so that it starts with
 // its name, icon, tooltip and menu.
 func newTrayView(app *application.App, focus func(root, terminalID string)) *trayView {
 	v := &trayView{
-		app:     app,
-		tray:    app.SystemTray.New(),
-		menu:    application.NewMenu(),
-		focus:   focus,
-		tooltip: tray.Tooltip(nil),
+		app:   app,
+		tray:  app.SystemTray.New(),
+		menu:  application.NewMenu(),
+		focus: focus,
+		shown: tray.Shown{Tooltip: tray.Tooltip(nil)},
 	}
 	v.tray.SetLabel("Stratus") // the tray item's name; Wails would call it "Wails"
 	v.tray.SetIcon(icon.TrayIcon(false))
-	v.tray.SetTooltip(v.tooltip)
+	v.tray.SetTooltip(v.shown.Tooltip)
 	v.fillMenu(nil)
 	v.tray.SetMenu(v.menu)
 	v.tray.OnClick(toggleWindow)
@@ -323,27 +331,24 @@ func newTrayView(app *application.App, focus func(root, terminalID string)) *tra
 // update applies what changed. The tray's setters wait for the GTK main
 // thread, so they run there asynchronously and never hold up the Watcher.
 func (v *trayView) update(states []watch.ProjectState) {
-	entries, tooltip := tray.Entries(states), tray.Tooltip(states)
-	attention := len(entries) > 0
-	var trayIcon []byte
-	if attention != v.attention {
-		trayIcon = icon.TrayIcon(attention)
-	}
-	tooltipChanged := tooltip != v.tooltip
-	entriesChanged := !slices.Equal(entries, v.entries)
-	if trayIcon == nil && !tooltipChanged && !entriesChanged {
+	next, change := tray.Next(v.shown, states)
+	if change == (tray.Changes{}) {
 		return
 	}
-	v.entries, v.tooltip, v.attention = entries, tooltip, attention
+	v.shown = next
+	var trayIcon []byte
+	if change.Icon {
+		trayIcon = icon.TrayIcon(next.Attention())
+	}
 	application.InvokeAsync(func() {
-		if trayIcon != nil {
+		if change.Icon {
 			v.tray.SetIcon(trayIcon)
 		}
-		if tooltipChanged {
-			v.tray.SetTooltip(tooltip)
+		if change.Tooltip {
+			v.tray.SetTooltip(next.Tooltip)
 		}
-		if entriesChanged {
-			v.fillMenu(entries)
+		if change.Menu {
+			v.fillMenu(next.Entries)
 			v.tray.SetMenu(v.menu)
 		}
 	})
@@ -363,92 +368,4 @@ func (v *trayView) fillMenu(entries []tray.Entry) {
 	}
 	v.menu.Add("Otvoriť Stratus").OnClick(func(*application.Context) { showWindow() })
 	v.menu.Add("Ukončiť appku (servery bežia ďalej)").OnClick(func(*application.Context) { v.app.Quit() })
-}
-
-// notifier shows the Watcher's notifications and, when the user clicks one,
-// the project and terminal it is about.
-type notifier struct {
-	ns    *notifications.NotificationService
-	focus func(root, terminalID string)
-
-	mu   sync.Mutex
-	byID map[string]watch.Notification // the latest notification of each ID
-}
-
-// send shows n. Wails sends a repeated ID with replaces_id, so a session's
-// next waiting episode replaces its old notification and shows again.
-func (nt *notifier) send(n watch.Notification) {
-	nt.mu.Lock()
-	nt.byID[n.ID] = n
-	nt.mu.Unlock()
-	err := nt.ns.SendNotification(notifications.NotificationOptions{ID: n.ID, Title: n.Title, Body: n.Body})
-	if err != nil {
-		log.Printf("show notification %s: %v", n.ID, err)
-	}
-}
-
-// clicked shows the window on the project and terminal of a clicked
-// notification.
-func (nt *notifier) clicked(result notifications.NotificationResult) {
-	if result.Error != nil {
-		log.Printf("notification response: %v", result.Error)
-		return
-	}
-	if result.Response.ActionIdentifier != notifications.DefaultActionIdentifier {
-		return
-	}
-	nt.mu.Lock()
-	n, ok := nt.byID[result.Response.ID]
-	nt.mu.Unlock()
-	if !ok {
-		return
-	}
-	showWindow()
-	nt.focus(n.Root, n.TerminalID)
-}
-
-// versionCache is the installed stratus version the shell reports. The shell
-// calls Get under its publish lock, so Get takes only the cache's own mutex.
-type versionCache struct {
-	mu sync.Mutex
-	v  string
-}
-
-func (c *versionCache) Get() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.v
-}
-
-// set stores v and reports whether it changed.
-func (c *versionCache) set(v string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	changed := v != c.v
-	c.v = v
-	return changed
-}
-
-// watchVersion reads the installed stratus version at once and then every
-// minute, and republishes the state when it changed, so that the window
-// offers to restart servers that run an older version.
-func watchVersion(ctx context.Context, mgr *servers.Manager, cache *versionCache, shellSrv *shell.Server) {
-	tick := time.NewTicker(versionInterval)
-	defer tick.Stop()
-	for {
-		vctx, cancel := context.WithTimeout(ctx, versionTimeout)
-		v, err := mgr.InstalledVersion(vctx)
-		cancel()
-		switch {
-		case err != nil:
-			log.Print(err) // keep the last known version
-		case cache.set(v):
-			shellSrv.Republish() // after set released the lock that Get takes
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
 }

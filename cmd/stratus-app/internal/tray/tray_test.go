@@ -72,3 +72,41 @@ func TestTooltip_CountsWaiting(t *testing.T) {
 		t.Errorf("Tooltip(nil) = %q, want %q", got, want)
 	}
 }
+
+// shown is what the tray shows for states.
+func shown(states []watch.ProjectState) Shown {
+	return Shown{Entries: Entries(states), Tooltip: Tooltip(states)}
+}
+
+func TestNext_ReportsWhatChanged(t *testing.T) {
+	idle := []watch.ProjectState{project("blog", session("t1", "working"))}
+	busier := []watch.ProjectState{project("blog", session("t1", "working"), session("t2", "working")), project("api")}
+	one := []watch.ProjectState{project("blog", session("t1", "waiting"))}
+	two := []watch.ProjectState{project("blog", session("t1", "waiting"), session("t2", "waiting"))}
+	moved := []watch.ProjectState{project("blog", session("t1", "working"), session("t2", "waiting"))}
+	tests := []struct {
+		name     string
+		from, to []watch.ProjectState
+		want     Changes
+	}{
+		{"same states", one, one, Changes{}},
+		{"nothing the tray shows", idle, busier, Changes{}},
+		{"first waiting session", idle, one, Changes{Icon: true, Tooltip: true, Menu: true}},
+		{"another waiting session", one, two, Changes{Tooltip: true, Menu: true}},
+		{"another waiting terminal", one, moved, Changes{Menu: true}},
+		{"nothing waits again", two, idle, Changes{Icon: true, Tooltip: true, Menu: true}},
+	}
+	for _, tt := range tests {
+		next, got := Next(shown(tt.from), tt.to)
+		if got != tt.want {
+			t.Errorf("%s: changes = %+v, want %+v", tt.name, got, tt.want)
+		}
+		want := shown(tt.to)
+		if !slices.Equal(next.Entries, want.Entries) || next.Tooltip != want.Tooltip {
+			t.Errorf("%s: next = %+v, want %+v", tt.name, next, want)
+		}
+		if got, want := next.Attention(), len(want.Entries) > 0; got != want {
+			t.Errorf("%s: Attention = %v, want %v", tt.name, got, want)
+		}
+	}
+}

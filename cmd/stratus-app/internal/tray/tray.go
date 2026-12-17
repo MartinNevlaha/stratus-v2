@@ -4,6 +4,7 @@ package tray
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/watch"
 )
@@ -43,4 +44,28 @@ func Tooltip(states []watch.ProjectState) string {
 		return "Stratus"
 	}
 	return fmt.Sprintf("Stratus · čaká %d", total)
+}
+
+// Shown is what the tray shows: its menu entries and its tooltip.
+type Shown struct {
+	Entries []Entry
+	Tooltip string
+}
+
+// Attention reports whether the icon asks for attention: some project waits.
+func (s Shown) Attention() bool { return len(s.Entries) > 0 }
+
+// Changes says which parts of the tray to update: the icon, the tooltip and
+// the menu.
+type Changes struct{ Icon, Tooltip, Menu bool }
+
+// Next returns what the tray shows for states and which of its parts differ
+// from prev, so that only those are applied.
+func Next(prev Shown, states []watch.ProjectState) (Shown, Changes) {
+	next := Shown{Entries: Entries(states), Tooltip: Tooltip(states)}
+	return next, Changes{
+		Icon:    next.Attention() != prev.Attention(),
+		Tooltip: next.Tooltip != prev.Tooltip,
+		Menu:    !slices.Equal(next.Entries, prev.Entries),
+	}
 }
