@@ -45,27 +45,46 @@ export interface WavRecorder {
 }
 
 export function startWavRecording(stream: MediaStream): WavRecorder {
-  let ctx: AudioContext
-  try {
-    ctx = new AudioContext({ sampleRate: 16000 })
-  } catch {
-    ctx = new AudioContext()
-  }
-  const source = ctx.createMediaStreamSource(stream)
-  // Deprecated, but works in WebKitGTK without loading an AudioWorklet module.
-  const processor = ctx.createScriptProcessor(4096, 1, 1)
+  let ctx: AudioContext | undefined
+  let source: MediaStreamAudioSourceNode
+  let processor: ScriptProcessorNode
   const chunks: Float32Array[] = []
   let level = 0
 
-  processor.onaudioprocess = (e) => {
-    const data = new Float32Array(e.inputBuffer.getChannelData(0))
-    chunks.push(data)
-    let sum = 0
-    for (let i = 0; i < data.length; i++) sum += data[i] * data[i]
-    level = data.length ? Math.sqrt(sum / data.length) : 0
+  try {
+    try {
+      ctx = new AudioContext({ sampleRate: 16000 })
+    } catch {
+      ctx = new AudioContext()
+    }
+    // The context is created after the getUserMedia await, outside the click's
+    // user gesture, so WebKit may leave it suspended (no audio callbacks).
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch((e: unknown) => {
+        console.warn('wav: resume audio context failed', e)
+      })
+    }
+    source = ctx.createMediaStreamSource(stream)
+    // Deprecated, but works in WebKitGTK without loading an AudioWorklet module.
+    processor = ctx.createScriptProcessor(4096, 1, 1)
+    processor.onaudioprocess = (e) => {
+      const data = new Float32Array(e.inputBuffer.getChannelData(0))
+      chunks.push(data)
+      let sum = 0
+      for (let i = 0; i < data.length; i++) sum += data[i] * data[i]
+      level = data.length ? Math.sqrt(sum / data.length) : 0
+    }
+    source.connect(processor)
+    processor.connect(ctx.destination)
+  } catch (e) {
+    // Release the microphone: the caller never gets a recorder to stop.
+    stream.getTracks().forEach((t) => t.stop())
+    ctx?.close().catch((closeErr: unknown) => {
+      console.warn('wav: close audio context failed', closeErr)
+    })
+    throw e
   }
-  source.connect(processor)
-  processor.connect(ctx.destination)
+  const audio = ctx
 
   return {
     level: () => level,
@@ -74,8 +93,8 @@ export function startWavRecording(stream: MediaStream): WavRecorder {
       processor.disconnect()
       source.disconnect()
       stream.getTracks().forEach((t) => t.stop())
-      const sampleRate = ctx.sampleRate
-      await ctx.close()
+      const sampleRate = audio.sampleRate
+      await audio.close()
       return new Blob([encodeWav(chunks, sampleRate)], { type: 'audio/wav' })
     },
   }

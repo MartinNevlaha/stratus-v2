@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { encodeWav } from './wav'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { encodeWav, startWavRecording } from './wav'
 
 function ascii(view: DataView, offset: number): string {
   return String.fromCharCode(
@@ -40,5 +40,81 @@ describe('encodeWav', () => {
   it('should keep chunk order', () => {
     const v = new DataView(encodeWav([Float32Array.of(0.5), Float32Array.of(-0.5)], 16000))
     expect([v.getInt16(44, true), v.getInt16(46, true)]).toEqual([16383, -16384])
+  })
+})
+
+interface FakeOpts {
+  state?: string
+  failSource?: boolean
+  failProcessor?: boolean
+  resume?: () => Promise<void>
+}
+
+function fakeAudio(opts: FakeOpts = {}) {
+  const close = vi.fn(() => Promise.resolve())
+  const resume = vi.fn(opts.resume ?? (() => Promise.resolve()))
+  class FakeAudioContext {
+    state = opts.state ?? 'running'
+    sampleRate = 16000
+    destination = {}
+    close = close
+    resume = resume
+    createMediaStreamSource() {
+      if (opts.failSource) throw new Error('source failed')
+      return { connect: vi.fn(), disconnect: vi.fn() }
+    }
+    createScriptProcessor() {
+      if (opts.failProcessor) throw new Error('processor failed')
+      return { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null }
+    }
+  }
+  vi.stubGlobal('AudioContext', FakeAudioContext)
+  const track = { stop: vi.fn() }
+  const stream = { getTracks: () => [track] } as unknown as MediaStream
+  return { close, resume, track, stream }
+}
+
+describe('startWavRecording', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('should stop the tracks, close the context and rethrow when a node cannot be created', () => {
+    const f = fakeAudio({ failProcessor: true })
+    expect(() => startWavRecording(f.stream)).toThrow('processor failed')
+    expect(f.track.stop).toHaveBeenCalledTimes(1)
+    expect(f.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('should stop the tracks and rethrow when the context cannot be created', () => {
+    const track = { stop: vi.fn() }
+    const stream = { getTracks: () => [track] } as unknown as MediaStream
+    vi.stubGlobal('AudioContext', function () {
+      throw new Error('no audio')
+    })
+    expect(() => startWavRecording(stream)).toThrow('no audio')
+    expect(track.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('should resume a suspended context', () => {
+    const f = fakeAudio({ state: 'suspended' })
+    startWavRecording(f.stream)
+    expect(f.resume).toHaveBeenCalledTimes(1)
+  })
+
+  it('should not resume a running context', () => {
+    const f = fakeAudio({ state: 'running' })
+    startWavRecording(f.stream)
+    expect(f.resume).not.toHaveBeenCalled()
+  })
+
+  it('should log instead of leaving a rejected resume unhandled', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const f = fakeAudio({ state: 'suspended', resume: () => Promise.reject(new Error('denied')) })
+    startWavRecording(f.stream)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(warn).toHaveBeenCalledTimes(1)
   })
 })
