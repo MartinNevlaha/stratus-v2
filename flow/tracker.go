@@ -1,0 +1,587 @@
+package flow
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/MartinNevlaha/stratus-v2/db"
+)
+
+// maxFileBytes caps how much of a spec, plan or ledger the tracker reads.
+const maxFileBytes = 512 << 10
+
+var (
+	// ErrInvalid wraps every rejected input; the message names the field.
+	ErrInvalid = errors.New("invalid flow input")
+	// ErrNotFound is returned (wrapped) for an unknown flow id.
+	ErrNotFound = errors.New("flow not found")
+)
+
+// Store keeps flows; *db.DB implements it.
+type Store interface {
+	SaveFlow(db.FlowRow) error
+	GetFlow(string) (db.FlowRow, error)
+	ListFlows(string, int) ([]db.FlowRow, error)
+	RunningFlowForSession(string) (db.FlowRow, bool, error)
+	RunningFlowByRel(string) (db.FlowRow, bool, error)
+	AttachFlowSession(string, string) error
+}
+
+// Documenter writes the Wiki page of a flow that has ended.
+type Documenter interface{ DocumentFlow(f *Flow) }
+
+// Tracker turns hook observations and Vedenie's calls into stored flow state.
+// One mutex serialises every change, so parallel hook events lose no update.
+type Tracker struct {
+	mu     sync.Mutex
+	store  Store
+	doc    Documenter
+	notify func(*Flow)
+
+	now      func() time.Time
+	readFile func(string) ([]byte, error)
+	stat     func(string) (os.FileInfo, error)
+}
+
+// NewTracker returns a tracker that keeps its flows in s.
+func NewTracker(s Store) *Tracker {
+	return &Tracker{store: s, now: time.Now, readFile: readCapped, stat: os.Stat}
+}
+
+// SetDocumenter sets who documents a flow when it ends with a design or plan.
+func (t *Tracker) SetDocumenter(d Documenter) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.doc = d
+}
+
+// SetNotify sets the function called with every saved change of a flow. It
+// and the documenter run with the tracker's lock held and must not call back
+// into the tracker's changing methods.
+func (t *Tracker) SetNotify(fn func(*Flow)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.notify = fn
+}
+
+// StartInput is Vedenie's request to start a flow.
+type StartInput struct {
+	Title, Reason, SessionID string
+	Steps                    []string
+}
+
+// Observation is one hook event a flow may care about. Kind is skill, file
+// or bash; relative Paths are taken from Cwd.
+type Observation struct {
+	SessionID string   `json:"session_id"`
+	Cwd       string   `json:"cwd"`
+	Kind      string   `json:"kind"`
+	Skill     string   `json:"skill"`
+	Args      string   `json:"args"`
+	Command   string   `json:"command"`
+	Paths     []string `json:"paths"`
+}
+
+// Start starts a flow for the session. The session's running flow ends as
+// replaced: done when all its steps are done or skipped, else abandoned.
+func (t *Tracker) Start(in StartInput) (*Flow, error) {
+	title, reason := strings.TrimSpace(in.Title), strings.TrimSpace(in.Reason)
+	if err := checkText("title", title, 200); err != nil {
+		return nil, err
+	}
+	if err := checkText("reason", reason, 1000); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.SessionID) == "" {
+		return nil, fmt.Errorf("%w: session_id is required", ErrInvalid)
+	}
+	steps, err := parseSteps(in.Steps)
+	if err != nil {
+		return nil, err
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	at := t.stamp()
+	old, err := t.RunningForSession(in.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("start flow: %w", err)
+	}
+	if old != nil {
+		status := "abandoned"
+		if allStepsDone(old) {
+			status = "done"
+		}
+		old.End(status, "replaced", at)
+		if err := t.save(old, at); err != nil {
+			return nil, fmt.Errorf("start flow: replace %s: %w", old.ID, err)
+		}
+		t.publish(old, true)
+	}
+	id, err := t.freeID("flow-" + Slug(title))
+	if err != nil {
+		return nil, fmt.Errorf("start flow: %w", err)
+	}
+	f := New(id, title, reason, in.SessionID, steps, "vedenie", at)
+	if err := t.attach(f, in.SessionID); err != nil {
+		return nil, fmt.Errorf("start flow: %w", err)
+	}
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("start flow: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// SetSteps replaces the steps of a running flow on Vedenie's behalf.
+func (t *Tracker) SetSteps(id string, steps []string, reason string) (*Flow, error) {
+	keys, err := parseSteps(steps)
+	if err != nil {
+		return nil, err
+	}
+	reason = strings.TrimSpace(reason)
+	if err := checkText("reason", reason, 1000); err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("set steps: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, id)
+	}
+	at := t.stamp()
+	f.SetSteps(keys, reason, "vedenie", at)
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("set steps: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// Observe applies a hook event to the flow it concerns and returns that flow,
+// or nil when the event concerns no flow.
+func (t *Tracker) Observe(o Observation) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	at := t.stamp()
+	paths := make([]string, 0, len(o.Paths))
+	for _, p := range o.Paths {
+		if p == "" {
+			continue
+		}
+		if !filepath.IsAbs(p) && o.Cwd != "" {
+			p = filepath.Join(o.Cwd, p)
+		}
+		paths = append(paths, p)
+	}
+
+	f, stored, err := t.resolve(o, paths, at)
+	if err != nil {
+		return nil, fmt.Errorf("observe: %w", err)
+	}
+	if f == nil {
+		return nil, nil
+	}
+	if o.Kind == "skill" {
+		if k, ok := StepForSkill(o.Skill); ok {
+			f.StartStep(k, "spustil sa skill superpowers:"+strings.TrimPrefix(o.Skill, "superpowers:"), at)
+		}
+	}
+	if o.Kind == "file" || o.Kind == "bash" {
+		if err := t.applyFiles(f, paths); err != nil {
+			return nil, fmt.Errorf("observe flow %s: %w", f.ID, err)
+		}
+	}
+	if err := t.followLedger(f, at); err != nil {
+		return nil, fmt.Errorf("observe flow %s: %w", f.ID, err)
+	}
+	if o.Kind == "bash" {
+		if out := FinishOutcome(o.Command); out != "" {
+			if i := f.indexOf(Finish); i >= 0 && f.Steps[i].Status == "running" {
+				f.End("done", out, at)
+			}
+		}
+	}
+
+	// A flow read from the store re-encodes to the same JSON when nothing
+	// changed; then there is nothing to save or announce.
+	if stored != "" {
+		if b, err := json.Marshal(f); err == nil && string(b) == stored {
+			return f, nil
+		}
+	}
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("observe: %w", err)
+	}
+	t.publish(f, f.Status != "running")
+	return f, nil
+}
+
+// Close ends a running flow on the user's request.
+func (t *Tracker) Close(id string) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("close flow: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, id)
+	}
+	at := t.stamp()
+	f.History = append(f.History, HistoryEntry{At: at, By: "používateľ", Change: "flow ukončený"})
+	f.End("done", "closed", at)
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("close flow: %w", err)
+	}
+	t.publish(f, true)
+	return f, nil
+}
+
+// Get returns the flow with the given id, or a wrapped ErrNotFound.
+func (t *Tracker) Get(id string) (*Flow, error) {
+	row, err := t.store.GetFlow(id)
+	if errors.Is(err, db.ErrFlowNotFound) {
+		return nil, fmt.Errorf("flow %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get flow %s: %w", id, err)
+	}
+	return decodeRow(row)
+}
+
+// List returns flows newest first; status "all" or "" lists every status.
+func (t *Tracker) List(status string, limit int) ([]*Flow, error) {
+	if status == "all" {
+		status = ""
+	}
+	rows, err := t.store.ListFlows(status, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list flows: %w", err)
+	}
+	out := make([]*Flow, 0, len(rows))
+	for _, r := range rows {
+		f, err := decodeRow(r)
+		if err != nil {
+			return nil, fmt.Errorf("list flows: %w", err)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// RunningForSession returns the session's running flow, or nil.
+func (t *Tracker) RunningForSession(sessionID string) (*Flow, error) {
+	row, ok, err := t.store.RunningFlowForSession(sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("running flow for session: %w", err)
+	}
+	if !ok {
+		return nil, nil
+	}
+	return decodeRow(row)
+}
+
+// resolve finds the running flow an observation concerns: the session's;
+// else one whose spec or plan the event names, which the session joins; else
+// a new flow for a step skill. stored is the flow's saved JSON, "" when new.
+func (t *Tracker) resolve(o Observation, paths []string, at string) (*Flow, string, error) {
+	if o.SessionID != "" {
+		row, ok, err := t.store.RunningFlowForSession(o.SessionID)
+		if err != nil {
+			return nil, "", fmt.Errorf("running flow for session: %w", err)
+		}
+		if ok {
+			f, err := decodeRow(row)
+			return f, row.StateJSON, err
+		}
+	}
+	rels, err := t.relsOf(o, paths)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, rel := range rels {
+		row, ok, err := t.store.RunningFlowByRel(rel)
+		if err != nil {
+			return nil, "", fmt.Errorf("running flow by path: %w", err)
+		}
+		if !ok {
+			continue
+		}
+		f, err := decodeRow(row)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := t.attach(f, o.SessionID); err != nil {
+			return nil, "", err
+		}
+		return f, row.StateJSON, nil
+	}
+
+	step, ok := StepForSkill(o.Skill)
+	if o.Kind != "skill" || !ok {
+		return nil, "", nil
+	}
+	name := strings.TrimPrefix(o.Skill, "superpowers:")
+	title := firstLine(o.Args, 80)
+	if title == "" {
+		title = "Flow " + step.Label()
+	}
+	id, err := t.freeID("flow-" + Slug(title))
+	if err != nil {
+		return nil, "", err
+	}
+	f := New(id, title, "Stratus založil flow, lebo sa spustil skill superpowers:"+name+".",
+		o.SessionID, []StepKey{step}, "stratus", at)
+	if err := t.attach(f, o.SessionID); err != nil {
+		return nil, "", err
+	}
+	return f, "", nil
+}
+
+// relsOf lists the repo-relative spec and plan paths an event names: written
+// files, the plan named by a written ledger, and paths in skill arguments.
+func (t *Tracker) relsOf(o Observation, paths []string) ([]string, error) {
+	var rels []string
+	for _, p := range paths {
+		kind, rel := ClassifyPath(p)
+		if kind == PathLedger {
+			b, err := t.readFile(p)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read ledger: %w", err)
+			}
+			_, rel = ClassifyPath(ParseLedger(string(b)).PlanPath)
+		}
+		if rel != "" {
+			rels = append(rels, rel)
+		}
+	}
+	return append(rels, RefsIn(o.Args)...), nil
+}
+
+// applyFiles reads the specs, plans and ledgers an event wrote into f. A
+// missing file (the write may have been a delete) is skipped.
+func (t *Tracker) applyFiles(f *Flow, paths []string) error {
+	for _, p := range paths {
+		kind, rel := ClassifyPath(p)
+		if kind == PathNone {
+			continue
+		}
+		var mtime int64
+		if kind == PathLedger {
+			fi, err := t.stat(p)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("stat ledger: %w", err)
+			}
+			mtime = fi.ModTime().UnixNano()
+		}
+		b, err := t.readFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read flow file: %w", err)
+		}
+		switch kind {
+		case PathDesign:
+			f.ApplyDesign(p, rel, string(b))
+		case PathPlan:
+			f.ApplyPlan(p, rel, string(b))
+		case PathLedger:
+			f.ApplyLedger(p, string(b), mtime)
+		}
+	}
+	return nil
+}
+
+// followLedger catches ledger changes between the ledger's own events: a
+// changed mtime re-reads it; a deleted ledger finishes implement and, when
+// implement is the last step, ends the flow as implemented.
+func (t *Tracker) followLedger(f *Flow, at string) error {
+	if f.LedgerPath == "" {
+		return nil
+	}
+	fi, err := t.stat(f.LedgerPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		if f.LedgerContent != "" {
+			n := len(f.Steps)
+			lastRuns := n > 0 && f.Steps[n-1].Key == Implement && f.Steps[n-1].Status == "running"
+			f.LedgerGone(at)
+			if lastRuns {
+				f.End("done", "implemented", at)
+			}
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat ledger: %w", err)
+	}
+	mtime := fi.ModTime().UnixNano()
+	if mtime == f.LedgerMTime {
+		return nil
+	}
+	b, err := t.readFile(f.LedgerPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read ledger: %w", err)
+	}
+	f.ApplyLedger(f.LedgerPath, string(b), mtime)
+	return nil
+}
+
+// attach adds the session to the flow once and links it in the store.
+func (t *Tracker) attach(f *Flow, sessionID string) error {
+	if sessionID == "" {
+		return nil
+	}
+	known := false
+	for _, s := range f.Sessions {
+		known = known || s == sessionID
+	}
+	if !known {
+		f.Sessions = append(f.Sessions, sessionID)
+	}
+	if err := t.store.AttachFlowSession(f.ID, sessionID); err != nil {
+		return fmt.Errorf("attach session: %w", err)
+	}
+	return nil
+}
+
+// save stores f with UpdatedAt at; the row's columns mirror the state.
+func (t *Tracker) save(f *Flow, at string) error {
+	f.UpdatedAt = at
+	b, err := json.Marshal(f)
+	if err != nil {
+		return fmt.Errorf("encode flow %s: %w", f.ID, err)
+	}
+	err = t.store.SaveFlow(db.FlowRow{ID: f.ID, Status: f.Status, LeadSession: f.LeadSession,
+		PlanRel: f.PlanRel, DesignRel: f.DesignRel, StateJSON: string(b), CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt})
+	if err != nil {
+		return fmt.Errorf("store flow %s: %w", f.ID, err)
+	}
+	return nil
+}
+
+// publish announces a saved change; a flow that ended with it is documented
+// when it has a design or a plan.
+func (t *Tracker) publish(f *Flow, ended bool) {
+	if t.notify != nil {
+		t.notify(f)
+	}
+	if ended && t.doc != nil && (f.DesignContent != "" || f.PlanContent != "") {
+		t.doc.DocumentFlow(f)
+	}
+}
+
+// freeID returns base, or base-2, base-3, … when a flow of any status has it.
+func (t *Tracker) freeID(base string) (string, error) {
+	id := base
+	for n := 2; ; n++ {
+		_, err := t.store.GetFlow(id)
+		if errors.Is(err, db.ErrFlowNotFound) {
+			return id, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("check flow id %s: %w", id, err)
+		}
+		id = fmt.Sprintf("%s-%d", base, n)
+	}
+}
+
+func (t *Tracker) stamp() string {
+	return t.now().UTC().Format(time.RFC3339)
+}
+
+func decodeRow(r db.FlowRow) (*Flow, error) {
+	f := &Flow{}
+	if err := json.Unmarshal([]byte(r.StateJSON), f); err != nil {
+		return nil, fmt.Errorf("decode flow %s: %w", r.ID, err)
+	}
+	return f, nil
+}
+
+func checkText(field, v string, max int) error {
+	if n := utf8.RuneCountInString(v); n < 1 || n > max {
+		return fmt.Errorf("%w: %s must be 1 to %d characters, got %d", ErrInvalid, field, max, n)
+	}
+	return nil
+}
+
+func parseSteps(steps []string) ([]StepKey, error) {
+	if len(steps) < 1 || len(steps) > 5 {
+		return nil, fmt.Errorf("%w: steps must list 1 to 5 steps, got %d", ErrInvalid, len(steps))
+	}
+	keys := make([]StepKey, 0, len(steps))
+	seen := map[StepKey]bool{}
+	for _, s := range steps {
+		k, ok := ParseStep(s)
+		if !ok {
+			return nil, fmt.Errorf("%w: steps: unknown step %q (known: clarify, diagnose, plan, implement, finish)", ErrInvalid, s)
+		}
+		if seen[k] {
+			return nil, fmt.Errorf("%w: steps: %q is listed twice", ErrInvalid, s)
+		}
+		seen[k] = true
+		keys = append(keys, k)
+	}
+	return keys, nil
+}
+
+// allStepsDone reports whether every step is done or skipped, and one is done.
+func allStepsDone(f *Flow) bool {
+	done := false
+	for _, s := range f.Steps {
+		switch s.Status {
+		case "done":
+			done = true
+		case "skipped":
+		default:
+			return false
+		}
+	}
+	return done
+}
+
+// firstLine is the first non-blank line of s, cut to max runes.
+func firstLine(s string, max int) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	line = strings.TrimSpace(line)
+	if r := []rune(line); len(r) > max {
+		line = strings.TrimSpace(string(r[:max]))
+	}
+	return line
+}
+
+// readCapped reads at most maxFileBytes of the file.
+func readCapped(path string) ([]byte, error) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("read capped: %w", err)
+	}
+	defer fh.Close()
+	b, err := io.ReadAll(io.LimitReader(fh, maxFileBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read capped %s: %w", path, err)
+	}
+	return b, nil
+}

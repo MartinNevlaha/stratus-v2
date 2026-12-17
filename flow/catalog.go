@@ -1,6 +1,7 @@
 // Package flow is the pure-Go model of the flow Stratus follows from Superpowers
 // skills and files: the step catalogue and tolerant readers of Superpowers
-// specs, plans and ledgers. It does no I/O.
+// specs, plans and ledgers. Only the Tracker does I/O: it reads the files
+// hooks report and keeps flows in a Store.
 package flow
 
 import "strings"

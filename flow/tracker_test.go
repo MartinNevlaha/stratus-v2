@@ -1,0 +1,791 @@
+package flow
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/db"
+)
+
+// The real database must satisfy Store.
+var _ Store = (*db.DB)(nil)
+
+// fakeStore keeps flows in memory with the lookup semantics of db.DB.
+type fakeStore struct {
+	mu       sync.Mutex
+	rows     map[string]db.FlowRow
+	sessions map[string]map[string]bool // flow id → session ids
+	saves    int
+	fail     error
+}
+
+func newFakeStore() *fakeStore {
+	return &fakeStore{rows: map[string]db.FlowRow{}, sessions: map[string]map[string]bool{}}
+}
+
+func sortRows(rs []db.FlowRow) {
+	sort.Slice(rs, func(i, j int) bool {
+		if rs[i].UpdatedAt != rs[j].UpdatedAt {
+			return rs[i].UpdatedAt > rs[j].UpdatedAt
+		}
+		return rs[i].ID > rs[j].ID
+	})
+}
+
+func (s *fakeStore) SaveFlow(r db.FlowRow) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail != nil {
+		return s.fail
+	}
+	if old, ok := s.rows[r.ID]; ok {
+		r.CreatedAt = old.CreatedAt
+	}
+	s.rows[r.ID] = r
+	s.saves++
+	return nil
+}
+
+func (s *fakeStore) GetFlow(id string) (db.FlowRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail != nil {
+		return db.FlowRow{}, s.fail
+	}
+	r, ok := s.rows[id]
+	if !ok {
+		return db.FlowRow{}, fmt.Errorf("get flow %s: %w", id, db.ErrFlowNotFound)
+	}
+	return r, nil
+}
+
+func (s *fakeStore) ListFlows(status string, limit int) ([]db.FlowRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail != nil {
+		return nil, s.fail
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	out := []db.FlowRow{}
+	for _, r := range s.rows {
+		if status == "" || r.Status == status {
+			out = append(out, r)
+		}
+	}
+	sortRows(out)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *fakeStore) RunningFlowForSession(sessionID string) (db.FlowRow, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail != nil {
+		return db.FlowRow{}, false, s.fail
+	}
+	var hits []db.FlowRow
+	for id, ss := range s.sessions {
+		if r, ok := s.rows[id]; ok && ss[sessionID] && r.Status == "running" {
+			hits = append(hits, r)
+		}
+	}
+	if len(hits) == 0 {
+		return db.FlowRow{}, false, nil
+	}
+	sortRows(hits)
+	return hits[0], true, nil
+}
+
+func (s *fakeStore) RunningFlowByRel(rel string) (db.FlowRow, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail != nil {
+		return db.FlowRow{}, false, s.fail
+	}
+	var hits []db.FlowRow
+	for _, r := range s.rows {
+		if rel != "" && r.Status == "running" && (r.PlanRel == rel || r.DesignRel == rel) {
+			hits = append(hits, r)
+		}
+	}
+	if len(hits) == 0 {
+		return db.FlowRow{}, false, nil
+	}
+	sortRows(hits)
+	return hits[0], true, nil
+}
+
+func (s *fakeStore) AttachFlowSession(flowID, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail != nil {
+		return s.fail
+	}
+	if s.sessions[flowID] == nil {
+		s.sessions[flowID] = map[string]bool{}
+	}
+	s.sessions[flowID][sessionID] = true
+	return nil
+}
+
+func (s *fakeStore) attached(flowID, sessionID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessions[flowID][sessionID]
+}
+
+func (s *fakeStore) saveCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saves
+}
+
+// fakeDoc records the flows it was asked to document.
+type fakeDoc struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func (d *fakeDoc) DocumentFlow(f *Flow) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ids = append(d.ids, f.ID)
+}
+
+func (d *fakeDoc) calls() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.ids...)
+}
+
+// newTestTracker returns a tracker over a fake store whose clock ticks one
+// second per reading, with a recording documenter and a notify counter.
+func newTestTracker(t *testing.T) (*Tracker, *fakeStore, *fakeDoc, *atomic.Int64) {
+	t.Helper()
+	s := newFakeStore()
+	tr := NewTracker(s)
+	d := &fakeDoc{}
+	tr.SetDocumenter(d)
+	notified := &atomic.Int64{}
+	tr.SetNotify(func(*Flow) { notified.Add(1) })
+	var tick atomic.Int64
+	base := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	tr.now = func() time.Time { return base.Add(time.Duration(tick.Add(1)) * time.Second) }
+	return tr, s, d, notified
+}
+
+func mustStart(t *testing.T, tr *Tracker, title, session string, steps ...string) *Flow {
+	t.Helper()
+	f, err := tr.Start(StartInput{Title: title, Reason: "because", SessionID: session, Steps: steps})
+	if err != nil {
+		t.Fatalf("Start(%q): %v", title, err)
+	}
+	return f
+}
+
+func mustObserve(t *testing.T, tr *Tracker, o Observation) *Flow {
+	t.Helper()
+	f, err := tr.Observe(o)
+	if err != nil {
+		t.Fatalf("Observe(%+v): %v", o, err)
+	}
+	return f
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendFile(path, content string) error {
+	fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := fh.WriteString(content); err != nil {
+		fh.Close()
+		return err
+	}
+	return fh.Close()
+}
+
+// storedFlow decodes the flow as the store holds it.
+func storedFlow(t *testing.T, s *fakeStore, id string) *Flow {
+	t.Helper()
+	r, err := s.GetFlow(id)
+	if err != nil {
+		t.Fatalf("stored flow %s: %v", id, err)
+	}
+	f := &Flow{}
+	if err := json.Unmarshal([]byte(r.StateJSON), f); err != nil {
+		t.Fatalf("decode stored flow %s: %v", id, err)
+	}
+	if r.Status != f.Status || r.LeadSession != f.LeadSession || r.PlanRel != f.PlanRel ||
+		r.DesignRel != f.DesignRel || r.UpdatedAt != f.UpdatedAt {
+		t.Fatalf("row columns do not mirror the state: %+v vs %+v", r, f)
+	}
+	return f
+}
+
+func TestTrackerStart_ValidatesInput(t *testing.T) {
+	valid := StartInput{Title: "X", Reason: "r", SessionID: "s1", Steps: []string{"plan"}}
+	cases := []struct {
+		name  string
+		edit  func(*StartInput)
+		field string
+	}{
+		{"empty title", func(in *StartInput) { in.Title = "" }, "title"},
+		{"long title", func(in *StartInput) { in.Title = strings.Repeat("ž", 201) }, "title"},
+		{"empty reason", func(in *StartInput) { in.Reason = "  " }, "reason"},
+		{"long reason", func(in *StartInput) { in.Reason = strings.Repeat("a", 1001) }, "reason"},
+		{"no steps", func(in *StartInput) { in.Steps = nil }, "steps"},
+		{"six steps", func(in *StartInput) {
+			in.Steps = []string{"clarify", "diagnose", "plan", "implement", "finish", "plan"}
+		}, "steps"},
+		{"unknown step", func(in *StartInput) { in.Steps = []string{"plan", "deploy"} }, "steps"},
+		{"duplicate step", func(in *StartInput) { in.Steps = []string{"plan", "implement", "plan"} }, "steps"},
+		{"no session", func(in *StartInput) { in.SessionID = "" }, "session_id"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tr, s, _, _ := newTestTracker(t)
+			in := valid
+			in.Steps = append([]string(nil), valid.Steps...)
+			c.edit(&in)
+			f, err := tr.Start(in)
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("err = %v, want ErrInvalid", err)
+			}
+			if !strings.Contains(err.Error(), c.field) {
+				t.Fatalf("message %q does not name %q", err.Error(), c.field)
+			}
+			if f != nil || s.saveCount() != 0 {
+				t.Fatalf("invalid start returned %v and saved %d times", f, s.saveCount())
+			}
+		})
+	}
+	tr, _, _, _ := newTestTracker(t)
+	in := valid
+	in.Title = strings.Repeat("ž", 200)
+	if _, err := tr.Start(in); err != nil {
+		t.Fatalf("200-rune title rejected: %v", err)
+	}
+}
+
+func TestTrackerStart_UniqueIDAndReplacesSessionFlow(t *testing.T) {
+	tr, s, d, notified := newTestTracker(t)
+	first := mustStart(t, tr, "X", "s1", "clarify", "plan")
+	if first.ID != "flow-x" || first.LeadSession != "s1" || first.History[0].By != "vedenie" {
+		t.Fatalf("first = %+v", first)
+	}
+	if !s.attached("flow-x", "s1") {
+		t.Fatal("lead session not attached")
+	}
+	second := mustStart(t, tr, "X", "s1", "plan")
+	if second.ID != "flow-x-2" || second.Status != "running" {
+		t.Fatalf("second = %+v", second)
+	}
+	old := storedFlow(t, s, "flow-x")
+	if old.Status != "abandoned" || old.Outcome != "replaced" || old.EndedAt == "" {
+		t.Fatalf("first flow after replace: %s/%s ended %q", old.Status, old.Outcome, old.EndedAt)
+	}
+	got, err := tr.RunningForSession("s1")
+	if err != nil || got == nil || got.ID != "flow-x-2" {
+		t.Fatalf("RunningForSession = %v, %v", got, err)
+	}
+	if n := notified.Load(); n != 3 {
+		t.Fatalf("notify calls = %d, want 3", n)
+	}
+	if calls := d.calls(); len(calls) != 0 {
+		t.Fatalf("flow without design or plan documented: %v", calls)
+	}
+}
+
+func TestTrackerStart_FinishedSessionFlowEndsDone(t *testing.T) {
+	tr, s, d, _ := newTestTracker(t)
+	root := t.TempDir()
+	f := mustStart(t, tr, "Hotové", "s1", "plan", "implement")
+	plan := filepath.Join(root, "docs/superpowers/plans/h.md")
+	writeFile(t, plan, planMD)
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{plan}})
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:writing-plans"})
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:executing-plans"})
+	if _, err := tr.SetSteps(f.ID, []string{"plan"}, "implementation dropped"); err != nil {
+		t.Fatal(err)
+	}
+	mustStart(t, tr, "Ďalšie", "s1", "clarify")
+	old := storedFlow(t, s, f.ID)
+	if old.Status != "done" || old.Outcome != "replaced" {
+		t.Fatalf("finished flow replaced as %s/%s", old.Status, old.Outcome)
+	}
+	if calls := d.calls(); len(calls) != 1 || calls[0] != f.ID {
+		t.Fatalf("documenter calls = %v", calls)
+	}
+}
+
+func TestTrackerObserve_SkillStartsStep(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := mustStart(t, tr, "Krok", "s1", "clarify", "plan")
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:writing-plans", Args: "go"})
+	if got == nil || got.ID != f.ID {
+		t.Fatalf("Observe = %+v", got)
+	}
+	if stepOf(got, Plan).Status != "running" || stepOf(got, Clarify).Status != "skipped" {
+		t.Fatalf("steps = %+v", got.Steps)
+	}
+	st := storedFlow(t, s, f.ID)
+	if stepOf(st, Plan).Status != "running" || st.UpdatedAt != "2026-12-17T10:00:02Z" {
+		t.Fatalf("stored = %+v", st)
+	}
+	saves, notes := s.saveCount(), notified.Load()
+	again := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:writing-plans"})
+	if again == nil || again.ID != f.ID {
+		t.Fatalf("repeat Observe = %+v", again)
+	}
+	if s.saveCount() != saves || notified.Load() != notes {
+		t.Fatalf("unchanged flow saved or notified again: saves %d→%d, notify %d→%d",
+			saves, s.saveCount(), notes, notified.Load())
+	}
+}
+
+func TestTrackerObserve_SkillWithoutFlowCreatesOne(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:brainstorming",
+		Args: "Oprava písma v termináli\nviac podrobností"})
+	if f == nil {
+		t.Fatal("no flow created")
+	}
+	if f.ID != "flow-oprava-pisma-v-terminali" || f.Title != "Oprava písma v termináli" || f.LeadSession != "s1" {
+		t.Fatalf("flow = %+v", f)
+	}
+	if f.Reason != "Stratus založil flow, lebo sa spustil skill superpowers:brainstorming." {
+		t.Fatalf("reason = %q", f.Reason)
+	}
+	if len(f.Steps) != 1 || f.Steps[0].Key != Clarify || f.Steps[0].Status != "running" {
+		t.Fatalf("steps = %+v", f.Steps)
+	}
+	if f.History[0].By != "stratus" || len(f.Sessions) != 1 || !s.attached(f.ID, "s1") {
+		t.Fatalf("history %+v sessions %v", f.History, f.Sessions)
+	}
+	storedFlow(t, s, f.ID)
+
+	g := mustObserve(t, tr, Observation{SessionID: "s2", Kind: "skill", Skill: "systematic-debugging"})
+	if g == nil || g.Title != "Flow Príčina" || g.ID != "flow-flow-pricina" {
+		t.Fatalf("flow without args = %+v", g)
+	}
+	if g.Reason != "Stratus založil flow, lebo sa spustil skill superpowers:systematic-debugging." {
+		t.Fatalf("reason = %q", g.Reason)
+	}
+
+	if h := mustObserve(t, tr, Observation{SessionID: "s3", Kind: "skill", Skill: "superpowers:test-driven-development"}); h != nil {
+		t.Fatalf("skill without a step created %+v", h)
+	}
+}
+
+func TestTrackerObserve_DesignPlanLedgerLifecycle(t *testing.T) {
+	tr, s, d, _ := newTestTracker(t)
+	root := t.TempDir()
+	f := mustStart(t, tr, "Celý cyklus", "s1", "clarify", "plan", "implement")
+
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:brainstorming"})
+	writeFile(t, filepath.Join(root, "docs/superpowers/specs/x-design.md"), "# Design\n")
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Cwd: root, Kind: "file",
+		Paths: []string{"docs/superpowers/specs/x-design.md"}})
+	if got.DesignRel != "docs/superpowers/specs/x-design.md" || got.DesignContent != "# Design\n" ||
+		got.DesignPath != filepath.Join(root, "docs/superpowers/specs/x-design.md") {
+		t.Fatalf("design = %q %q %q", got.DesignPath, got.DesignRel, got.DesignContent)
+	}
+
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:writing-plans"})
+	plan := filepath.Join(root, "docs/superpowers/plans/x.md")
+	writeFile(t, plan, "# Plan\n\n### Task 1: One\n\n### Task 2: Two\n\n### Task 3: Three\n")
+	got = mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{plan}})
+	if got.PlanRel != "docs/superpowers/plans/x.md" || len(got.Tasks) != 3 {
+		t.Fatalf("plan rel %q tasks %+v", got.PlanRel, got.Tasks)
+	}
+
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:subagent-driven-development"})
+	ledgerDir := filepath.Join(root, ".superpowers/sdd/x")
+	writeFile(t, filepath.Join(ledgerDir, "progress.md"), "# SDD ledger — plan: docs/superpowers/plans/x.md\n\n"+
+		"Task 1: complete (commits 1111111..2222222, review clean)\n"+
+		"Ruling: keep the old parser\n"+
+		"Task 2: complete (commits 2222222..3333333, review clean)\n")
+	got = mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{filepath.Join(ledgerDir, "progress.md")}})
+	if got.DoneTasks() != 2 || len(got.Tasks) != 3 || got.Tasks[1].Commits != "2222222..3333333" {
+		t.Fatalf("tasks = %+v", got.Tasks)
+	}
+	if len(got.Rulings) != 1 || got.Rulings[0] != "Ruling: keep the old parser" {
+		t.Fatalf("rulings = %v", got.Rulings)
+	}
+	if got.Status != "running" || stepOf(got, Implement).Status != "running" {
+		t.Fatalf("flow ended early: %+v", got)
+	}
+	if len(d.calls()) != 0 {
+		t.Fatal("documented before the end")
+	}
+
+	if err := os.RemoveAll(ledgerDir); err != nil {
+		t.Fatal(err)
+	}
+	got = mustObserve(t, tr, Observation{SessionID: "s1", Kind: "bash", Command: "rm -rf " + ledgerDir, Paths: []string{ledgerDir}})
+	if stepOf(got, Implement).Status != "done" {
+		t.Fatalf("implement = %+v", stepOf(got, Implement))
+	}
+	if got.Status != "done" || got.Outcome != "implemented" {
+		t.Fatalf("flow = %s/%s", got.Status, got.Outcome)
+	}
+	if st := storedFlow(t, s, f.ID); st.Status != "done" || st.Outcome != "implemented" {
+		t.Fatalf("stored = %s/%s", st.Status, st.Outcome)
+	}
+	if after := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "bash", Command: "ls"}); after != nil {
+		t.Fatalf("ended flow still observed: %+v", after)
+	}
+	if calls := d.calls(); len(calls) != 1 || calls[0] != f.ID {
+		t.Fatalf("documenter calls = %v", calls)
+	}
+}
+
+func TestTrackerObserve_LedgerGoneAfterRestartDoesNotEnd(t *testing.T) {
+	tr, _, d, _ := newTestTracker(t)
+	root := t.TempDir()
+	mustStart(t, tr, "Späť", "s1", "plan", "implement")
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:subagent-driven-development"})
+	ledgerDir := filepath.Join(root, ".superpowers/sdd/b")
+	writeFile(t, filepath.Join(ledgerDir, "progress.md"), "# SDD ledger — plan: docs/superpowers/plans/b.md\n")
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{filepath.Join(ledgerDir, "progress.md")}})
+	// Back to planning: implement finishes as a later running step.
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:writing-plans"})
+	if err := os.RemoveAll(ledgerDir); err != nil {
+		t.Fatal(err)
+	}
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "bash", Command: "rm -rf " + ledgerDir, Paths: []string{ledgerDir}})
+	if got == nil || got.Status != "running" || stepOf(got, Plan).Status != "running" {
+		t.Fatalf("flow = %+v", got)
+	}
+	if len(d.calls()) != 0 {
+		t.Fatal("documented a running flow")
+	}
+}
+
+func TestTrackerObserve_LedgerRereadRules(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	mustStart(t, tr, "Záznam", "s1", "plan", "implement")
+	ledger := filepath.Join(root, ".superpowers/sdd/l/progress.md")
+	writeFile(t, ledger, "# SDD ledger — plan: docs/superpowers/plans/l.md\n\nTask 1: complete\n")
+	stamp := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(ledger, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{ledger}}); got.DoneTasks() != 1 {
+		t.Fatalf("done = %d", got.DoneTasks())
+	}
+
+	// The event names the ledger: it is re-read although its mtime did not move.
+	if err := appendFile(ledger, "Task 2: complete\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(ledger, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{ledger}}); got.DoneTasks() != 2 {
+		t.Fatalf("ledger event with the same mtime: done = %d, want 2", got.DoneTasks())
+	}
+
+	// Another event re-reads the ledger only when its mtime moved.
+	if err := appendFile(ledger, "Task 3: complete\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(ledger, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	other := Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:test-driven-development"}
+	if got := mustObserve(t, tr, other); got.DoneTasks() != 2 {
+		t.Fatalf("unchanged mtime re-read: done = %d, want 2", got.DoneTasks())
+	}
+	later := stamp.Add(time.Minute)
+	if err := os.Chtimes(ledger, later, later); err != nil {
+		t.Fatal(err)
+	}
+	got := mustObserve(t, tr, other)
+	if got.DoneTasks() != 3 || got.LedgerMTime != later.UnixNano() {
+		t.Fatalf("changed mtime: done = %d, mtime %d", got.DoneTasks(), got.LedgerMTime)
+	}
+}
+
+func TestTrackerObserve_CapsFileReads(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	mustStart(t, tr, "Veľký plán", "s1", "plan")
+	plan := filepath.Join(root, "docs/superpowers/plans/big.md")
+	writeFile(t, plan, "### Task 1: One\n"+strings.Repeat("x", 600<<10))
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{plan}})
+	if len(got.PlanContent) != 512<<10 || len(got.Tasks) != 1 {
+		t.Fatalf("plan content %d bytes, tasks %d", len(got.PlanContent), len(got.Tasks))
+	}
+}
+
+func TestTrackerObserve_MissingFileSkipped(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	mustStart(t, tr, "Zmazané", "s1", "plan")
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "bash", Command: "rm docs/superpowers/plans/gone.md",
+		Paths: []string{filepath.Join(root, "docs/superpowers/plans/gone.md")}})
+	if got == nil || got.PlanRel != "" {
+		t.Fatalf("missing plan applied: %+v", got)
+	}
+}
+
+func TestTrackerObserve_FinishOutcomeEndsFlow(t *testing.T) {
+	tr, s, d, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Koniec", "s1", "plan", "implement", "finish")
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:writing-plans"})
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "bash", Command: "gh pr create --fill"})
+	if got.Status != "running" {
+		t.Fatalf("finish command during plan ended the flow: %s/%s", got.Status, got.Outcome)
+	}
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:finishing-a-development-branch"})
+	got = mustObserve(t, tr, Observation{SessionID: "s1", Kind: "bash", Command: `git push -u origin x && gh pr create --title "X"`})
+	if got.Status != "done" || got.Outcome != "pr" || stepOf(got, Finish).Status != "done" {
+		t.Fatalf("flow = %s/%s finish %+v", got.Status, got.Outcome, stepOf(got, Finish))
+	}
+	if st := storedFlow(t, s, f.ID); st.Status != "done" || st.Outcome != "pr" {
+		t.Fatalf("stored = %s/%s", st.Status, st.Outcome)
+	}
+	if calls := d.calls(); len(calls) != 0 {
+		t.Fatalf("flow without design or plan documented: %v", calls)
+	}
+}
+
+func TestTrackerObserve_WorktreePathMatchesFlow(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	f := mustStart(t, tr, "Worktree", "s1", "plan", "implement")
+	plan := filepath.Join(root, "docs/superpowers/plans/x.md")
+	writeFile(t, plan, planMD)
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{plan}})
+
+	ledger := filepath.Join(root, ".worktrees/f/.superpowers/sdd/x/progress.md")
+	writeFile(t, ledger, "# SDD ledger — plan: docs/superpowers/plans/x.md\n\nTask 1: complete (commits aaaaaaa..bbbbbbb, review clean)\n")
+	got := mustObserve(t, tr, Observation{SessionID: "s2", Cwd: filepath.Join(root, ".worktrees/f"), Kind: "file", Paths: []string{ledger}})
+	if got == nil || got.ID != f.ID {
+		t.Fatalf("worktree ledger did not find the flow: %+v", got)
+	}
+	if !s.attached(f.ID, "s2") || len(got.Sessions) != 2 || got.Sessions[1] != "s2" {
+		t.Fatalf("session not attached: %v", got.Sessions)
+	}
+	if got.DoneTasks() != 1 || got.Tasks[0].Status != "done" || got.LedgerPath != ledger {
+		t.Fatalf("tasks = %+v ledger %q", got.Tasks, got.LedgerPath)
+	}
+	if again, _ := tr.RunningForSession("s2"); again == nil || again.ID != f.ID {
+		t.Fatalf("RunningForSession(s2) = %+v", again)
+	}
+}
+
+func TestTrackerObserve_NewSessionJoinsBySpecPath(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	f := mustStart(t, tr, "Spec", "s1", "clarify", "plan")
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:brainstorming"})
+	spec := filepath.Join(root, "docs/superpowers/specs/s-design.md")
+	writeFile(t, spec, "# S\n")
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{spec}})
+
+	got := mustObserve(t, tr, Observation{SessionID: "s2", Kind: "skill", Skill: "superpowers:writing-plans",
+		Args: "Write the plan for docs/superpowers/specs/s-design.md"})
+	if got == nil || got.ID != f.ID {
+		t.Fatalf("session B did not join: %+v", got)
+	}
+	if stepOf(got, Plan).Status != "running" || !s.attached(f.ID, "s2") {
+		t.Fatalf("plan %+v attached %v", stepOf(got, Plan), s.attached(f.ID, "s2"))
+	}
+	all, err := tr.List("all", 0)
+	if err != nil || len(all) != 1 {
+		t.Fatalf("List = %d flows, %v", len(all), err)
+	}
+}
+
+func TestTrackerObserve_UnrelatedEventIgnored(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f, err := tr.Observe(Observation{SessionID: "s1", Kind: "bash", Command: "ls"})
+	if f != nil || err != nil {
+		t.Fatalf("Observe = %+v, %v", f, err)
+	}
+	if s.saveCount() != 0 || notified.Load() != 0 {
+		t.Fatal("unrelated event saved or notified")
+	}
+}
+
+func TestTrackerObserve_StoreErrorReturned(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	s.fail = errors.New("disk full")
+	f, err := tr.Observe(Observation{SessionID: "s1", Kind: "skill", Skill: "superpowers:brainstorming"})
+	if f != nil || err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("Observe = %+v, %v", f, err)
+	}
+}
+
+func TestTrackerObserve_ConcurrentEventsKeepAllTasks(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	f := mustStart(t, tr, "Paralelne", "lead", "plan", "implement")
+	var plan strings.Builder
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&plan, "### Task %d: Úloha %d\n\n", i, i)
+	}
+	planPath := filepath.Join(root, "docs/superpowers/plans/p.md")
+	writeFile(t, planPath, plan.String())
+	mustObserve(t, tr, Observation{SessionID: "lead", Kind: "file", Paths: []string{planPath}})
+	ledger := filepath.Join(root, ".superpowers/sdd/p/progress.md")
+	writeFile(t, ledger, "# SDD ledger — plan: docs/superpowers/plans/p.md\n\n")
+
+	var appendMu sync.Mutex
+	var wg sync.WaitGroup
+	for i := 1; i <= 20; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			appendMu.Lock()
+			err := appendFile(ledger, fmt.Sprintf("Task %d: complete (commits aaaaaaa..bbbbbbb, review clean)\n", n))
+			appendMu.Unlock()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			session := "lead"
+			if n%2 == 0 {
+				session = fmt.Sprintf("worker-%d", n)
+			}
+			if _, err := tr.Observe(Observation{SessionID: session, Kind: "file", Paths: []string{ledger}}); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	got := storedFlow(t, s, f.ID)
+	if got.DoneTasks() != 20 {
+		t.Fatalf("done tasks = %d, want 20", got.DoneTasks())
+	}
+	if len(got.Sessions) != 11 {
+		t.Fatalf("sessions = %v", got.Sessions)
+	}
+}
+
+func TestTrackerClose_UserClose(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Zatvor", "s1", "plan", "implement")
+	got, err := tr.Close(f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "done" || got.Outcome != "closed" {
+		t.Fatalf("closed = %s/%s", got.Status, got.Outcome)
+	}
+	last := got.History[len(got.History)-1]
+	if last.By != "používateľ" || last.At != got.EndedAt {
+		t.Fatalf("history = %+v", got.History)
+	}
+	if st := storedFlow(t, s, f.ID); st.Status != "done" || st.Outcome != "closed" {
+		t.Fatalf("stored = %s/%s", st.Status, st.Outcome)
+	}
+	if _, err := tr.Close(f.ID); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("second close err = %v", err)
+	}
+	if _, err := tr.Close("flow-none"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown close err = %v", err)
+	}
+}
+
+func TestTrackerSetSteps_ValidatesAndRecords(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Kroky", "s1", "plan")
+	if _, err := tr.SetSteps(f.ID, []string{"plan", "deploy"}, "why"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown step err = %v", err)
+	}
+	if _, err := tr.SetSteps(f.ID, []string{"plan"}, ""); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "reason") {
+		t.Fatalf("empty reason err = %v", err)
+	}
+	if _, err := tr.SetSteps("flow-none", []string{"plan"}, "why"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown flow err = %v", err)
+	}
+	got, err := tr.SetSteps(f.ID, []string{"diagnose", "plan", "implement"}, "it is a bug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := got.History[len(got.History)-1]
+	if len(got.Steps) != 3 || last.By != "vedenie" || last.Reason != "it is a bug" {
+		t.Fatalf("steps %+v history %+v", got.Steps, last)
+	}
+	if st := storedFlow(t, s, f.ID); len(st.Steps) != 3 {
+		t.Fatalf("stored steps = %+v", st.Steps)
+	}
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.SetSteps(f.ID, []string{"plan"}, "why"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ended flow err = %v", err)
+	}
+}
+
+func TestTrackerGet_UnknownIsNotFound(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Get", "s1", "plan")
+	got, err := tr.Get(f.ID)
+	if err != nil || got.ID != f.ID || got.Title != "Get" {
+		t.Fatalf("Get = %+v, %v", got, err)
+	}
+	if _, err := tr.Get("flow-none"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestTrackerList_FiltersStatus(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	mustStart(t, tr, "A", "s1", "plan")
+	mustStart(t, tr, "B", "s1", "plan") // replaces A
+	for status, want := range map[string][]string{
+		"all":       {"flow-b", "flow-a"},
+		"":          {"flow-b", "flow-a"},
+		"running":   {"flow-b"},
+		"abandoned": {"flow-a"},
+		"done":      {},
+	} {
+		got, err := tr.List(status, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := []string{}
+		for _, f := range got {
+			ids = append(ids, f.ID)
+		}
+		if strings.Join(ids, ",") != strings.Join(want, ",") {
+			t.Errorf("List(%q) = %v, want %v", status, ids, want)
+		}
+	}
+}
+
+func TestTrackerRunningForSession_NoneIsNil(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f, err := tr.RunningForSession("nobody")
+	if f != nil || err != nil {
+		t.Fatalf("RunningForSession = %+v, %v", f, err)
+	}
+}
