@@ -104,9 +104,9 @@ it('should keep Odoslať odpoveď disabled until every question has an answer', 
   try {
     const send = byText<HTMLButtonElement>(target, 'button', 'Odoslať odpoveď')
     expect(send.disabled).toBe(true)
-    target.querySelector<HTMLInputElement>('input[name="w1-0"]')!.click(); flushSync()
+    target.querySelector<HTMLInputElement>('input[name$="-0"]')!.click(); flushSync()
     expect(send.disabled).toBe(true)
-    target.querySelector<HTMLInputElement>('input[name="w1-1"]')!.click(); flushSync()
+    target.querySelector<HTMLInputElement>('input[name$="-1"]')!.click(); flushSync()
     expect(send.disabled).toBe(false)
   } finally { await cleanup() }
 })
@@ -174,4 +174,60 @@ it('should show the command of a permission request', async () => {
     expect(target.querySelector('code')?.textContent).toBe('rm -rf build')
     expect(target.textContent).toContain('Povoľuje sa v termináli.')
   } finally { await cleanup() }
+})
+
+it('should give the radio groups of two cards for one wait different names', async () => {
+  const w = makeWait({ questions: [question({ multiSelect: false }), question({ question: 'b' })] })
+  const a = render(w)
+  const b = render(w)
+  try {
+    const names = (t: Element) => new Set([...t.querySelectorAll<HTMLInputElement>('input[type=radio]')].map(i => i.name))
+    const na = names(a.target), nb = names(b.target)
+    expect(na.size).toBe(2)
+    for (const n of na) expect(nb.has(n)).toBe(false)
+  } finally { await a.cleanup(); await b.cleanup() }
+})
+
+it('should keep the buttons disabled after the answer was sent until the card goes away', async () => {
+  answerWait.mockResolvedValue({})
+  const { target, cleanup } = render(makeWait({ questions: [question({ multiSelect: true })] }))
+  try {
+    target.querySelectorAll<HTMLInputElement>('input[type=checkbox]')[0].click(); flushSync()
+    byText<HTMLButtonElement>(target, 'button', 'Odoslať odpoveď').click()
+    await settle()
+    expect(answerWait).toHaveBeenCalledTimes(1)
+    expect(byText<HTMLButtonElement>(target, 'button', 'Odoslať odpoveď').disabled).toBe(true)
+    expect(byText<HTMLButtonElement>(target, 'button', 'Odpovedať v termináli').disabled).toBe(true)
+  } finally { await cleanup() }
+})
+
+it('should keep the buttons disabled after the question was released', async () => {
+  releaseWait.mockResolvedValue({})
+  const { target, cleanup } = render(makeWait())
+  try {
+    byText<HTMLButtonElement>(target, 'button', 'Odpovedať v termináli').click()
+    await settle()
+    expect(byText<HTMLButtonElement>(target, 'button', 'Odpovedať v termináli').disabled).toBe(true)
+  } finally { await cleanup() }
+})
+
+it('should enable the buttons again when answering fails', async () => {
+  answerWait.mockRejectedValue(new Error('500 {"error":"zlyhalo"}'))
+  const { target, cleanup } = render(makeWait())
+  try {
+    byText<HTMLElement>(target, '.o-label', 'v1').click()
+    await settle()
+    expect(target.querySelector('[role=alert]')?.textContent).toBe('zlyhalo')
+    expect(byText<HTMLButtonElement>(target, 'button', 'Odpovedať v termináli').disabled).toBe(false)
+  } finally { await cleanup() }
+})
+
+it('should render options that share a label', async () => {
+  const dup = question({ options: [{ label: 'rovnaká', description: 'a' }, { label: 'rovnaká', description: 'b' }] })
+  const one = render(makeWait({ questions: [dup] }))
+  const many = render(makeWait({ questions: [{ ...dup, multiSelect: true }] }))
+  try {
+    expect(one.target.querySelectorAll('.option:not(.other)').length).toBe(2)
+    expect(many.target.querySelectorAll('input[type=checkbox]').length).toBe(3)
+  } finally { await one.cleanup(); await many.cleanup() }
 })

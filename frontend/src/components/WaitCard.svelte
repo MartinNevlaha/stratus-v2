@@ -1,9 +1,12 @@
 <script lang="ts">
   import { answerWait, releaseWait } from '$lib/api'
+  import { messageOf } from '$lib/apiMessage'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
   import type { Wait } from '$lib/types'
 
   let { wait }: { wait: Wait } = $props()
+  // The same wait can be on screen twice (Overview and the terminal tabs); radio groups need names of their own.
+  const uid = $props.id()
 
   interface Choice { picked: string[]; other: boolean; otherText: string }
 
@@ -43,29 +46,14 @@
     setChoice(i, { picked: c.picked.includes(label) ? c.picked.filter(l => l !== label) : [...c.picked, label] })
   }
 
-  // The API reports "<status> <body>"; show the body's message when it is JSON.
-  function messageOf(e: unknown): string {
-    const text = e instanceof Error ? e.message : String(e)
-    const m = text.match(/^\d{3} (\{.*\})\s*$/s)
-    if (m) {
-      try {
-        const body = JSON.parse(m[1]) as { error?: unknown }
-        if (typeof body.error === 'string') return body.error
-      } catch {
-        // not JSON: show the text as it is
-      }
-    }
-    return text
-  }
-
   async function run(action: () => Promise<unknown>) {
     busy = true
     error = ''
     try {
       await action()
+      // Stay busy: the card goes away with the next waits_changed refresh, and until then a second click must not send again.
     } catch (e) {
       error = messageOf(e)
-    } finally {
       busy = false
     }
   }
@@ -101,7 +89,7 @@
         </div>
         {#if held}
           {#if oneClick}
-            {#each q.options as o (o.label)}
+            {#each q.options as o, j (j)}
               <button class="option" disabled={busy} onclick={() => submit({ [q.question]: o.label })}>
                 <span class="o-label">{o.label}</span>
                 {#if o.description}<span class="o-desc">{o.description}</span>{/if}
@@ -109,12 +97,12 @@
             {/each}
             <button class="option other" disabled={busy} onclick={() => setChoice(i, { other: true })}>Iná odpoveď…</button>
           {:else}
-            {#each q.options as o (o.label)}
+            {#each q.options as o, j (j)}
               <label class="choice">
                 {#if q.multiSelect}
                   <input type="checkbox" checked={c.picked.includes(o.label)} onchange={() => toggle(i, o.label)} />
                 {:else}
-                  <input type="radio" name={`${wait.id}-${i}`} checked={!c.other && c.picked[0] === o.label}
+                  <input type="radio" name={`${uid}-${i}`} checked={!c.other && c.picked[0] === o.label}
                     onchange={() => setChoice(i, { picked: [o.label], other: false })} />
                 {/if}
                 <span class="o-label">{o.label}</span>
@@ -125,7 +113,7 @@
               {#if q.multiSelect}
                 <input type="checkbox" checked={c.other} onchange={() => setChoice(i, { other: !c.other })} />
               {:else}
-                <input type="radio" name={`${wait.id}-${i}`} checked={c.other}
+                <input type="radio" name={`${uid}-${i}`} checked={c.other}
                   onchange={() => setChoice(i, { other: true, picked: [] })} />
               {/if}
               <span class="o-label">Iná odpoveď…</span>
