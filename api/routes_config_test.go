@@ -131,6 +131,19 @@ func TestHandleGetQuestionsConfig_Default(t *testing.T) {
 	}
 }
 
+func TestHandlePutQuestionsConfig_MissingWaitSecondsRejected(t *testing.T) {
+	for _, bad := range []string{`{}`, `{"wait_seconds":null}`, `{"other":1}`} {
+		s := newConfigTestServer(t)
+		w := putQuestions(s, bad)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "wait_seconds is required") {
+			t.Errorf("%s = %d %s, want 400 \"wait_seconds is required\"", bad, w.Code, w.Body.String())
+		}
+		if s.cfg.Questions.WaitSeconds != 60 {
+			t.Errorf("%s changed wait_seconds to %d", bad, s.cfg.Questions.WaitSeconds)
+		}
+	}
+}
+
 func TestHandlePutQuestionsConfig_Bounds(t *testing.T) {
 	for _, bad := range []string{`{"wait_seconds":-1}`, `{"wait_seconds":601}`, `{"wait_seconds":"x"}`, `{`} {
 		s := newConfigTestServer(t)

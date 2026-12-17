@@ -47,11 +47,18 @@ func (s *Server) handleGetQuestionsConfig(w http.ResponseWriter, r *http.Request
 // PUT /api/config/questions — updates how long a question is held for the dashboard.
 // Body: {"wait_seconds":60} — 0..600, 0 never holds.
 func (s *Server) handlePutQuestionsConfig(w http.ResponseWriter, r *http.Request) {
-	var body config.QuestionsConfig
-	if err := decodeBody(r, &body); err != nil {
+	var in struct {
+		WaitSeconds *int `json:"wait_seconds"` // a pointer tells a missing or null value from 0
+	}
+	if err := decodeBody(r, &in); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
 		return
 	}
+	if in.WaitSeconds == nil {
+		jsonErr(w, http.StatusBadRequest, "wait_seconds is required")
+		return
+	}
+	body := config.QuestionsConfig{WaitSeconds: *in.WaitSeconds}
 	if err := config.ValidateQuestionsConfig(body); err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return

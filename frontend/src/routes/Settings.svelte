@@ -10,6 +10,7 @@
     getLanguage,
     setLanguage,
   } from '$lib/api'
+  import { messageOf } from '$lib/apiMessage'
   import type { Language, LLMConfig, WikiConfig } from '$lib/types'
   import { appState } from '$lib/store.svelte'
   import VexorIndexStatus from '../components/VexorIndexStatus.svelte'
@@ -56,7 +57,9 @@
   let wikiSaveMsg = $state<string | null>(null)
   let wikiSaveError = $state<string | null>(null)
 
-  let questionWaitSeconds = $state(0)
+  let questionWaitSeconds = $state<number | null>(0)
+  // An empty field binds to null and a decimal is no whole number of seconds: the server would reject both.
+  let questionWaitValid = $derived(Number.isInteger(questionWaitSeconds))
   let questionsSaving = $state(false)
   let questionsSaveMsg = $state<string | null>(null)
   let questionsSaveError = $state<string | null>(null)
@@ -117,12 +120,12 @@
     questionsSaveMsg = null
     questionsSaveError = null
     try {
-      const saved = await updateQuestionsConfig({ wait_seconds: questionWaitSeconds })
+      const saved = await updateQuestionsConfig({ wait_seconds: questionWaitSeconds as number })
       questionWaitSeconds = saved.wait_seconds
       questionsSaveMsg = 'Uložené'
       setTimeout(() => { questionsSaveMsg = null }, 3000)
     } catch (e) {
-      questionsSaveError = e instanceof Error ? e.message : 'Uloženie zlyhalo'
+      questionsSaveError = messageOf(e) || 'Uloženie zlyhalo'
     } finally {
       questionsSaving = false
     }
@@ -200,7 +203,7 @@
       </div>
 
       <div class="actions">
-        <button class="btn-primary" onclick={saveQuestions} disabled={questionsSaving}>
+        <button class="btn-primary" onclick={saveQuestions} disabled={questionsSaving || !questionWaitValid}>
           {questionsSaving ? 'Ukladá sa…' : 'Uložiť'}
         </button>
         {#if questionsSaveMsg}
