@@ -590,7 +590,7 @@ func TestFlowRecordRaise_AppendsHistory(t *testing.T) {
 		t.Fatalf("history = %+v", f.History)
 	}
 	h := f.History[before]
-	if h.By != "Vedenie" || h.At != t1 || h.Change != "Zvýšený stupeň pre Implementácia: jednoduchá → bežná" || h.Reason != "BLOCKED twice" {
+	if h.By != "vedenie" || h.At != t1 || h.Change != "Zvýšený stupeň pre Implementácia: jednoduchá → bežná" || h.Reason != "BLOCKED twice" {
 		t.Errorf("entry = %+v", h)
 	}
 	if f.UpdatedAt != t1 {

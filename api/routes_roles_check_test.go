@@ -88,7 +88,7 @@ func TestRolesCheck_RaiseWritesFlowHistory(t *testing.T) {
 	}
 	got := decodeFlow(t, doFlow(h, "GET", "/api/flows/"+f.ID, ""))
 	last := got.History[len(got.History)-1]
-	if last.By != "Vedenie" || last.Change != "Zvýšený stupeň pre Implementácia: bežná → náročná" || last.Reason != "BLOCKED twice" {
+	if last.By != "vedenie" || last.Change != "Zvýšený stupeň pre Implementácia: bežná → náročná" || last.Reason != "BLOCKED twice" {
 		t.Errorf("history = %+v", last)
 	}
 	if l := s.roleLaunches[0]; l.Raised != "BLOCKED twice" || l.Difficulty != flow.Hard {

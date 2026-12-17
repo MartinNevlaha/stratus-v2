@@ -1370,7 +1370,7 @@ func TestTrackerRecordRaise_AppendsToRunningFlow(t *testing.T) {
 	}
 	st := storedFlow(t, s, f.ID)
 	last := st.History[len(st.History)-1]
-	if last.By != "Vedenie" || last.Change != "Zvýšený stupeň pre Implementácia: jednoduchá → bežná" || last.Reason != "BLOCKED twice" {
+	if last.By != "vedenie" || last.Change != "Zvýšený stupeň pre Implementácia: jednoduchá → bežná" || last.Reason != "BLOCKED twice" {
 		t.Errorf("history = %+v", last)
 	}
 	if notified.Load() != before+1 {
