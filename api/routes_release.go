@@ -30,25 +30,33 @@ func (s *Server) deployCommands() []string {
 	return out
 }
 
-// POST /api/release/check answers rule 3 for a release command the release_guard hook
-// found: allow when the session's running flow holds a grant for its kind, hold it for the window in
-// bypass mode (Claude Code would ask nothing there), else ask in the terminal.
+// POST /api/release/check answers rule 3 for the release commands the release_guard hook
+// found in one Bash command: allow when the session's running flow holds a grant for every
+// kind, hold the command for the window in bypass mode (Claude Code would ask nothing
+// there), else ask in the terminal.
 func (s *Server) handleReleaseCheck(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		SessionID      string `json:"session_id"`
-		AgentID        string `json:"agent_id"`
-		TerminalID     string `json:"terminal_id"`
-		Command        string `json:"command"`
-		Kind           string `json:"kind"`
-		PermissionMode string `json:"permission_mode"`
+		SessionID      string   `json:"session_id"`
+		AgentID        string   `json:"agent_id"`
+		TerminalID     string   `json:"terminal_id"`
+		Command        string   `json:"command"`
+		Kinds          []string `json:"kinds"`
+		PermissionMode string   `json:"permission_mode"`
 	}
 	if !decodeFlowBody(w, r, &in) {
 		return
 	}
-	kind := release.Kind(in.Kind)
+	kinds := make([]release.Kind, len(in.Kinds))
+	for i, k := range in.Kinds {
+		kinds[i] = release.Kind(k)
+		if !releaseKinds[kinds[i]] {
+			jsonErr(w, http.StatusBadRequest, "kinds must list push, merge-main, pr-merge or deploy")
+			return
+		}
+	}
 	switch {
-	case !releaseKinds[kind]:
-		jsonErr(w, http.StatusBadRequest, "kind must be push, merge-main, pr-merge or deploy")
+	case len(kinds) == 0:
+		jsonErr(w, http.StatusBadRequest, "kinds is required")
 		return
 	case in.SessionID == "":
 		jsonErr(w, http.StatusBadRequest, "session_id is required")
@@ -66,20 +74,42 @@ func (s *Server) handleReleaseCheck(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var pending []release.Kind
+	for _, k := range kinds {
+		if f == nil || !hasGrant(f, k) {
+			pending = append(pending, k)
+		}
+	}
 	verdict := map[string]string{"decision": "ask", "reason": "", "wait_id": ""}
 	switch {
-	case f != nil && hasGrant(f, kind):
+	case len(pending) == 0:
 		verdict["decision"] = "allow"
 	case in.PermissionMode == "bypassPermissions":
-		wait := s.waits.OpenRelease(in.SessionID, in.AgentID, in.TerminalID, kind, in.Command)
+		wait := s.waits.OpenRelease(in.SessionID, in.AgentID, in.TerminalID, pending[0], kinds, in.Command)
 		if f != nil {
 			s.waits.Annotate(wait.ID, f.ID, f.Title)
 		}
 		verdict["decision"], verdict["wait_id"] = "hold", wait.ID
 	default:
-		verdict["reason"] = fmt.Sprintf("Stratus, pravidlo 3: %s potrebuje tvoj súhlas. Povoľ to tu v termináli alebo cez Remote Control.", kind.Label())
+		verb := "potrebuje"
+		if len(kinds) > 1 {
+			verb = "potrebujú"
+		}
+		verdict["reason"] = fmt.Sprintf("Stratus, pravidlo 3: %s %s tvoj súhlas. Povoľ to tu v termináli alebo cez Remote Control.", labels(kinds), verb)
 	}
 	json200(w, verdict)
+}
+
+// labels names the kinds for the user: "push", "push a nasadenie", "push, zlúčenie PR a nasadenie".
+func labels(kinds []release.Kind) string {
+	names := make([]string, len(kinds))
+	for i, k := range kinds {
+		names[i] = k.Label()
+	}
+	if len(names) == 1 {
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " a " + names[len(names)-1]
 }
 
 // POST /api/release/record notes a release command that ran in the session's running flow.

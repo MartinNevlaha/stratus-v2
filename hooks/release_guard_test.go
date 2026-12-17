@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,11 +15,11 @@ import (
 
 // releaseCalls records what the fake Stratus API received.
 type releaseCalls struct {
-	mu       sync.Mutex
-	n        int32
-	checked  map[string]any
-	recorded map[string]any
-	awaited  string
+	mu      sync.Mutex
+	n       int32
+	checked map[string]any
+	records []map[string]any
+	awaited string
 }
 
 // releaseServer fakes POST /api/release/check (answering check), GET /api/waits/w1/await
@@ -39,7 +40,9 @@ func releaseServer(t *testing.T, check, await string) (*httptest.Server, *releas
 			calls.awaited = r.URL.String()
 			_, _ = w.Write([]byte(await))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/release/record":
-			_ = json.Unmarshal(raw, &calls.recorded)
+			var rec map[string]any
+			_ = json.Unmarshal(raw, &rec)
+			calls.records = append(calls.records, rec)
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		default:
 			http.NotFound(w, r)
@@ -47,6 +50,31 @@ func releaseServer(t *testing.T, check, await string) (*httptest.Server, *releas
 	}))
 	t.Cleanup(srv.Close)
 	return srv, calls
+}
+
+// checkedKinds returns the kinds the guard sent to POST /api/release/check.
+func (c *releaseCalls) checkedKinds() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	raw, _ := c.checked["kinds"].([]any)
+	out := make([]string, len(raw))
+	for i, k := range raw {
+		out[i], _ = k.(string)
+	}
+	return out
+}
+
+// mainRepo returns a directory inside a repository whose main branch is checked out.
+func mainRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return repo
 }
 
 // releaseEnv keeps the guard away from the developer's project and real server: no
@@ -93,11 +121,14 @@ func TestReleaseGuard_AskPassesServerReason(t *testing.T) {
 		t.Fatalf("decision = %+v (%+v), want ask with the server's reason", got, got.PreToolUse)
 	}
 	want := map[string]any{"session_id": "s1", "agent_id": "a1", "terminal_id": "t1",
-		"command": "git push origin main", "kind": "push", "permission_mode": "default"}
+		"command": "git push origin main", "permission_mode": "default"}
 	for k, v := range want {
 		if calls.checked[k] != v {
 			t.Errorf("checked[%q] = %v, want %v", k, calls.checked[k], v)
 		}
+	}
+	if got := calls.checkedKinds(); !reflect.DeepEqual(got, []string{"push"}) {
+		t.Errorf("checked kinds = %v, want [push]", got)
 	}
 }
 
@@ -227,9 +258,12 @@ func TestReleaseGuard_PostToolUseRecords(t *testing.T) {
 		t.Fatalf("decision = %+v, want a plain allow", got)
 	}
 	want := map[string]any{"session_id": "s1", "command": "git push origin main", "kind": "push"}
+	if len(calls.records) != 1 {
+		t.Fatalf("records = %v, want one", calls.records)
+	}
 	for k, v := range want {
-		if calls.recorded[k] != v {
-			t.Errorf("recorded[%q] = %v, want %v", k, calls.recorded[k], v)
+		if calls.records[0][k] != v {
+			t.Errorf("recorded[%q] = %v, want %v", k, calls.records[0][k], v)
 		}
 	}
 
@@ -250,7 +284,7 @@ func TestReleaseGuard_DeployCommandsFromStratusJSON(t *testing.T) {
 
 	releaseGuard(bashEvent("PreToolUse", "make release VERSION=1.2.3", t.TempDir()), srv.URL, "t1", &http.Client{})
 
-	if calls.checked["kind"] != "deploy" {
+	if got := calls.checkedKinds(); !reflect.DeepEqual(got, []string{"deploy"}) {
 		t.Fatalf("checked = %v, want kind deploy", calls.checked)
 	}
 }
@@ -272,7 +306,7 @@ func TestReleaseGuard_MergeOnMainFromSubdirectory(t *testing.T) {
 
 	releaseGuard(bashEvent("PreToolUse", "git merge feature", sub), srv.URL, "t1", &http.Client{})
 
-	if calls.checked["kind"] != "merge-main" {
+	if got := calls.checkedKinds(); !reflect.DeepEqual(got, []string{"merge-main"}) {
 		t.Fatalf("checked = %v, want kind merge-main", calls.checked)
 	}
 }
@@ -286,7 +320,7 @@ func TestReleaseGuard_GrantDoesNotApproveOtherSegments(t *testing.T) {
 	if !got.Continue || got.PreToolUse != nil {
 		t.Fatalf("compound command: decision = %+v (%+v), want a plain continue", got, got.PreToolUse)
 	}
-	if calls.checked["kind"] != "push" {
+	if got := calls.checkedKinds(); !reflect.DeepEqual(got, []string{"push"}) {
 		t.Errorf("checked = %v, want the push checked", calls.checked)
 	}
 	got = releaseGuard(bashEvent("PreToolUse", "  git push origin main\n", dir), srv.URL, "t1", &http.Client{})
@@ -315,7 +349,12 @@ func TestReleaseGuard_DeniesStratusDecisionEndpoints(t *testing.T) {
 				t.Errorf("%s %q: decision = %+v, want a block", mode, command, got)
 			}
 		}
-		for _, command := range []string{"curl -s localhost:41777/api/flows", "curl -s localhost:41777/api/waits"} {
+		for _, command := range []string{
+			"curl -s localhost:41777/api/flows",
+			"curl -s localhost:41777/api/waits",
+			`grep -rn "/api/waits/" ./api ./release`,
+			`git commit -m "feat: card calls POST /api/waits/{id}/decide"`,
+		} {
 			ev := bashEvent("PreToolUse", command, dir)
 			ev.PermissionMode = mode
 			if got := releaseGuard(ev, srv.URL, "t1", &http.Client{}); !got.Continue || got.PreToolUse != nil {
@@ -325,5 +364,59 @@ func TestReleaseGuard_DeniesStratusDecisionEndpoints(t *testing.T) {
 	}
 	if n := atomic.LoadInt32(&calls.n); n != 0 {
 		t.Fatalf("%d requests to the Stratus API, want none", n)
+	}
+}
+
+func TestReleaseGuard_SendsEveryKind(t *testing.T) {
+	releaseEnv(t)
+	repo := mainRepo(t)
+	cfg := `{"release":{"deploy_commands":["make release"]}}`
+	if err := os.WriteFile(filepath.Join(repo, ".stratus.json"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	srv, calls := releaseServer(t, `{"decision":"allow","reason":"","wait_id":""}`, "")
+
+	for command, want := range map[string][]string{
+		"git merge feature && git push origin main": {"merge-main", "push"},
+		"git push && make release":                  {"push", "deploy"},
+	} {
+		got := releaseGuard(bashEvent("PreToolUse", command, repo), srv.URL, "t1", &http.Client{})
+		if kinds := calls.checkedKinds(); !reflect.DeepEqual(kinds, want) {
+			t.Errorf("%q: checked kinds = %v, want %v", command, kinds, want)
+		}
+		if !got.Continue || got.PreToolUse != nil {
+			t.Errorf("%q with every kind granted: decision = %+v (%+v), want a plain continue", command, got, got.PreToolUse)
+		}
+	}
+}
+
+func TestReleaseGuard_PostToolUseRecordsEveryKind(t *testing.T) {
+	releaseEnv(t)
+	repo := mainRepo(t)
+	srv, calls := releaseServer(t, "", "")
+
+	releaseGuard(bashEvent("PostToolUse", "git merge feature && git push origin main", repo), srv.URL, "t1", &http.Client{})
+
+	if len(calls.records) != 2 || calls.records[0]["kind"] != "merge-main" || calls.records[1]["kind"] != "push" {
+		t.Fatalf("records = %v, want merge-main then push", calls.records)
+	}
+}
+
+func TestReleaseGuard_ExpansionIsNotTheWholeCommand(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, _ := releaseServer(t, `{"decision":"allow","reason":"","wait_id":""}`, "")
+
+	for _, command := range []string{
+		"git push origin `git branch --show-current`",
+		"git push origin $(git branch --show-current)",
+		"GIT_SSH_COMMAND='ssh -i key' git push",
+		"git push --receive-pack=<(x) origin",
+		"git push origin >(tee log)",
+	} {
+		got := releaseGuard(bashEvent("PreToolUse", command, dir), srv.URL, "t1", &http.Client{})
+		if !got.Continue || got.PreToolUse != nil {
+			t.Errorf("%q: decision = %+v (%+v), want a plain continue", command, got, got.PreToolUse)
+		}
 	}
 }

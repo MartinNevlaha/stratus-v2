@@ -11,10 +11,13 @@ import (
 
 func TestStore_OpenReleaseAndDecide(t *testing.T) {
 	s := newStore()
-	w := s.OpenRelease("s1", "a1", "t1", release.Push, "git push origin main")
-	if w.Kind != KindRelease || w.State != StateHeld || w.ReleaseKind != "push" || w.Command != "git push origin main" ||
+	w := s.OpenRelease("s1", "a1", "t1", release.Push, []release.Kind{release.MergeMain, release.Push}, "git merge x && git push origin main")
+	if w.Kind != KindRelease || w.State != StateHeld || w.ReleaseKind != "push" || w.Command != "git merge x && git push origin main" ||
 		w.SessionID != "s1" || w.AgentID != "a1" || w.TerminalID != "t1" {
 		t.Fatalf("opened %+v", w)
+	}
+	if len(w.ReleaseKinds) != 2 || w.ReleaseKinds[0] != "merge-main" || w.ReleaseKinds[1] != "push" {
+		t.Fatalf("release kinds = %v, want [merge-main push]", w.ReleaseKinds)
 	}
 	if got, ok := s.Get(w.ID); !ok || got.ID != w.ID || got.Command != w.Command {
 		t.Fatalf("Get = %+v, %v", got, ok)
@@ -39,7 +42,7 @@ func TestStore_OpenReleaseAndDecide(t *testing.T) {
 
 func TestStoreDecide_BeforeAwait(t *testing.T) {
 	s := newStore()
-	w := s.OpenRelease("s1", "", "", release.Deploy, "make release")
+	w := s.OpenRelease("s1", "", "", release.Deploy, []release.Kind{release.Deploy}, "make release")
 	if err := s.Decide(w.ID, "deny"); err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
@@ -51,7 +54,7 @@ func TestStoreDecide_BeforeAwait(t *testing.T) {
 
 func TestStoreDecide_Errors(t *testing.T) {
 	s := newStore()
-	w := s.OpenRelease("s1", "", "", release.Push, "git push")
+	w := s.OpenRelease("s1", "", "", release.Push, []release.Kind{release.Push}, "git push")
 	if err := s.Decide(w.ID, "maybe"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("unknown decision: err = %v, want ErrInvalid", err)
 	}
@@ -75,13 +78,13 @@ func TestStoreDecide_Errors(t *testing.T) {
 
 func TestStoreAwait_TimeoutSaysTimedOut(t *testing.T) {
 	s := newStore()
-	w := s.OpenRelease("s1", "", "", release.Push, "git push")
+	w := s.OpenRelease("s1", "", "", release.Push, []release.Kind{release.Push}, "git push")
 	r, err := s.Await(context.Background(), w.ID, 30*time.Millisecond)
 	if err != nil || !r.Released || !r.TimedOut || r.Decision != "" {
 		t.Fatalf("result = %+v err=%v, want released and timed out", r, err)
 	}
 
-	w = s.OpenRelease("s1", "", "", release.Push, "git push")
+	w = s.OpenRelease("s1", "", "", release.Push, []release.Kind{release.Push}, "git push")
 	out := startAwait(context.Background(), s, w.ID, 5*time.Second)
 	waitAwaiters(t, s, 2)
 	if err := s.Release(w.ID); err != nil {

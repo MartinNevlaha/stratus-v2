@@ -42,6 +42,35 @@ func (k Kind) Label() string {
 // does: "" when there is none. branch is the branch checked out where the command runs;
 // deploy lists the command prefixes (for example "make release") that deploy.
 func Detect(command, branch string, deploy []string) (Kind, string) {
+	var kind Kind
+	var segment string
+	eachRelease(command, branch, deploy, func(k Kind, seg string) bool {
+		kind, segment = k, seg
+		return false
+	})
+	return kind, segment
+}
+
+// DetectAll reports every kind of release command the shell command holds, in order and
+// without duplicates; nil when there is none. Its arguments are those of Detect.
+func DetectAll(command, branch string, deploy []string) []Kind {
+	var kinds []Kind
+	eachRelease(command, branch, deploy, func(k Kind, _ string) bool {
+		for _, seen := range kinds {
+			if seen == k {
+				return true
+			}
+		}
+		kinds = append(kinds, k)
+		return true
+	})
+	return kinds
+}
+
+// eachRelease calls fn with the kind and text of every release segment of command, in
+// order, until fn returns false. A checkout or switch carries the branch to the segments
+// after it.
+func eachRelease(command, branch string, deploy []string, fn func(Kind, string) bool) {
 	onMain := branch == "main" || branch == "master"
 	for _, seg := range splitSegments(command) {
 		words := tokenize(seg)
@@ -49,15 +78,16 @@ func Detect(command, branch string, deploy []string) (Kind, string) {
 		if len(words) == 0 {
 			continue
 		}
+		var kind Kind
 		switch path.Base(words[0]) {
 		case "git":
 			sub, args := gitSubcommand(words[1:])
 			switch sub {
 			case "push":
-				return Push, seg
+				kind = Push
 			case "merge":
 				if onMain && !hasAny(args, "--abort", "--continue") {
-					return MergeMain, seg
+					kind = MergeMain
 				}
 			case "checkout", "switch":
 				if target, ok := firstPositional(args); ok {
@@ -66,16 +96,44 @@ func Detect(command, branch string, deploy []string) (Kind, string) {
 			}
 		case "gh":
 			if sub, rest := ghSubcommand(words[1:]); sub == "pr" && len(rest) > 0 && rest[0] == "merge" {
-				return PRMerge, seg
+				kind = PRMerge
 			}
 		}
-		for _, entry := range deploy {
-			if hasWordPrefix(words, strings.Fields(entry)) {
-				return Deploy, seg
+		if kind == "" {
+			for _, entry := range deploy {
+				if hasWordPrefix(words, strings.Fields(entry)) {
+					kind = Deploy
+					break
+				}
 			}
+		}
+		if kind != "" && !fn(kind, seg) {
+			return
 		}
 	}
-	return "", ""
+}
+
+// decisionPathRe matches a Stratus endpoint through which the user approves a plan, grants
+// a flow or answers a wait.
+var decisionPathRe = regexp.MustCompile(`/api/(flows|waits)/[^/\s"']+/(approve|release-grant|decide|answer|release)\b`)
+
+// httpClients are the programs that can call such an endpoint.
+var httpClients = map[string]bool{"curl": true, "wget": true, "http": true, "httpie": true, "xh": true, "nc": true}
+
+// CallsDecisionEndpoint reports whether one segment of the shell command runs an HTTP client
+// on a Stratus approval or decision endpoint (/api/flows/<id>/approve, …/release-grant,
+// /api/waits/<id>/decide, …/answer, …/release). Only the user approves, so the release
+// guard blocks such a command.
+func CallsDecisionEndpoint(command string) bool {
+	for _, seg := range splitSegments(command) {
+		if !decisionPathRe.MatchString(seg) {
+			continue
+		}
+		if words := skipLeading(tokenize(seg)); len(words) > 0 && httpClients[path.Base(words[0])] {
+			return true
+		}
+	}
+	return false
 }
 
 // assignRe matches a leading VAR=value assignment.

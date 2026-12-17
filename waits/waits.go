@@ -79,9 +79,11 @@ type Wait struct {
 	State      string     `json:"state"`
 	CreatedAt  string     `json:"created_at"`
 	Questions  []Question `json:"questions,omitempty"`
-	// ReleaseKind is the release.Kind of a release wait, or of a permission request
-	// whose Bash command releases.
+	// ReleaseKind is the release.Kind of a permission request whose Bash command
+	// releases, or the kind a "flow" decision on a release wait grants.
 	ReleaseKind string `json:"release_kind,omitempty"`
+	// ReleaseKinds are all release kinds of a release wait's command, in order.
+	ReleaseKinds []string `json:"release_kinds,omitempty"`
 	// Command is the shell command a release wait holds.
 	Command string `json:"command,omitempty"`
 }
@@ -182,16 +184,22 @@ func (s *Store) OpenPermission(sessionID, agentID, terminalID, toolName, detail 
 }
 
 // OpenRelease registers a release command held for the user's decision in the
-// window: once, flow (until the flow ends) or deny.
-func (s *Store) OpenRelease(sessionID, agentID, terminalID string, kind release.Kind, command string) Wait {
+// window: once, flow (until the flow ends) or deny. kinds are the release kinds of
+// the command; kind is the one a "flow" decision grants.
+func (s *Store) OpenRelease(sessionID, agentID, terminalID string, kind release.Kind, kinds []release.Kind, command string) Wait {
+	names := make([]string, len(kinds))
+	for i, k := range kinds {
+		names[i] = string(k)
+	}
 	return s.add(Wait{
-		Kind:        KindRelease,
-		SessionID:   sessionID,
-		AgentID:     agentID,
-		TerminalID:  terminalID,
-		ReleaseKind: string(kind),
-		Command:     truncateRunes(command, maxDetailRunes),
-		State:       StateHeld,
+		Kind:         KindRelease,
+		SessionID:    sessionID,
+		AgentID:      agentID,
+		TerminalID:   terminalID,
+		ReleaseKind:  string(kind),
+		ReleaseKinds: names,
+		Command:      truncateRunes(command, maxDetailRunes),
+		State:        StateHeld,
 	})
 }
 
@@ -551,5 +559,6 @@ func cloneQuestions(qs []Question) []Question {
 
 func cloneWait(w Wait) Wait {
 	w.Questions = cloneQuestions(w.Questions)
+	w.ReleaseKinds = append([]string(nil), w.ReleaseKinds...)
 	return w
 }

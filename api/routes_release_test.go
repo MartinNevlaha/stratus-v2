@@ -33,8 +33,17 @@ type releaseVerdict struct {
 }
 
 func releaseCheckBody(session, kind, mode string) string {
-	return `{"session_id":"` + session + `","agent_id":"a1","terminal_id":"t1","command":"git push origin main","kind":"` +
-		kind + `","permission_mode":"` + mode + `"}`
+	return releaseCheckKinds(session, mode, "git push origin main", kind)
+}
+
+// releaseCheckKinds is the check body of a command that holds the given kinds.
+func releaseCheckKinds(session, mode, command string, kinds ...string) string {
+	quoted := make([]string, len(kinds))
+	for i, k := range kinds {
+		quoted[i] = `"` + k + `"`
+	}
+	return `{"session_id":"` + session + `","agent_id":"a1","terminal_id":"t1","command":"` + command +
+		`","kinds":[` + strings.Join(quoted, ",") + `],"permission_mode":"` + mode + `"}`
 }
 
 func checkRelease(t *testing.T, h http.Handler, body string) releaseVerdict {
@@ -105,7 +114,9 @@ func TestReleaseCheck_InvalidInput400(t *testing.T) {
 	for name, body := range map[string]string{
 		"unknown kind": releaseCheckBody("s1", "rebase", "default"),
 		"no session":   releaseCheckBody("", "push", "default"),
-		"no command":   `{"session_id":"s1","command":"  ","kind":"push"}`,
+		"no command":   `{"session_id":"s1","command":"  ","kinds":["push"]}`,
+		"no kinds":     `{"session_id":"s1","command":"git push","kinds":[]}`,
+		"one bad kind": releaseCheckKinds("s1", "default", "git push", "push", "rebase"),
 		"bad json":     `{`,
 	} {
 		if w := doWait(h, "POST", "/api/release/check", body); w.Code != http.StatusBadRequest {
@@ -446,5 +457,66 @@ func TestConfigRelease_Validation(t *testing.T) {
 	}
 	if w := putRelease(s, `{"deploy_commands":[]}`); w.Code != http.StatusOK || len(s.cfg.Release.DeployCommands) != 0 {
 		t.Errorf("clear = %d %s, in memory %v", w.Code, w.Body.String(), s.cfg.Release.DeployCommands)
+	}
+}
+
+func TestReleaseCheck_EveryKindMustBeGranted(t *testing.T) {
+	s, h := releaseTestServer(t)
+	f := startFlow(t, s, "Vydanie", "s1")
+	merge := releaseCheckKinds("s1", "default", "git merge feature && git push origin main", "merge-main", "push")
+	if _, err := s.flows.GrantRelease(f.ID, release.MergeMain); err != nil {
+		t.Fatal(err)
+	}
+
+	v := checkRelease(t, h, merge)
+	want := "Stratus, pravidlo 3: zlúčenie do hlavnej vetvy a push potrebujú tvoj súhlas. Povoľ to tu v termináli alebo cez Remote Control."
+	if v.Decision != "ask" || v.Reason != want {
+		t.Errorf("merge granted, push not: %+v, want ask naming both", v)
+	}
+	held := checkRelease(t, h, strings.Replace(merge, `"default"`, `"bypassPermissions"`, 1))
+	wait, ok := s.waits.Get(held.WaitID)
+	if held.Decision != "hold" || !ok || wait.ReleaseKind != "push" || strings.Join(wait.ReleaseKinds, ",") != "merge-main,push" {
+		t.Fatalf("bypass: %+v, wait %+v, want a hold whose release kind is push", held, wait)
+	}
+	if _, err := s.flows.GrantRelease(f.ID, release.Push); err != nil {
+		t.Fatal(err)
+	}
+	if v := checkRelease(t, h, merge); v.Decision != "allow" {
+		t.Errorf("both granted: %+v, want allow", v)
+	}
+
+	deploy := releaseCheckKinds("s2", "default", "git push && make release", "push", "deploy")
+	g := startFlow(t, s, "Nasadenie", "s2")
+	if _, err := s.flows.GrantRelease(g.ID, release.Push); err != nil {
+		t.Fatal(err)
+	}
+	if v := checkRelease(t, h, deploy); v.Decision != "ask" || !strings.Contains(v.Reason, "push a nasadenie potrebujú") {
+		t.Errorf("push granted, deploy not: %+v, want ask naming both", v)
+	}
+	if _, err := s.flows.GrantRelease(g.ID, release.Deploy); err != nil {
+		t.Fatal(err)
+	}
+	if v := checkRelease(t, h, deploy); v.Decision != "allow" {
+		t.Errorf("both granted: %+v, want allow", v)
+	}
+}
+
+func TestWaitsDecide_FlowGrantsTheFirstUngrantedKind(t *testing.T) {
+	s, h := releaseTestServer(t)
+	f := startFlow(t, s, "Vydanie", "s1")
+	if _, err := s.flows.GrantRelease(f.ID, release.MergeMain); err != nil {
+		t.Fatal(err)
+	}
+	v := checkRelease(t, h, releaseCheckKinds("s1", "bypassPermissions", "git merge x && git push && make release", "merge-main", "push", "deploy"))
+
+	if w := doWait(h, "POST", "/api/waits/"+v.WaitID+"/decide", `{"decision":"flow"}`); w.Code != http.StatusOK {
+		t.Fatalf("decide = %d %s", w.Code, w.Body.String())
+	}
+	got, err := s.flows.Get(f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.ReleaseGrants[release.Push]; !ok || len(got.ReleaseGrants) != 2 {
+		t.Errorf("grants = %+v, want merge-main and push", got.ReleaseGrants)
 	}
 }

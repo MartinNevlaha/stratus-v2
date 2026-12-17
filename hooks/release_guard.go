@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,12 +25,12 @@ const (
 
 // ReleaseGuard holds rule 3: a push, a merge into the main branch, a pull request merge or a
 // deploy command runs only with the user's permission. Before the command (PreToolUse) it
-// asks the Stratus API: a flow grant for the command's kind lets it through, bypass mode
-// holds it for the window, and otherwise Claude Code asks in the terminal. It fails closed:
-// an unanswered check blocks the command. After the command (PostToolUse) it records it in
-// the flow; that fails open. A command that calls Stratus's own approval and decision
-// endpoints is blocked in every mode: only the user approves. Any other command is allowed
-// without a request.
+// asks the Stratus API about every release kind of the command: flow grants for all of them
+// let it through, bypass mode holds it for the window, and otherwise Claude Code asks in the
+// terminal. It fails closed: an unanswered check blocks the command. After the command
+// (PostToolUse) it records each kind in the flow; that fails open. An HTTP client call to
+// Stratus's own approval and decision endpoints is blocked in every mode: only the user
+// approves. Any other command is allowed without a request.
 func ReleaseGuard(event HookEvent) Decision {
 	return releaseGuard(event, "http://localhost:"+getPort(), os.Getenv("STRATUS_TERMINAL_ID"), &http.Client{})
 }
@@ -42,26 +43,30 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 		return allow
 	}
 	command, _ := event.ToolInput["command"].(string)
-	if event.HookEventName == "PreToolUse" && callsDecisionEndpoint(command) {
+	if event.HookEventName == "PreToolUse" && release.CallsDecisionEndpoint(command) {
 		return blockAudited(event, "release_guard", decisionByUserText, nil)
 	}
 	cwd := event.Cwd
 	if cwd == "" {
 		cwd = mustGetwd()
 	}
-	kind, segment := release.Detect(command, gitBranchAt(cwd), deployCommands(event))
-	if kind == "" {
+	branch, deploy := gitBranchAt(cwd), deployCommands(event)
+	kinds := release.DetectAll(command, branch, deploy)
+	if len(kinds) == 0 {
 		return allow
 	}
 	if event.HookEventName == "PostToolUse" {
-		recordRelease(event, base, client, kind, command)
+		for _, k := range kinds {
+			recordRelease(event, base, client, k, command)
+		}
 		return allow
 	}
+	kind, segment := release.Detect(command, branch, deploy) // kind is kinds[0]
 
 	down := fmt.Sprintf("Stratus server neodpovedá, preto %s čaká. Spusti server (stratus serve) a príkaz zopakuj.", kind.Label())
 	body, err := json.Marshal(map[string]any{
 		"session_id": event.SessionID, "agent_id": event.AgentID, "terminal_id": terminalID,
-		"command": command, "kind": string(kind), "permission_mode": event.PermissionMode,
+		"command": command, "kinds": kinds, "permission_mode": event.PermissionMode,
 	})
 	if err != nil {
 		return blockAudited(event, "release_guard", down, nil)
@@ -76,8 +81,8 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 		return blockAudited(event, "release_guard", down, nil)
 	}
 	switch {
-	case verdict.Decision == "allow" && segment != strings.TrimSpace(command):
-		// The grant covers the release command, not the rest of the line: Claude Code's
+	case verdict.Decision == "allow" && !wholeReleaseCommand(segment, command):
+		// The grants cover the release commands, not the rest of the line: Claude Code's
 		// own permission check decides the whole command.
 		return allow
 	case verdict.Decision == "allow":
@@ -114,20 +119,23 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 	return blockAudited(event, "release_guard", down, nil)
 }
 
-// callsDecisionEndpoint reports whether a shell command calls one of the Stratus endpoints
-// through which the user approves a plan, grants a flow or answers a wait.
-func callsDecisionEndpoint(command string) bool {
-	has := func(parts ...string) bool {
-		for _, p := range parts {
-			if strings.Contains(command, p) {
-				return true
-			}
-		}
+// wholeReleaseCommand reports whether the release segment is the whole command and runs
+// nothing else: no command substitution ($(…), `…`), no process substitution (<(…), >(…))
+// and no leading variable assignment.
+func wholeReleaseCommand(segment, command string) bool {
+	if segment != strings.TrimSpace(command) || assignmentRe.MatchString(segment) {
 		return false
 	}
-	return (has("/api/flows/") && has("/approve", "/release-grant")) ||
-		(has("/api/waits/") && has("/decide", "/answer", "/release"))
+	for _, runsMore := range []string{"$(", "`", "<(", ">("} {
+		if strings.Contains(segment, runsMore) {
+			return false
+		}
+	}
+	return true
 }
+
+// assignmentRe matches a leading VAR=value assignment.
+var assignmentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // recordRelease notes a release command that ran in the session's flow. Best effort.
 func recordRelease(event HookEvent, base string, client *http.Client, kind release.Kind, command string) {
