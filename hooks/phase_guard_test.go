@@ -510,3 +510,136 @@ func TestPhaseGuard_NavrhAPlanTempRedirectStillDenied(t *testing.T) {
 		t.Error("navrh-a-plan redirected into the temp directory, want deny")
 	}
 }
+
+// Probes from the task 4 review: Bash commands that write a project file although each looks
+// like a plain test run, listing or git read.
+func TestPhaseGuard_KontrolaBashWriteProbes(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	denied := []string{
+		// a no-space redirect behind a read-only word
+		"go test ./... ; echo hi>foo.go",
+		"go test ./... && echo x >foo.go",
+		"ls ; echo x>foo.go",
+		"cat a>b.go",
+		"echo hi>foo.go",
+		// a target the hook cannot resolve
+		"echo x > $PWD/x.go",
+		"echo x > \"$(pwd)/x.go\"",
+		"echo x > ~/x.go",
+		"mkdir $HOME/x",
+		// write verbs that are not redirects
+		"git checkout -- a.go", "git restore a.go", "git stash", "git stash pop", "git clean -fd",
+		"git apply x.diff", "git am x.patch", "git revert HEAD", "git -C /somewhere checkout -- a.go",
+		"git reset --hard", "git commit -am x", "git merge main", "git rebase main", "git cherry-pick abc",
+		"git rm a.go", "git mv a.go b.go", "git add .",
+		"gofmt -w a.go", "goimports -w a.go", "go fmt ./...", "go mod tidy", "go generate ./...",
+		"patch -p1 < x.diff", "sort -o a.go a.go", "curl -o a.go http://x", "curl -O http://x/a.go",
+		"curl --output a.go http://x", "wget http://x/a.go", "ln -s a b", "truncate -s 0 a.go",
+		"dd if=/dev/zero of=a.go", "install a b", "rsync -a a/ b/", "tar xf a.tar", "tar -xzf a.tgz",
+		"unzip a.zip", "npm install", "pnpm add x", "yarn add x", "npm ci",
+		"prettier --write .", "eslint --fix .", "ruff check --fix .", "black .", "go build -o bin/x ./cmd/x",
+		"sed -i s/a/b/ x.go", "sed -ni s/a/b/p x.go",
+	}
+	for _, cmd := range denied {
+		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "kontrola", Cwd: root, ToolInput: map[string]any{"command": cmd}})
+		if d.Continue {
+			t.Errorf("%q: allowed, want deny", cmd)
+		} else if d.Reason != wantKontrolaDenial {
+			t.Errorf("%q: reason = %q", cmd, d.Reason)
+		}
+	}
+
+	allowed := []string{
+		"go test ./...", "go test ./... 2>&1 | tail -20", "go test ./hooks/ -run TestX -count=1", "npm test", "npx vitest run",
+		"pytest -q", "go vet ./...", "git diff", "git diff --stat | head", "git log --oneline -5", "git show HEAD",
+		"git status", "git status --short", "git worktree add --detach /tmp/baseline abc123",
+		"black --check .", "curl -s http://x/api -o /dev/null", "tar tf a.tar", "git log --patch -1",
+		"grep -rn \"a>b\" .", "jq '.a > 3' f.json", "go test ./... 2>/dev/null",
+		"go build ./...", "ls -ln", "git merge-base HEAD main",
+	}
+	for _, cmd := range allowed {
+		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "kontrola", Cwd: root, ToolInput: map[string]any{"command": cmd}})
+		if !d.Continue {
+			t.Errorf("%q: denied (%s), want allow", cmd, d.Reason)
+		}
+	}
+}
+
+func TestPhaseGuard_DiagnostikaBashWriteProbes(t *testing.T) {
+	root, worktree := gitRepoWithWorktree(t)
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	cases := []struct {
+		cmd, cwd string
+		allowed  bool
+	}{
+		// a no-space redirect behind a read-only word aimed at the project
+		{"ls ; echo x>" + root + "/f", worktree, false},
+		{"go test ./... && echo x >" + root + "/f", worktree, false},
+		{"ls ; echo x>dbg.txt", worktree, true},
+		{"go test ./... && echo x >dbg.txt", worktree, true},
+		{"cat a>../project/b.go", worktree, false},
+		// targets the hook cannot resolve
+		{"echo x > $PWD/../project/x", worktree, false},
+		{"echo x > ${PWD}/../project/x", worktree, false},
+		{"echo x > ~/x", worktree, false},
+		{"echo x > $CLAUDE_PROJECT_DIR/x", worktree, false},
+		{"echo x > \"$(pwd)/../project/x\"", worktree, false},
+		{"echo x > `pwd`/../project/x", worktree, false},
+		{"mkdir $PWD/../project/new", worktree, false},
+		{"mkdir \"../project/new\"", worktree, false},
+		{"mkdir -p sub/dir", worktree, true},
+		// write verbs: fine in the worktree, never aimed outside it
+		{"git checkout -- a.go", worktree, true},
+		{"git restore a.go", worktree, true},
+		{"git stash", worktree, true},
+		{"gofmt -w a.go", worktree, true},
+		{"go mod tidy", worktree, true},
+		{"go build -o bin/x ./cmd/x", worktree, true},
+		{"git -C " + worktree + " restore a.go", worktree, true},
+		{"git -C " + root + " checkout -- f", worktree, false},
+		{"git -C ../project checkout -- f", worktree, false},
+		{"git --work-tree=" + root + " checkout -- f", worktree, false},
+		{"git --git-dir=" + root + "/.git checkout .", worktree, false},
+		{"git --git-dir " + root + "/.git restore .", worktree, false},
+		{"GIT_DIR=" + root + "/.git git checkout .", worktree, false},
+		{"git -C $PWD/../project checkout -- f", worktree, false},
+		{"git checkout -- a.go", root, false},
+		{"gofmt -w a.go", root, false},
+		{"git checkout -- a.go; echo x > " + worktree + "/a", root, false},
+		// reads stay allowed
+		{"git -C " + root + " log --oneline -3", worktree, true},
+		{"git diff", root, true},
+		{"go test ./... 2>&1 | tail", root, true},
+	}
+	for _, c := range cases {
+		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "diagnostika", Cwd: c.cwd, ToolInput: map[string]any{"command": c.cmd}})
+		if d.Continue != c.allowed {
+			t.Errorf("%q (cwd %s): allowed=%v, want %v (%s)", c.cmd, filepath.Base(c.cwd), d.Continue, c.allowed, d.Reason)
+		} else if !c.allowed && d.Reason != wantDiagnostikaDenial {
+			t.Errorf("%q: reason = %q", c.cmd, d.Reason)
+		}
+	}
+}
+
+// navrh-a-plan keeps its docs-only rule, but a target the shell expands is not a docs path.
+func TestPhaseGuard_NavrhAPlanUnresolvableTargetDenied(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	for cmd, allowed := range map[string]bool{
+		"cat > docs/plans/x.md <<'EOF'\nx\nEOF":      true,
+		"cat > $PWD/docs/plans/x.md <<'EOF'\nx\nEOF": false,
+		"cat > ~/docs/plans/x.md <<'EOF'\nx\nEOF":    false,
+	} {
+		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "navrh-a-plan", Cwd: root, ToolInput: map[string]any{"command": cmd}})
+		if d.Continue != allowed {
+			t.Errorf("%q: allowed=%v, want %v (%s)", cmd, d.Continue, allowed, d.Reason)
+		}
+	}
+}

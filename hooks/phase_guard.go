@@ -41,7 +41,7 @@ func roleWriteDenial(event HookEvent) string {
 	case roles.Plan:
 		return architectWriteDenial(event)
 	case roles.Review:
-		if event.ToolName != "Bash" || isWriteBashCommand(stripTempDirWrites(bashCommand(event), architectProjectRoot(event))) {
+		if event.ToolName != "Bash" || !roleBashAllowed(event, nil) {
 			return kontrolaDenial
 		}
 	case roles.Diagnose:
@@ -78,12 +78,7 @@ func diagnostikaMayWrite(event HookEvent) bool {
 		}
 		return inWorktree(path)
 	}
-	command := stripTempDirWrites(bashCommand(event), root)
-	if !isWriteBashCommand(command) {
-		return true
-	}
-	return event.Cwd != "" && inWorktree(filepath.Join(event.Cwd, "x")) &&
-		isConfinedBashWrite(command, event.Cwd, inWorktree, inWorktree)
+	return roleBashAllowed(event, inWorktree)
 }
 
 // stripTempDirWrites drops redirects and mkdir into the system temp directory: output there
@@ -189,35 +184,168 @@ func isDocsOnlyBashWrite(command, root string) bool {
 // accepts or a mkdir whose directory dirOK accepts. Relative targets are resolved against cwd.
 // Any other write command means the command is not confined.
 func isConfinedBashWrite(command, cwd string, fileOK, dirOK func(path string) bool) bool {
+	rest, _, ok := confinedWrites(command, cwd, fileOK, dirOK, false)
+	return ok && !isWriteBashCommand(rest)
+}
+
+// unresolvable reports whether the shell may expand a path to something the hook cannot see.
+func unresolvable(path string) bool {
+	return strings.ContainsAny(path, "$`") || strings.HasPrefix(path, "~")
+}
+
+// confinedWrites checks every redirect and mkdir target of a Bash command against fileOK and
+// dirOK, and returns the command with them removed, whether there were any, and whether they
+// were all accepted. A target the shell expands (`$PWD/x`, `~/x`, backticks) is never accepted.
+// strict (the role agents) reads redirects from the command with quoted text blanked, so a
+// quoted `>` is data but any other `>` that is not a parsable target is refused; the
+// non-strict reading is the one navrh-a-plan has always had.
+func confinedWrites(command, cwd string, fileOK, dirOK func(path string) bool, strict bool) (rest string, wrote, ok bool) {
 	abs := func(path string) string {
 		if cwd != "" && !filepath.IsAbs(path) {
 			return filepath.Join(cwd, path)
 		}
 		return path
 	}
-	rest := stripScratchpadWrites(stripHeredocBodies(command))
+	rest = stripScratchpadWrites(stripHeredocBodies(command))
 	rest = fdDupRe.ReplaceAllString(rest, " ")
 	rest = devNullRe.ReplaceAllString(rest, " ")
-	for _, m := range docsRedirectRe.FindAllStringSubmatch(rest, -1) {
-		if !fileOK(abs(m[1])) {
-			return false
+
+	view := rest
+	if strict {
+		view = operatorArrowRe.ReplaceAllString(stripQuotedStrings(rest), " ")
+	}
+	for _, m := range docsRedirectRe.FindAllStringSubmatch(view, -1) {
+		wrote = true
+		if unresolvable(m[1]) || !fileOK(abs(m[1])) {
+			return rest, wrote, false
 		}
 	}
+	if strict && strings.Contains(docsRedirectRe.ReplaceAllString(view, " "), ">") {
+		// a redirect whose target cannot be read (`> ""`, `>|f`): treat it as a write nobody vouches for
+		return rest, true, false
+	}
 	rest = docsRedirectRe.ReplaceAllString(rest, " ")
-	var mkdirOK = true
+	ok = true
 	rest = docsMkdirRe.ReplaceAllStringFunc(rest, func(m string) string {
 		for _, arg := range strings.Fields(m)[1:] {
 			arg = strings.Trim(arg, `"'`)
 			if strings.HasPrefix(arg, "-") {
 				continue
 			}
-			if !dirOK(abs(arg)) {
-				mkdirOK = false
+			wrote = true
+			if unresolvable(arg) || !dirOK(abs(arg)) {
+				ok = false
 			}
 		}
 		return " "
 	})
-	return mkdirOK && !isWriteBashCommand(rest)
+	return rest, wrote, ok
+}
+
+// roleBashAllowed decides a Bash call of kontrola (inside == nil: nothing may be written) or of
+// diagnostika (inside says whether a path is in its own worktree). The read-only shortcut of
+// isWriteBashCommand is not used: `go test ./... ; echo x>f.go` must not pass for containing
+// `go test`. A redirect or mkdir needs an accepted target; a verb that always writes
+// (isWriteBashCommand's list: rm, cp, touch, git add and commit ...) is refused; a verb that
+// rewrites files when asked (git checkout, gofmt -w, go mod tidy ...) is refused for kontrola
+// and allowed for diagnostika only from its worktree, with no git path option pointing out of it.
+func roleBashAllowed(event HookEvent, inside func(path string) bool) bool {
+	root := architectProjectRoot(event)
+	command := stripTempDirWrites(bashCommand(event), root)
+	none := func(string) bool { return false }
+	fileOK, dirOK := none, none
+	if inside != nil {
+		fileOK, dirOK = inside, inside
+	}
+	rest, wrote, ok := confinedWrites(command, event.Cwd, fileOK, dirOK, true)
+	if !ok {
+		return false
+	}
+	view := stripQuotedStrings(rest)
+	if hasWriteVerb(strings.ToLower(view)) {
+		return false
+	}
+	soft := hasSoftWriteVerb(view)
+	if !wrote && !soft {
+		return true
+	}
+	if inside == nil || event.Cwd == "" || !inside(filepath.Join(event.Cwd, "x")) {
+		return false
+	}
+	return !soft || gitPathsInside(rest, event.Cwd, inside)
+}
+
+// softWriteVerbRes match commands that rewrite files only when run for that: git verbs that
+// change the working tree, formatters in write mode, installers and downloads. They are matched
+// on the original case, since flags like -O and -o differ.
+var softWriteVerbRes = []*regexp.Regexp{
+	regexp.MustCompile(`\bgit\s+(?:-\S+\s+(?:\S+\s+)?)*(?:checkout|restore|stash|clean|apply|am|revert|switch|pull)\b`),
+	regexp.MustCompile(`\b(?:gofmt|goimports)\b[^;&|]*\s-w\b`),
+	regexp.MustCompile(`\bgo\s+(?:fmt|generate|get)\b`),
+	regexp.MustCompile(`\bgo\s+mod\s+(?:tidy|vendor)\b`),
+	regexp.MustCompile(`\bgo\s+(?:build|test)\b[^;&|]*\s-o\b`),
+	regexp.MustCompile(`(?:^|[\s;&|(])(?:patch|ln|rsync|unzip|wget)(?:\s|$)`),
+	regexp.MustCompile(`\bsort\b[^;&|]*\s(?:-o|--output)\b`),
+	regexp.MustCompile(`\bcurl\b[^;&|]*\s(?:-[a-zA-Z]*[oO]|--output|--remote-name\S*)(?:\s|=|$)`),
+	regexp.MustCompile(`\btar\b[^;&|]*\s(?:-[a-zA-Z]*[xcru][a-zA-Z]*|--extract|--create|--append|--update)(?:\s|$)`),
+	regexp.MustCompile(`\btar\s+[xcru][a-z]*(?:\s|$)`),
+	regexp.MustCompile(`\b(?:npm|pnpm|yarn)\s+(?:install|i|add|ci)\b`),
+	regexp.MustCompile(`\bprettier\b[^;&|]*\s(?:--write|-w)\b`),
+	regexp.MustCompile(`\beslint\b[^;&|]*\s--fix\b`),
+	regexp.MustCompile(`\bruff\b[^;&|]*\s--fix\b`),
+	regexp.MustCompile(`\bsed\b[^;&|]*\s(?:-[a-zA-Z]*i\S*|--in-place\S*)(?:\s|$)`),
+}
+
+// toNullRe is a download or output flag that goes to /dev/null: nothing is written.
+var toNullRe = regexp.MustCompile(`(?:-[a-zA-Z]*[oO]|--output)\s+/dev/null\b`)
+
+var (
+	blackRe      = regexp.MustCompile(`(?:^|[\s;&|(])black(?:\s|$)`)
+	commandSplit = regexp.MustCompile(`[;&|\n]+`)
+)
+
+// hasSoftWriteVerb reports whether the command contains one of softWriteVerbRes. black counts
+// unless the same command says --check or --diff.
+func hasSoftWriteVerb(view string) bool {
+	view = toNullRe.ReplaceAllString(view, " ")
+	for _, re := range softWriteVerbRes {
+		if re.MatchString(view) {
+			return true
+		}
+	}
+	for _, seg := range commandSplit.Split(view, -1) {
+		if blackRe.MatchString(seg) && !strings.Contains(seg, "--check") && !strings.Contains(seg, "--diff") {
+			return true
+		}
+	}
+	return false
+}
+
+// gitPathOptionRe captures the path of git's -C, --git-dir and --work-tree options (also
+// tar's -C); gitEnvRe the environment variables that redirect git.
+var (
+	gitPathOptionRe = regexp.MustCompile(`(?:^|\s)(?:-C|--git-dir|--work-tree)(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
+	gitEnvRe        = regexp.MustCompile(`\bGIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR)=`)
+)
+
+// gitPathsInside reports whether the command points git (or tar) at no path outside the worktree.
+func gitPathsInside(command, cwd string, inside func(path string) bool) bool {
+	if gitEnvRe.MatchString(command) {
+		return false
+	}
+	for _, m := range gitPathOptionRe.FindAllStringSubmatch(command, -1) {
+		path := strings.Trim(m[1], `"'`)
+		if unresolvable(path) {
+			return false
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cwd, path)
+		}
+		if !inside(filepath.Join(path, "x")) {
+			return false
+		}
+	}
+	return true
 }
 
 func isProjectDoc(path, root string) bool {
@@ -408,6 +536,20 @@ func stripQuotedStrings(cmd string) string {
 	return quotedStringRe.ReplaceAllString(cmd, `""`)
 }
 
+// hasWriteVerb reports whether a lower-cased command holds a redirect pattern or a command that
+// always writes (rm, cp, touch, git add and commit ...).
+func hasWriteVerb(lowerCmd string) bool {
+	for _, p := range redirectWritePatterns {
+		if strings.Contains(lowerCmd, p) {
+			return true
+		}
+	}
+	// Command names are matched on word boundaries, not as substrings: " dd " lived
+	// inside "git worktree add --detach" and denied a reviewer the baseline tree it needs
+	// to tell a regression from a pre-existing failure (measured 2026-09-02).
+	return writeCommandRe.MatchString(lowerCmd)
+}
+
 // isWriteBashCommand detects write operations in bash commands.
 func isWriteBashCommand(cmd string) bool {
 	cmd = stripQuotedStrings(stripScratchpadWrites(stripHeredocBodies(cmd)))
@@ -423,15 +565,7 @@ func isWriteBashCommand(cmd string) bool {
 	lowerCmd := strings.ToLower(normalizedCmd)
 
 	// Check write patterns FIRST - explicit redirects, file modifications, git write ops.
-	for _, p := range redirectWritePatterns {
-		if strings.Contains(lowerCmd, p) {
-			return true
-		}
-	}
-	// Command names are matched on word boundaries, not as substrings: " dd " lived
-	// inside "git worktree add --detach" and denied a reviewer the baseline tree it needs
-	// to tell a regression from a pre-existing failure (measured 2026-09-02).
-	if writeCommandRe.MatchString(lowerCmd) {
+	if hasWriteVerb(lowerCmd) {
 		return true
 	}
 
