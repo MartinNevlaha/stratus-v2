@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -34,6 +35,9 @@ type Server struct {
 	vexor         *vexor.Client
 	hub           *Hub
 	terminal      *terminal.Manager
+	terminals     terminalControl        // termMgr, or a fake in tests; nil without a manager
+	terminalsMu   sync.Mutex             // one terminal create at a time, so labels stay unique
+	lookClaude    func() (string, error) // finds the claude binary for a lead terminal
 	projectRoot   string
 	sttEndpoint   string
 	sttModel      string
@@ -91,6 +95,20 @@ func NewServer(
 		skippedFiles:  skippedFiles,
 		cfg:           cfg,
 		vaultSync:     newVaultSyncForConfig(cfg, database),
+		lookClaude:    defaultLookClaude,
+	}
+	if termMgr != nil {
+		s.terminals = termMgr
+		// First the callback, then the cleanup: exits while no server ran are never reported.
+		termMgr.OnExit(func(id string) { go s.onTerminalExit(id) })
+		live := termMgr.List()
+		ids := make([]string, len(live))
+		for i, in := range live {
+			ids[i] = in.ID
+		}
+		if _, err := database.DeleteSessionsNotInTerminals(ids); err != nil {
+			log.Printf("terminals: drop sessions of gone terminals: %v", err)
+		}
 	}
 	s.indexSched = newIndexScheduler(
 		cfg.Vexor.IndexInterval(),
@@ -323,6 +341,10 @@ func (s *Server) Handler() http.Handler {
 
 	// Terminal
 	mux.HandleFunc("POST /api/terminal/upload-image", s.handleTerminalUploadImage)
+	mux.HandleFunc("GET /api/terminals", s.handleListTerminals)
+	mux.HandleFunc("POST /api/terminals", s.handleCreateTerminal)
+	mux.HandleFunc("GET /api/terminals/preflight", s.handleTerminalPreflight)
+	mux.HandleFunc("DELETE /api/terminals/{id}", s.handleDeleteTerminal)
 
 	// WebSocket
 	mux.HandleFunc("/api/ws", s.hub.ServeWS)

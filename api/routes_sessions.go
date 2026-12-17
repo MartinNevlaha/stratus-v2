@@ -70,5 +70,14 @@ func (s *Server) handleListClaudeSessions(w http.ResponseWriter, r *http.Request
 	if sessions == nil {
 		sessions = []db.ClaudeSession{}
 	}
+	if s.terminals != nil {
+		labels := map[string]string{}
+		for _, in := range s.terminals.List() {
+			labels[in.ID] = in.Label
+		}
+		for i := range sessions {
+			sessions[i].TerminalLabel = labels[sessions[i].TerminalID]
+		}
+	}
 	json200(w, map[string]any{"sessions": sessions})
 }

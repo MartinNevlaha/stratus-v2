@@ -1,0 +1,334 @@
+package api
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/terminal"
+)
+
+// terminalControl is the part of terminal.Manager the terminals API uses.
+type terminalControl interface {
+	CreateWith(id string, opts terminal.CreateOptions) (*terminal.Session, error)
+	List() []terminal.Info
+	Close(id string) error
+}
+
+const (
+	leadLabel  = "Vedenie"
+	shellLabel = "Terminál"
+
+	claudeNotFoundMsg = "claude not found: install Claude Code or put it on PATH"
+)
+
+// leadModes are the permission modes a lead terminal may start in.
+var leadModes = []string{"default", "acceptEdits", "plan", "auto", "bypassPermissions"}
+
+// rcBlockers are the environment variables that stop Remote Control from working.
+// ANTHROPIC_BASE_URL blocks it too unless it points at api.anthropic.com; see blocksRemoteControl.
+var rcBlockers = []string{
+	"ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN",
+	"ANTHROPIC_BASE_URL",
+	"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+	"CLAUDE_CODE_DISABLE_FEATURE_FLAGS",
+	"CLAUDE_CODE_USE_BEDROCK",
+	"CLAUDE_CODE_USE_VERTEX",
+	"CLAUDE_CODE_USE_FOUNDRY",
+	"CLAUDECODE",
+}
+
+// nestedSessionVar only marks a nested Claude session. A lead drops it silently: it is not
+// a Remote Control blocker, so neither the warnings nor the settings check name it.
+const nestedSessionVar = "CLAUDECODE"
+
+// blocksRemoteControl reports whether name set to value stops Remote Control from working.
+func blocksRemoteControl(name, value string) bool {
+	if !slices.Contains(rcBlockers, name) {
+		return false
+	}
+	if name != "ANTHROPIC_BASE_URL" {
+		return true
+	}
+	u, err := url.Parse(value)
+	return err != nil || u.Hostname() != "api.anthropic.com"
+}
+
+// leadCommand is the command line of a lead terminal.
+func leadCommand(claudeBin, rcName, mode string) []string {
+	return []string{claudeBin, "--model", "fable", "--effort", "high", "--permission-mode", mode,
+		"--allow-dangerously-skip-permissions", "--remote-control", rcName, "--name", rcName}
+}
+
+// leadUnset returns the variables of env that a lead terminal must not get.
+func leadUnset(env []string) []string {
+	set := map[string]string{}
+	for _, kv := range env {
+		if name, value, ok := strings.Cut(kv, "="); ok {
+			set[name] = value
+		}
+	}
+	var out []string
+	for _, name := range rcBlockers {
+		if value, ok := set[name]; ok && blocksRemoteControl(name, value) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// remoteControlWarnings names what will keep Remote Control from working in a lead terminal:
+// the variables of env that leadUnset drops, and blocking env keys in the settings files.
+func remoteControlWarnings(env []string, home, root string) []string {
+	var out []string
+	for _, name := range leadUnset(env) {
+		if name != nestedSessionVar {
+			out = append(out, fmt.Sprintf("Z prostredia relácie sa vynechá %s, lebo Remote Control s ním nefunguje.", name))
+		}
+	}
+	var files []string
+	if home != "" {
+		files = append(files, filepath.Join(home, ".claude", "settings.json"))
+	}
+	files = append(files, filepath.Join(root, ".claude", "settings.json"), filepath.Join(root, ".claude", "settings.local.json"))
+	for _, path := range files {
+		for _, name := range settingsBlockers(path) {
+			out = append(out, fmt.Sprintf("Remote Control nebude fungovať: %s nastavuje %s.", path, name))
+		}
+	}
+	return out
+}
+
+// settingsBlockers returns the Remote Control blockers set in the "env" of the Claude settings
+// file at path, in rcBlockers order. A missing or unreadable file has none.
+func settingsBlockers(path string) []string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("terminals: read %s: %v", path, err)
+		}
+		return nil
+	}
+	var settings struct {
+		Env map[string]any `json:"env"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		log.Printf("terminals: parse %s: %v", path, err)
+		return nil
+	}
+	var out []string
+	for _, name := range rcBlockers {
+		if value, ok := settings.Env[name]; ok && name != nestedSessionVar && blocksRemoteControl(name, fmt.Sprint(value)) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// nextLabel returns base, or "base 2", "base 3"... for the first one no live terminal has.
+func nextLabel(base string, live []terminal.Info) string {
+	taken := map[string]bool{}
+	for _, in := range live {
+		taken[in.Label] = true
+	}
+	label := base
+	for n := 2; taken[label]; n++ {
+		label = fmt.Sprintf("%s %d", base, n)
+	}
+	return label
+}
+
+// findClaude locates the claude binary: on PATH, else in <home>/.local/bin.
+func findClaude(lookPath func(string) (string, error), home string) (string, error) {
+	if path, err := lookPath("claude"); err == nil {
+		return path, nil
+	}
+	local := filepath.Join(home, ".local", "bin", "claude")
+	if st, err := os.Stat(local); err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0 {
+		return local, nil
+	}
+	return "", errors.New("claude is neither on PATH nor in " + filepath.Dir(local))
+}
+
+// newTerminalID returns a fresh id for a terminal of the kind: "<kind>-<unix ms>-<4 hex>".
+func newTerminalID(kind string) string {
+	var b [2]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		log.Printf("terminals: random id suffix: %v", err)
+	}
+	return fmt.Sprintf("%s-%d-%x", kind, time.Now().UnixMilli(), b)
+}
+
+// defaultLookClaude finds claude on PATH or in the user's ~/.local/bin.
+func defaultLookClaude() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = ""
+	}
+	return findClaude(exec.LookPath, home)
+}
+
+// leadLaunch returns the variables a lead terminal drops and the warnings to show before it starts.
+func (s *Server) leadLaunch() (unset, warnings []string) {
+	env := os.Environ()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Printf("terminals: home directory: %v", err)
+		home = ""
+	}
+	return leadUnset(env), remoteControlWarnings(env, home, s.projectRoot)
+}
+
+// liveOfKind returns the live terminals of the kind.
+func liveOfKind(live []terminal.Info, kind string) []terminal.Info {
+	var out []terminal.Info
+	for _, in := range live {
+		if in.Kind == kind {
+			out = append(out, in)
+		}
+	}
+	return out
+}
+
+// terminalView is one terminal of GET /api/terminals with the Claude session in it.
+type terminalView struct {
+	terminal.Info
+	Session *db.ClaudeSession `json:"session"`
+}
+
+// handleListTerminals lists the live terminals, each with its most recently updated session.
+func (s *Server) handleListTerminals(w http.ResponseWriter, r *http.Request) {
+	sessions, err := s.db.ListClaudeSessions(time.Now().Add(-sessionListWindow))
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "list sessions failed")
+		return
+	}
+	latest := map[string]*db.ClaudeSession{}
+	updated := map[string]time.Time{}
+	for i := range sessions {
+		se := &sessions[i]
+		if se.TerminalID == "" {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339Nano, se.UpdatedAt)
+		if cur, ok := updated[se.TerminalID]; !ok || at.After(cur) {
+			latest[se.TerminalID], updated[se.TerminalID] = se, at
+		}
+	}
+	views := []terminalView{}
+	for _, in := range s.terminals.List() {
+		views = append(views, terminalView{Info: in, Session: latest[in.ID]})
+	}
+	json200(w, map[string]any{"terminals": views})
+}
+
+// handleCreateTerminal starts a lead (Vedenie) or a shell terminal.
+func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Kind           string `json:"kind"`
+		PermissionMode string `json:"permission_mode"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	if in.Kind != terminal.KindLead && in.Kind != terminal.KindShell {
+		jsonErr(w, http.StatusBadRequest, "kind must be lead or shell")
+		return
+	}
+	var opts terminal.CreateOptions
+	var warnings []string
+	if in.Kind == terminal.KindLead && !slices.Contains(leadModes, in.PermissionMode) {
+		jsonErr(w, http.StatusBadRequest, "permission_mode must be one of "+strings.Join(leadModes, ", "))
+		return
+	}
+	var claude string
+	if in.Kind == terminal.KindLead {
+		var err error
+		if claude, err = s.lookClaude(); err != nil {
+			log.Printf("terminals: %v", err)
+			jsonErr(w, http.StatusInternalServerError, claudeNotFoundMsg)
+			return
+		}
+	}
+
+	// One create at a time, so that two requests do not pick the same label.
+	s.terminalsMu.Lock()
+	defer s.terminalsMu.Unlock()
+	live := s.terminals.List()
+	if in.Kind == terminal.KindLead {
+		label := nextLabel(leadLabel, liveOfKind(live, terminal.KindLead))
+		rcName := label + " · " + filepath.Base(s.projectRoot)
+		var unset []string
+		unset, warnings = s.leadLaunch()
+		opts = terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: in.PermissionMode,
+			Command: leadCommand(claude, rcName, in.PermissionMode), Unset: unset}
+	} else {
+		opts = terminal.CreateOptions{Kind: terminal.KindShell, Label: nextLabel(shellLabel, liveOfKind(live, terminal.KindShell))}
+	}
+	id := newTerminalID(opts.Kind)
+	if _, err := s.terminals.CreateWith(id, opts); err != nil {
+		log.Printf("terminals: %v", err)
+		jsonErr(w, http.StatusInternalServerError, "create terminal failed")
+		return
+	}
+	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
+	if warnings == nil {
+		warnings = []string{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "label": opts.Label, "warnings": warnings})
+}
+
+// handleDeleteTerminal closes a terminal.
+func (s *Server) handleDeleteTerminal(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.terminals.Close(id); err != nil {
+		if errors.Is(err, terminal.ErrNotFound) {
+			jsonErr(w, http.StatusNotFound, "terminal not found")
+			return
+		}
+		log.Printf("terminals: %v", err)
+		jsonErr(w, http.StatusInternalServerError, "close terminal failed")
+		return
+	}
+	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleTerminalPreflight tells what the next lead terminal will be called and what will keep
+// Remote Control from working in it.
+func (s *Server) handleTerminalPreflight(w http.ResponseWriter, r *http.Request) {
+	_, warnings := s.leadLaunch()
+	if warnings == nil {
+		warnings = []string{}
+	}
+	label := nextLabel(leadLabel, liveOfKind(s.terminals.List(), terminal.KindLead))
+	json200(w, map[string]any{"warnings": warnings, "next_lead_name": label + " · " + filepath.Base(s.projectRoot)})
+}
+
+// onTerminalExit ends the sessions of a terminal that has gone and tells the dashboards. It is
+// idempotent: a repeated call finds no sessions left.
+func (s *Server) onTerminalExit(id string) {
+	ended, err := s.db.EndTerminalSessions(id)
+	if err != nil {
+		log.Printf("terminals: end sessions of %s: %v", id, err)
+	}
+	for _, se := range ended {
+		s.hub.BroadcastJSON("session_state", se)
+	}
+	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
+}
