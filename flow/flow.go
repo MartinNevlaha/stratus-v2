@@ -1,0 +1,291 @@
+package flow
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Step is one step of a flow. Status is pending, running, done or skipped.
+type Step struct {
+	Key       StepKey `json:"key"`
+	Status    string  `json:"status"`
+	StartedAt string  `json:"started_at,omitempty"`
+	EndedAt   string  `json:"ended_at,omitempty"`
+}
+
+// HistoryEntry records a change of the step list. By is vedenie, stratus or
+// používateľ.
+type HistoryEntry struct {
+	At     string `json:"at"`
+	By     string `json:"by"`
+	Change string `json:"change"`
+	Reason string `json:"reason"`
+}
+
+// Task is one task of the plan. Status is pending or done.
+type Task struct {
+	Index   int    `json:"index"`
+	Title   string `json:"title"`
+	Status  string `json:"status"`
+	Commits string `json:"commits,omitempty"`
+}
+
+// Flow is the state of one followed flow. Status is running, done or
+// abandoned; Outcome is merged, pr, discarded, implemented, replaced, closed
+// or empty. Times are RFC3339 strings supplied by the caller.
+type Flow struct {
+	ID          string         `json:"id"`
+	Title       string         `json:"title"`
+	Reason      string         `json:"reason"`
+	Status      string         `json:"status"`
+	Outcome     string         `json:"outcome,omitempty"`
+	LeadSession string         `json:"lead_session"`
+	Sessions    []string       `json:"sessions"`
+	Steps       []Step         `json:"steps"`
+	History     []HistoryEntry `json:"history"`
+
+	DesignPath    string `json:"design_path,omitempty"`
+	DesignRel     string `json:"design_rel,omitempty"`
+	DesignContent string `json:"design_content,omitempty"`
+	PlanPath      string `json:"plan_path,omitempty"`
+	PlanRel       string `json:"plan_rel,omitempty"`
+	PlanContent   string `json:"plan_content,omitempty"`
+	LedgerPath    string `json:"ledger_path,omitempty"`
+	LedgerContent string `json:"ledger_content,omitempty"`
+	LedgerMTime   int64  `json:"ledger_mtime"`
+
+	Tasks    []Task   `json:"tasks"`
+	Rulings  []string `json:"rulings"`
+	Warnings []string `json:"warnings"`
+
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+	EndedAt   string `json:"ended_at,omitempty"`
+}
+
+const (
+	warnNoTasks     = "Plán nemá úlohy v tvare „### Task N: …“."
+	warnForeignHead = "Záznam SDD nemá prvý riadok „# SDD ledger — plan: …“."
+)
+
+// New starts a running flow with the given steps, all pending.
+func New(id, title, reason, lead string, steps []StepKey, by, at string) *Flow {
+	f := &Flow{
+		ID:          id,
+		Title:       title,
+		Reason:      reason,
+		Status:      "running",
+		LeadSession: lead,
+		Sessions:    []string{},
+		Steps:       []Step{},
+		History:     []HistoryEntry{},
+		Tasks:       []Task{},
+		Rulings:     []string{},
+		Warnings:    []string{},
+		CreatedAt:   at,
+		UpdatedAt:   at,
+	}
+	if lead != "" {
+		f.Sessions = append(f.Sessions, lead)
+	}
+	for _, k := range steps {
+		f.Steps = append(f.Steps, Step{Key: k, Status: "pending"})
+	}
+	f.History = append(f.History, HistoryEntry{At: at, By: by, Change: f.stepsChange()})
+	return f
+}
+
+func (f *Flow) stepsChange() string {
+	labels := make([]string, len(f.Steps))
+	for i, s := range f.Steps {
+		labels[i] = s.Key.Label()
+	}
+	return "kroky: " + strings.Join(labels, " → ")
+}
+
+// SetSteps replaces the step list. Steps whose key stays keep their status
+// and times; new keys start pending.
+func (f *Flow) SetSteps(steps []StepKey, reason, by, at string) {
+	old := map[StepKey]Step{}
+	for _, s := range f.Steps {
+		old[s.Key] = s
+	}
+	next := make([]Step, 0, len(steps))
+	for _, k := range steps {
+		if s, ok := old[k]; ok {
+			next = append(next, s)
+		} else {
+			next = append(next, Step{Key: k, Status: "pending"})
+		}
+	}
+	f.Steps = next
+	f.History = append(f.History, HistoryEntry{At: at, By: by, Change: f.stepsChange(), Reason: reason})
+	f.UpdatedAt = at
+}
+
+// StartStep makes k the running step. A missing k is appended and recorded in
+// the history. Earlier running steps finish, earlier pending ones are skipped,
+// and a later running step (k restarted backwards) finishes. Starting a step
+// that already runs changes nothing.
+func (f *Flow) StartStep(k StepKey, why, at string) {
+	idx := f.indexOf(k)
+	if idx >= 0 && f.Steps[idx].Status == "running" {
+		return
+	}
+	if idx < 0 {
+		f.Steps = append(f.Steps, Step{Key: k, Status: "pending"})
+		idx = len(f.Steps) - 1
+		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: f.stepsChange(), Reason: why})
+	}
+	for i := range f.Steps {
+		s := &f.Steps[i]
+		switch {
+		case i < idx && s.Status == "running":
+			s.Status, s.EndedAt = "done", at
+		case i < idx && s.Status == "pending":
+			s.Status = "skipped"
+		case i > idx && s.Status == "running":
+			s.Status, s.EndedAt = "done", at
+		}
+	}
+	f.Steps[idx].Status = "running"
+	f.Steps[idx].StartedAt = at
+	f.Steps[idx].EndedAt = ""
+	f.UpdatedAt = at
+}
+
+func (f *Flow) indexOf(k StepKey) int {
+	for i, s := range f.Steps {
+		if s.Key == k {
+			return i
+		}
+	}
+	return -1
+}
+
+// Current is the running step, or nil.
+func (f *Flow) Current() *Step {
+	for i := range f.Steps {
+		if f.Steps[i].Status == "running" {
+			return &f.Steps[i]
+		}
+	}
+	return nil
+}
+
+// ApplyDesign records the spec file the flow follows.
+func (f *Flow) ApplyDesign(path, rel, content string) {
+	f.DesignPath, f.DesignRel, f.DesignContent = path, rel, content
+}
+
+// ApplyPlan records the plan file and rebuilds the task list from its
+// headings, keeping the status and commits of tasks with the same index.
+func (f *Flow) ApplyPlan(path, rel, content string) {
+	f.PlanPath, f.PlanRel, f.PlanContent = path, rel, content
+	old := map[int]Task{}
+	for _, t := range f.Tasks {
+		old[t.Index] = t
+	}
+	f.Tasks = []Task{}
+	for _, pt := range ParsePlanTasks(content) {
+		t := Task{Index: pt.Index, Title: pt.Title, Status: "pending"}
+		if o, ok := old[pt.Index]; ok && o.Status == "done" {
+			t.Status, t.Commits = o.Status, o.Commits
+		}
+		f.Tasks = append(f.Tasks, t)
+	}
+	if len(f.Tasks) == 0 {
+		f.warn(warnNoTasks)
+	}
+}
+
+// ApplyLedger records the SDD ledger, marks the tasks it lists as done and
+// takes its rulings. A done task the plan does not list is added.
+func (f *Flow) ApplyLedger(path, content string, mtime int64) {
+	f.LedgerPath, f.LedgerContent, f.LedgerMTime = path, content, mtime
+	l := ParseLedger(content)
+	if !l.Valid {
+		f.warn(warnForeignHead)
+	}
+	idxs := make([]int, 0, len(l.Done))
+	for n := range l.Done {
+		idxs = append(idxs, n)
+	}
+	sort.Ints(idxs)
+	added := false
+	for _, n := range idxs {
+		i := f.taskIndexOf(n)
+		if i < 0 {
+			f.Tasks = append(f.Tasks, Task{Index: n, Title: fmt.Sprintf("Úloha %d", n)})
+			i = len(f.Tasks) - 1
+			added = true
+		}
+		f.Tasks[i].Status = "done"
+		f.Tasks[i].Commits = l.Done[n]
+	}
+	if added {
+		sort.SliceStable(f.Tasks, func(a, b int) bool { return f.Tasks[a].Index < f.Tasks[b].Index })
+	}
+	f.Rulings = l.Rulings
+	if f.Rulings == nil {
+		f.Rulings = []string{}
+	}
+}
+
+func (f *Flow) taskIndexOf(n int) int {
+	for i, t := range f.Tasks {
+		if t.Index == n {
+			return i
+		}
+	}
+	return -1
+}
+
+func (f *Flow) warn(w string) {
+	for _, x := range f.Warnings {
+		if x == w {
+			return
+		}
+	}
+	f.Warnings = append(f.Warnings, w)
+}
+
+// LedgerGone finishes the running implement step: the executor deletes its
+// workspace after a clean final review.
+func (f *Flow) LedgerGone(at string) {
+	if i := f.indexOf(Implement); i >= 0 && f.Steps[i].Status == "running" {
+		f.Steps[i].Status, f.Steps[i].EndedAt = "done", at
+		f.UpdatedAt = at
+	}
+}
+
+// End closes the flow. Pending steps are skipped; running steps finish when
+// status is "done" and stay running when the flow is abandoned, which shows
+// where it stopped. It does nothing once the flow has ended.
+func (f *Flow) End(status, outcome, at string) {
+	if f.Status != "running" {
+		return
+	}
+	for i := range f.Steps {
+		s := &f.Steps[i]
+		switch {
+		case s.Status == "pending":
+			s.Status = "skipped"
+		case s.Status == "running" && status == "done":
+			s.Status, s.EndedAt = "done", at
+		}
+	}
+	f.Status, f.Outcome, f.EndedAt, f.UpdatedAt = status, outcome, at, at
+}
+
+// DoneTasks counts the tasks marked done.
+func (f *Flow) DoneTasks() int {
+	n := 0
+	for _, t := range f.Tasks {
+		if t.Status == "done" {
+			n++
+		}
+	}
+	return n
+}
