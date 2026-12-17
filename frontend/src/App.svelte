@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { appChannel } from '$lib/embed'
+  import { terminalFocus } from '$lib/terminalFocus.svelte'
   import { isDashboardOnly } from '$lib/runtime'
   const dashboardOnly = isDashboardOnly(window.location.search)
   import { appState, initStore, startUpdate, dismissUpdate, setActiveTab } from '$lib/store'
@@ -14,6 +16,7 @@
   onMount(() => {
     if (dashboardOnly && appState.activeTab === 'terminal') setActiveTab('overview')
     initStore()
+    return appChannel()?.onShowTerminal((id) => { terminalFocus.id = id })
   })
   
   const tabs = [

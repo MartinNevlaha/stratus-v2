@@ -8,6 +8,7 @@
   import { uploadTerminalImage } from '$lib/api'
   import { appState } from '$lib/store'
   import { sanitizeTerminalPayload } from '$lib/ui'
+  import { readClipboard, writeClipboard } from '$lib/embed'
 
   // The server owns the terminal; this component only attaches to it. The id
   // never changes during the component's life (the parent keys on it), so the
@@ -169,8 +170,7 @@
     }
 
     try {
-      if (!navigator.clipboard) throw new Error('Clipboard API unavailable')
-      await navigator.clipboard.writeText(selection)
+      await writeClipboard(selection)
       showCopyStatus('Copied')
       return true
     } catch {
@@ -288,7 +288,7 @@
     // cleared afterwards so the next Ctrl+C reaches the shell as SIGINT).
     // Returning false stops xterm from forwarding the key to the shell.
     const pasteFromClipboard = () => {
-      navigator.clipboard?.readText().then((text) => {
+      readClipboard().then((text) => {
         if (text && canSend()) {
           autoScroll = true
           send('input', { id, data: text })
