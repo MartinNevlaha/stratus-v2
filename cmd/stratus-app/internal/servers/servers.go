@@ -323,12 +323,20 @@ func (m *Manager) InstalledVersion(ctx context.Context) (string, error) {
 }
 
 // Restart asks root's server to restart onto the installed binary and waits
-// until it reports version want. A server without the restart endpoint
-// (v0.26.0) yields ErrRestartUnsupported.
+// until it reports version want. It fails at once for an empty want and,
+// without asking anything, when root's own server does not answer on root's
+// port, so another project's server is never restarted. A server without the
+// restart endpoint (v0.26.0) yields ErrRestartUnsupported.
 func (m *Manager) Restart(ctx context.Context, root, want string) error {
+	if want == "" {
+		return fmt.Errorf("restart the server of %s: no version to wait for", root)
+	}
 	port, err := m.Port(ctx, root)
 	if err != nil {
 		return err
+	}
+	if _, ok := m.probePort(ctx, root, port); !ok {
+		return fmt.Errorf("restart the server of %s: no server of the project answers on port %d", root, port)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/system/restart", port), nil)
 	if err != nil {

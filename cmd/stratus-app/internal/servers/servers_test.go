@@ -701,9 +701,9 @@ func TestInstalledVersion_RejectsUnexpectedOutput(t *testing.T) {
 	}
 }
 
-// restartServer fakes a server that runs version 0.26.0 and, once asked to
-// restart (answered with status), is briefly down and then runs 0.27.0. It
-// reports how many restarts were requested.
+// restartServer fakes the server of root: it runs version 0.26.0 and, once
+// asked to restart (answered with status), is briefly down and then runs
+// 0.27.0. It reports how many restarts were requested.
 func restartServer(t *testing.T, root string, status int) (*httptest.Server, func() int) {
 	t.Helper()
 	var mu sync.Mutex
@@ -767,11 +767,22 @@ func TestRestart_WaitsForNewVersion(t *testing.T) {
 }
 
 func TestRestart_OldServerIsUnsupported(t *testing.T) {
-	// v0.26.0 has no restart endpoint: 404, or 405 from some routers.
+	// v0.26.0 reports no project_root, so it counts as the project's own, and
+	// has no restart endpoint: 404, or 405 from some routers.
 	for _, status := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			root := makeRoot(t)
-			srv, _ := restartServer(t, root, status)
+			var restarts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/api/system/restart" {
+					restarts.Add(1)
+					w.WriteHeader(status)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"status":"ok","ts":"2026-12-17T09:00:00Z"}`)
+			}))
+			t.Cleanup(srv.Close)
 			var port atomic.Int64
 			port.Store(int64(portOf(srv)))
 			m := newManager(t, &port)
@@ -781,7 +792,53 @@ func TestRestart_OldServerIsUnsupported(t *testing.T) {
 			if !errors.Is(err, ErrRestartUnsupported) {
 				t.Errorf("Restart error = %v, want ErrRestartUnsupported", err)
 			}
+			if n := restarts.Load(); n != 1 {
+				t.Errorf("asked for %d restarts, want 1", n)
+			}
 		})
+	}
+}
+
+func TestRestart_RefusesAnotherProjectsServer(t *testing.T) {
+	root := makeRoot(t)
+	srv, restarts := restartServer(t, "/other", http.StatusAccepted)
+	var port atomic.Int64
+	port.Store(int64(portOf(srv)))
+	m := newManager(t, &port)
+	m.RestartTimeout = 300 * time.Millisecond // a wrong implementation fails fast
+
+	err := m.Restart(t.Context(), root, "0.27.0")
+	if err == nil || !strings.Contains(err.Error(), root) || !strings.Contains(err.Error(), strconv.Itoa(portOf(srv))) {
+		t.Errorf("Restart error = %v, want one naming %s and port %d", err, root, portOf(srv))
+	}
+	if n := restarts(); n != 0 {
+		t.Errorf("asked another project's server for %d restarts, want 0", n)
+	}
+}
+
+func TestRestart_EmptyWantFailsAtOnce(t *testing.T) {
+	root := makeRoot(t)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(Health{Status: "ok", Version: "0.26.0", ProjectRoot: root})
+	}))
+	t.Cleanup(srv.Close)
+	var port atomic.Int64
+	port.Store(int64(portOf(srv)))
+	m := newManager(t, &port)
+	m.RestartTimeout = 300 * time.Millisecond // a wrong implementation fails fast
+
+	if err := m.Restart(t.Context(), root, ""); err == nil {
+		t.Error("Restart with no version to wait for succeeded, want an error")
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("Restart sent %d requests, want none (no restart, no wait)", n)
 	}
 }
 
