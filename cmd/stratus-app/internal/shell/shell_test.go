@@ -1018,3 +1018,122 @@ func jsonStr(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+// drain returns the last frame queued for c ("" when none).
+func drain(c *client) string {
+	last := ""
+	for {
+		select {
+		case f := <-c.ch:
+			last = string(f)
+		default:
+			return last
+		}
+	}
+}
+
+func TestAddProject_RepublishesLastPublishedStates(t *testing.T) {
+	e := newEnv(t, nil)
+	other := makeProject(t, t.TempDir(), "beta")
+	// The watcher's snapshot is behind what was last published.
+	e.state.snapshot = []watch.ProjectState{{Root: e.root, Name: "alpha", Running: true, Port: 1}}
+	c := e.srv.addClient()
+	defer e.srv.removeClient(c)
+	e.srv.Publish([]watch.ProjectState{{Root: e.root, Name: "alpha", Running: true, Port: 4000}})
+
+	resp, body := e.call(t, "POST", "/api/projects", `{"root":`+jsonStr(other)+`}`)
+	wantStatus(t, resp, body, http.StatusCreated)
+	last := drain(c)
+	if !strings.Contains(last, `"port":4000`) || strings.Contains(last, `"port":1,`) {
+		t.Errorf("last frame is not the newest published state: %s", last)
+	}
+	if !strings.Contains(last, other) {
+		t.Errorf("last frame lacks the added project: %s", last)
+	}
+}
+
+func TestRemoveProject_RepublishesLastPublishedStates(t *testing.T) {
+	e := newEnv(t, nil)
+	other := makeProject(t, t.TempDir(), "beta")
+	if _, err := e.reg.Add(other); err != nil {
+		t.Fatal(err)
+	}
+	e.state.snapshot = []watch.ProjectState{{Root: e.root, Name: "alpha", Running: true, Port: 1}}
+	c := e.srv.addClient()
+	defer e.srv.removeClient(c)
+	e.srv.Publish([]watch.ProjectState{{Root: e.root, Name: "alpha", Running: true, Port: 4000}})
+
+	resp, body := e.call(t, "DELETE", "/api/projects?root="+url.QueryEscape(other), "")
+	wantStatus(t, resp, body, http.StatusNoContent)
+	last := drain(c)
+	if !strings.Contains(last, `"port":4000`) || strings.Contains(last, other) {
+		t.Errorf("last frame = %s", last)
+	}
+}
+
+func TestRepublish_BeforeAnyPublishListsProjectsAsStopped(t *testing.T) {
+	e := newEnv(t, nil)
+	e.state.snapshot = []watch.ProjectState{{Root: e.root, Name: "alpha", Running: true, Port: 1}}
+	c := e.srv.addClient()
+	defer e.srv.removeClient(c)
+	e.srv.Republish()
+	last := drain(c)
+	if !strings.Contains(last, e.root) || !strings.Contains(last, `"running":false`) || strings.Contains(last, `"running":true`) {
+		t.Errorf("frame = %s", last)
+	}
+}
+
+func TestRepublish_StaysOrderedWithConcurrentPublish(t *testing.T) {
+	var calls int
+	var cmu sync.Mutex
+	entered := make(chan struct{})   // the first Installed call is running
+	release := make(chan struct{})   // lets it return
+	second := make(chan struct{}, 1) // a second Installed call started meanwhile
+	e := newEnv(t, func(o *Options) {
+		o.Installed = func() string {
+			cmu.Lock()
+			calls++
+			n := calls
+			cmu.Unlock()
+			switch n {
+			case 1:
+				close(entered)
+				<-release
+			case 2:
+				second <- struct{}{}
+			}
+			return "0.27.0"
+		}
+	})
+	// calls made while building the env's own state do not count
+	cmu.Lock()
+	calls = 0
+	cmu.Unlock()
+
+	c := e.srv.addClient()
+	defer e.srv.removeClient(c)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); e.srv.Republish() }() // old: no states yet
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Republish never reached Installed")
+	}
+	go func() {
+		defer wg.Done()
+		e.srv.Publish([]watch.ProjectState{{Root: e.root, Name: "alpha", Running: true, Port: 4000}})
+	}()
+	select {
+	case <-second:
+		t.Error("Publish built its state while Republish held the publish lock")
+	case <-time.After(100 * time.Millisecond): // Publish is expected to wait
+	}
+	close(release)
+	wg.Wait()
+	last := drain(c)
+	if !strings.Contains(last, `"port":4000`) {
+		t.Errorf("last frame is not the newer Publish: %s", last)
+	}
+}

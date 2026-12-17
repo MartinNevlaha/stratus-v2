@@ -73,6 +73,12 @@ type Options struct {
 type Server struct {
 	opts Options
 
+	// pubMu serializes every broadcast of the state and guards last. Lock
+	// order: the Watcher's publication lock, then pubMu, then the registry
+	// and mu. Never call State (Snapshot, SetStarting, SetError) under pubMu.
+	pubMu sync.Mutex
+	last  []watch.ProjectState // the states of the last Publish
+
 	mu      sync.Mutex // guards clients; never held across a call out of the package
 	clients map[*client]struct{}
 }
@@ -247,9 +253,26 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 
 // --- events ---
 
-// Publish sends the state to every connected page.
+// Publish sends the state to every connected page and remembers the states
+// for Republish.
 func (s *Server) Publish(states []watch.ProjectState) {
+	s.pubMu.Lock()
+	defer s.pubMu.Unlock()
+	s.last = states
 	s.broadcast("state", s.state(states))
+}
+
+// Republish sends the states of the last Publish again, built with the
+// current registry, last open project and installed version; before any
+// Publish the registered projects appear as stopped. The handlers call it
+// after the registry changed, and the app calls it when the installed version
+// changes. It serializes with Publish, so a page never ends on an older
+// snapshot than the newest one published. Installed runs under the publish
+// lock: it must be cheap and must not call the Watcher or the Server.
+func (s *Server) Republish() {
+	s.pubMu.Lock()
+	defer s.pubMu.Unlock()
+	s.broadcast("state", s.state(s.last))
 }
 
 // Focus asks every connected page to show a project's terminal.
@@ -395,7 +418,7 @@ func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.Publish(s.opts.State.Snapshot())
+	s.Republish()
 	writeJSON(w, http.StatusCreated, p)
 }
 
@@ -409,7 +432,7 @@ func (s *Server) handleRemoveProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.Publish(s.opts.State.Snapshot())
+	s.Republish()
 	w.WriteHeader(http.StatusNoContent)
 }
 
