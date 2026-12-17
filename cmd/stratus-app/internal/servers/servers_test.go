@@ -981,3 +981,13 @@ func TestStartServer_DoesNotPassInheritedDescriptors(t *testing.T) {
 		t.Errorf("the server inherited descriptor %d, which points to %s", fd, strings.TrimSpace(string(got)))
 	}
 }
+
+func TestServerEnv_NoPWDWithoutDir(t *testing.T) {
+	env := ServerEnv([]string{"PWD=/elsewhere", "PATH=/usr/bin", "HOME=/h"}, "/opt/s/stratus", "/h", "")
+
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PWD=") {
+			t.Errorf("env has %q, want no PWD entry", kv)
+		}
+	}
+}
