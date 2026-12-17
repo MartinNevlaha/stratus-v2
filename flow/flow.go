@@ -81,6 +81,11 @@ type Flow struct {
 
 	Approval *Approval `json:"approval,omitempty"`
 
+	// Worktree is the root of the checkout the flow works in and Branch its
+	// git branch; both are empty until a ledger or plan names the checkout.
+	Worktree string `json:"worktree,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+
 	Rulings  []string `json:"rulings"`
 	Warnings []string `json:"warnings"`
 

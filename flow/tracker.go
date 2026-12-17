@@ -54,11 +54,31 @@ type Tracker struct {
 	now      func() time.Time
 	readFile func(string) ([]byte, error)
 	stat     func(string) (os.FileInfo, error)
+
+	// pre holds, per session without a flow, the clarify or diagnose step and
+	// the spec that ran before any flow existed. The next flow the session
+	// creates takes them.
+	pre map[string]preFlow
+}
+
+const (
+	// preFlowTTL is how long remembered pre-flow work stays valid.
+	preFlowTTL = 12 * time.Hour
+	// maxPreFlows caps how many sessions the pre-flow memory holds.
+	maxPreFlows = 500
+)
+
+// preFlow is work a session did before it had a flow. step is empty when only
+// a spec was seen.
+type preFlow struct {
+	step                  StepKey
+	designPath, designRel string
+	at                    time.Time
 }
 
 // NewTracker returns a tracker that keeps its flows in s.
 func NewTracker(s Store) *Tracker {
-	return &Tracker{store: s, now: time.Now, readFile: readCapped, stat: os.Stat}
+	return &Tracker{store: s, now: time.Now, readFile: readCapped, stat: os.Stat, pre: map[string]preFlow{}}
 }
 
 // SetDocumenter sets who documents a flow when it ends with a design or plan.
@@ -158,6 +178,9 @@ func (t *Tracker) Start(in StartInput) (*Flow, error) {
 		return nil, fmt.Errorf("start flow: %w", err)
 	}
 	f := New(id, title, reason, in.SessionID, steps, "vedenie", at)
+	if err := t.takePre(f, in.SessionID, at); err != nil {
+		return nil, fmt.Errorf("start flow: %w", err)
+	}
 	if err := t.attach(f, in.SessionID); err != nil {
 		return nil, fmt.Errorf("start flow: %w", err)
 	}
@@ -419,6 +442,7 @@ func (t *Tracker) resolve(o Observation, paths []string, at string) (*Flow, stri
 
 	step, ok := StepForSkill(o.Skill)
 	if o.Kind != "skill" || !ok || (step != Plan && step != Implement) {
+		t.remember(o, step, ok, paths)
 		return nil, "", nil
 	}
 	name := strings.TrimPrefix(o.Skill, "superpowers:")
@@ -432,10 +456,131 @@ func (t *Tracker) resolve(o Observation, paths []string, at string) (*Flow, stri
 	}
 	f := New(id, title, "Stratus založil flow, lebo sa spustil skill superpowers:"+name+".",
 		o.SessionID, []StepKey{step}, "stratus", at)
+	if step == Plan {
+		if err := t.applySpecFromArgs(f, o); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := t.takePre(f, o.SessionID, at); err != nil {
+		return nil, "", err
+	}
 	if err := t.attach(f, o.SessionID); err != nil {
 		return nil, "", err
 	}
 	return f, "", nil
+}
+
+// applySpecFromArgs takes as the design the first spec the skill's arguments
+// name, when that file can be read. Relative paths are taken from the event's
+// cwd.
+func (t *Tracker) applySpecFromArgs(f *Flow, o Observation) error {
+	for _, tok := range strings.Fields(o.Args) {
+		p := strings.Trim(tok, "\"'`()<>,;")
+		kind, rel := ClassifyPath(p)
+		if kind != PathDesign {
+			continue
+		}
+		if !filepath.IsAbs(p) && o.Cwd != "" {
+			p = filepath.Join(o.Cwd, p)
+		}
+		b, err := t.readFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read spec from arguments: %w", err)
+		}
+		f.ApplyDesign(p, rel, string(b))
+		return nil
+	}
+	return nil
+}
+
+// remember keeps what a session without a flow did that no flow follows yet: a
+// clarify or diagnose skill, or a written spec. The next flow the session
+// creates takes it (takePre). Entries older than preFlowTTL expire; beyond
+// maxPreFlows sessions the oldest is dropped.
+func (t *Tracker) remember(o Observation, step StepKey, isStep bool, paths []string) {
+	if o.SessionID == "" {
+		return
+	}
+	var p preFlow
+	switch {
+	case o.Kind == "skill" && isStep && (step == Clarify || step == Diagnose):
+		p.step = step
+	case o.Kind == "file" || o.Kind == "bash":
+		for _, path := range paths {
+			if kind, rel := ClassifyPath(path); kind == PathDesign {
+				p.designPath, p.designRel = path, rel
+			}
+		}
+	}
+	if p.step == "" && p.designPath == "" {
+		return
+	}
+	now := t.now()
+	if t.pre == nil {
+		t.pre = map[string]preFlow{}
+	}
+	for s, e := range t.pre {
+		if now.Sub(e.at) > preFlowTTL {
+			delete(t.pre, s)
+		}
+	}
+	e, known := t.pre[o.SessionID]
+	if p.step != "" {
+		e.step = p.step
+	}
+	if p.designPath != "" {
+		e.designPath, e.designRel = p.designPath, p.designRel
+	}
+	e.at = now
+	if !known && len(t.pre) >= maxPreFlows {
+		oldest, first := "", true
+		var oldestAt time.Time
+		for s, x := range t.pre {
+			if first || x.at.Before(oldestAt) {
+				oldest, oldestAt, first = s, x.at, false
+			}
+		}
+		delete(t.pre, oldest)
+	}
+	t.pre[o.SessionID] = e
+}
+
+// takePre gives the new flow f what its session did before it existed and
+// forgets it: the remembered step, when f has it, is done (and noted in the
+// history), and the remembered spec is f's design unless f has one. Expired
+// memory is dropped untouched.
+func (t *Tracker) takePre(f *Flow, sessionID, at string) error {
+	e, ok := t.pre[sessionID]
+	if !ok {
+		return nil
+	}
+	if t.now().Sub(e.at) > preFlowTTL {
+		delete(t.pre, sessionID)
+		return nil
+	}
+	var design []byte
+	if e.designPath != "" && f.DesignRel == "" {
+		b, err := t.readFile(e.designPath)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return fmt.Errorf("read remembered spec: %w", err)
+		default:
+			design = b
+		}
+	}
+	delete(t.pre, sessionID)
+	if i := f.indexOf(e.step); e.step != "" && i >= 0 {
+		f.Steps[i].Status, f.Steps[i].StartedAt, f.Steps[i].EndedAt = "done", at, at
+		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: e.step.Label() + " prebehlo pred založením flow"})
+	}
+	if design != nil {
+		f.ApplyDesign(e.designPath, e.designRel, string(design))
+	}
+	return nil
 }
 
 // autoTitle names a flow Stratus creates from a skill's arguments: their first
@@ -517,11 +662,26 @@ func (t *Tracker) applyFiles(f *Flow, paths []string) error {
 			f.ApplyDesign(p, rel, string(b))
 		case PathPlan:
 			f.ApplyPlan(p, rel, string(b))
+			if f.LedgerPath == "" {
+				setWorktree(f, p, rel)
+			}
 		case PathLedger:
 			f.ApplyLedger(p, string(b), mtime)
+			setWorktree(f, p, rel)
 		}
 	}
 	return nil
+}
+
+// setWorktree records the checkout of a plan or ledger file: its path minus
+// the repo-relative rel, and the branch checked out there. A path with no
+// root part (relative, no cwd) tells nothing.
+func setWorktree(f *Flow, path, rel string) {
+	root := strings.TrimRight(strings.TrimSuffix(strings.ReplaceAll(path, `\`, "/"), rel), "/")
+	if root == "" {
+		return
+	}
+	f.Worktree, f.Branch = filepath.FromSlash(root), gitBranch(filepath.FromSlash(root))
 }
 
 // followLedger catches ledger changes between the ledger's own events: a

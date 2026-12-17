@@ -1091,3 +1091,175 @@ func TestTrackerSetDifficulty_BadKeyInvalid(t *testing.T) {
 		t.Errorf("after approval err = %v", err)
 	}
 }
+
+func TestTrackerObserve_LedgerSetsWorktreeAndBranch(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	tmp := t.TempDir()
+	wt, main := filepath.Join(tmp, "wt"), filepath.Join(tmp, "main")
+	writeFile(t, filepath.Join(wt, ".git/HEAD"), "ref: refs/heads/feat\n")
+	writeFile(t, filepath.Join(main, ".git/HEAD"), "ref: refs/heads/main\n")
+	mustStart(t, tr, "Vetva", "s1", "plan", "implement")
+
+	ledger := filepath.Join(wt, ".superpowers/sdd/x/progress.md")
+	writeFile(t, ledger, "# SDD ledger — plan: docs/superpowers/plans/x.md\n")
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{ledger}})
+	if got.Worktree != wt || got.Branch != "feat" {
+		t.Fatalf("after the ledger: worktree %q branch %q", got.Worktree, got.Branch)
+	}
+
+	plan := filepath.Join(main, "docs/superpowers/plans/x.md")
+	writeFile(t, plan, planMD)
+	got = mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{plan}})
+	if got.Worktree != wt || got.Branch != "feat" {
+		t.Fatalf("a plan write overwrote them: worktree %q branch %q", got.Worktree, got.Branch)
+	}
+}
+
+func TestTrackerObserve_PlanSetsWorktreeUntilLedger(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	tmp := t.TempDir()
+	a, b := filepath.Join(tmp, "a"), filepath.Join(tmp, "b")
+	writeFile(t, filepath.Join(a, ".git/HEAD"), "ref: refs/heads/one\n")
+	writeFile(t, filepath.Join(b, ".git/HEAD"), "ref: refs/heads/two\n")
+	mustStart(t, tr, "Plán", "s1", "plan")
+
+	planA := filepath.Join(a, "docs/superpowers/plans/x.md")
+	writeFile(t, planA, planMD)
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{planA}})
+	if got.Worktree != a || got.Branch != "one" {
+		t.Fatalf("plan before any ledger: worktree %q branch %q", got.Worktree, got.Branch)
+	}
+	planB := filepath.Join(b, "docs/superpowers/plans/x.md")
+	writeFile(t, planB, planMD)
+	got = mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{planB}})
+	if got.Worktree != b || got.Branch != "two" {
+		t.Fatalf("later plan before any ledger: worktree %q branch %q", got.Worktree, got.Branch)
+	}
+}
+
+func TestTrackerStart_TakesBrainstormingBeforeStart(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	spec := filepath.Join(root, "docs/superpowers/specs/a.md")
+	writeFile(t, spec, "# A\n")
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:brainstorming"})
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "file", Paths: []string{spec}})
+	if all, _ := tr.List("all", 0); len(all) != 0 {
+		t.Fatalf("remembering created %d flows", len(all))
+	}
+
+	f := mustStart(t, tr, "Funkcia", "S", "clarify", "plan")
+	if got := stepOf(f, Clarify).Status; got != "done" {
+		t.Fatalf("clarify = %q, want done", got)
+	}
+	if f.DesignRel != "docs/superpowers/specs/a.md" || f.DesignPath != spec || f.DesignContent != "# A\n" {
+		t.Fatalf("design = %q %q %q", f.DesignPath, f.DesignRel, f.DesignContent)
+	}
+	last := f.History[len(f.History)-1]
+	if last.By != "stratus" || last.Change != "Ujasnenie prebehlo pred založením flow" {
+		t.Fatalf("history = %+v", f.History)
+	}
+	if st := storedFlow(t, s, f.ID); stepOf(st, Clarify).Status != "done" || st.DesignRel != f.DesignRel {
+		t.Fatalf("stored = %+v", st)
+	}
+
+	// The entry was consumed: a second flow of the session gets nothing.
+	g := mustStart(t, tr, "Druhá", "S", "clarify", "plan")
+	if stepOf(g, Clarify).Status != "pending" || g.DesignRel != "" {
+		t.Fatalf("second flow took consumed work: %+v design %q", g.Steps, g.DesignRel)
+	}
+}
+
+func TestTrackerStart_PreFlowStepMissingFromFlowIsSkipped(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:systematic-debugging"})
+	f := mustStart(t, tr, "Oprava", "S", "plan", "implement")
+	if len(f.Steps) != 2 || len(f.History) != 1 {
+		t.Fatalf("steps %+v history %+v; the flow must not gain a step or a history entry", f.Steps, f.History)
+	}
+}
+
+func TestTrackerStart_AdoptingDoesNotTakePreFlowMemory(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	auto := mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:writing-plans", Args: "Auto"})
+	if auto == nil {
+		t.Fatal("no auto flow")
+	}
+	tr.pre["S"] = preFlow{step: Clarify, at: tr.now()}
+
+	f := mustStart(t, tr, "Prevzatý", "S", "clarify", "plan")
+	if f.ID != auto.ID || stepOf(f, Clarify).Status != "pending" {
+		t.Fatalf("adopted %s steps %+v; adopting must not take pre-flow memory", f.ID, f.Steps)
+	}
+	if _, kept := tr.pre["S"]; !kept {
+		t.Fatal("adopting consumed the memory")
+	}
+}
+
+func TestTrackerObserve_AutoFlowTakesPreFlowMemory(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	spec := filepath.Join(root, "docs/superpowers/specs/a.md")
+	writeFile(t, spec, "# A\n")
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:brainstorming"})
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "file", Paths: []string{spec}})
+	f := mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:writing-plans", Args: "Pokračovanie"})
+	if f == nil || f.DesignRel != "docs/superpowers/specs/a.md" {
+		t.Fatalf("auto flow = %+v", f)
+	}
+	if len(f.Steps) != 1 || f.Steps[0].Key != Plan {
+		t.Fatalf("steps = %+v", f.Steps)
+	}
+}
+
+func TestTrackerObserve_AutoFlowTakesSpecFromArgs(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	spec := filepath.Join(root, "docs/superpowers/specs/a.md")
+	writeFile(t, spec, "# Zadanie\n")
+	f := mustObserve(t, tr, Observation{SessionID: "s1", Cwd: root, Kind: "skill", Skill: "superpowers:writing-plans",
+		Args: "docs/superpowers/specs/a.md"})
+	if f == nil || f.DesignRel != "docs/superpowers/specs/a.md" || f.DesignPath != spec || f.DesignContent != "# Zadanie\n" {
+		t.Fatalf("flow = %+v", f)
+	}
+
+	missing := mustObserve(t, tr, Observation{SessionID: "s2", Cwd: root, Kind: "skill", Skill: "superpowers:writing-plans",
+		Args: "docs/superpowers/specs/missing.md"})
+	if missing == nil || missing.DesignRel != "" {
+		t.Fatalf("missing spec produced a design: %+v", missing)
+	}
+}
+
+func TestTrackerStart_PreFlowMemoryExpires(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	root := t.TempDir()
+	spec := filepath.Join(root, "docs/superpowers/specs/a.md")
+	writeFile(t, spec, "# A\n")
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:brainstorming"})
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "file", Paths: []string{spec}})
+	inner := tr.now
+	tr.now = func() time.Time { return inner().Add(13 * time.Hour) }
+
+	f := mustStart(t, tr, "Neskoro", "S", "clarify", "plan")
+	if stepOf(f, Clarify).Status != "pending" || f.DesignRel != "" || len(f.History) != 1 {
+		t.Fatalf("expired memory was taken: %+v design %q history %+v", f.Steps, f.DesignRel, f.History)
+	}
+}
+
+func TestTrackerObserve_PreFlowMemoryCapsSessions(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	for i := 0; i < maxPreFlows+10; i++ {
+		mustObserve(t, tr, Observation{SessionID: fmt.Sprintf("s%d", i), Kind: "skill", Skill: "superpowers:brainstorming"})
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if len(tr.pre) != maxPreFlows {
+		t.Fatalf("pre-flow memory holds %d sessions, want %d", len(tr.pre), maxPreFlows)
+	}
+	if _, ok := tr.pre["s0"]; ok {
+		t.Fatal("the oldest session was kept")
+	}
+	if _, ok := tr.pre[fmt.Sprintf("s%d", maxPreFlows+9)]; !ok {
+		t.Fatal("the newest session was dropped")
+	}
+}
