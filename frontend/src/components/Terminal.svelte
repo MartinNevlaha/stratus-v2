@@ -331,7 +331,8 @@
     })
 
     // Intercept clipboard paste containing images.
-    // Text paste falls through to xterm's native handler.
+    // Text paste falls through to xterm's native handler. Capture phase: xterm's
+    // own paste listener stops propagation at its textarea, below this container.
     const onPaste = async (e: ClipboardEvent) => {
       const items = e.clipboardData?.items
       if (!items) return
@@ -348,7 +349,7 @@
         }
       }
     }
-    container.addEventListener('paste', onPaste)
+    container.addEventListener('paste', onPaste, true)
 
     // Drag-and-drop of files of any type.
     const onDragOver = (e: DragEvent) => {
@@ -380,7 +381,7 @@
       selectionDisposable.dispose()
       window.removeEventListener('focus', onFocus)
       container.removeEventListener('copy', onCopy)
-      container.removeEventListener('paste', onPaste)
+      container.removeEventListener('paste', onPaste, true)
       container.removeEventListener('dragover', onDragOver)
       container.removeEventListener('dragleave', onDragLeave)
       container.removeEventListener('drop', onDrop)

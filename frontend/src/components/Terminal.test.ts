@@ -268,13 +268,40 @@ it('should upload a pasted image as paste.<subtype> and type its path', async ()
   const { target, app, ws } = setup()
   try {
     api.uploadTerminalFile.mockResolvedValueOnce({ path: '/u/p/paste.png', filename: 'paste.png' })
+    // The child stands in for xterm's textarea, whose own paste listener stops propagation.
+    const textarea = document.createElement('textarea')
+    const reachedXterm = vi.fn((e: Event) => e.stopPropagation())
+    textarea.addEventListener('paste', reachedXterm)
+    target.querySelector('.terminal-container')!.appendChild(textarea)
+
     const blob = new File(['img'], 'image.png', { type: 'image/png' })
     const e = new Event('paste', { bubbles: true, cancelable: true })
     Object.defineProperty(e, 'clipboardData', { value: { items: [{ type: 'image/png', getAsFile: () => blob }] } })
-    target.querySelector('.terminal-container')!.dispatchEvent(e)
+    textarea.dispatchEvent(e)
     await vi.waitFor(() => expect(ws.sentOfType('input')).toHaveLength(1))
     expect(api.uploadTerminalFile.mock.calls[0][1]).toBe('paste.png')
     expect(ws.sentOfType('input')[0].data.data).toBe('/u/p/paste.png ')
+    expect(reachedXterm).not.toHaveBeenCalled()
+  } finally {
+    await unmount(app as never)
+  }
+})
+
+it('should let a text paste reach xterm', async () => {
+  const { target, app, ws } = setup()
+  try {
+    const textarea = document.createElement('textarea')
+    const reachedXterm = vi.fn((e: Event) => e.stopPropagation())
+    textarea.addEventListener('paste', reachedXterm)
+    target.querySelector('.terminal-container')!.appendChild(textarea)
+
+    const e = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(e, 'clipboardData', { value: { items: [{ type: 'text/plain', getAsFile: () => null }] } })
+    textarea.dispatchEvent(e)
+    expect(reachedXterm).toHaveBeenCalledTimes(1)
+    expect(e.defaultPrevented).toBe(false)
+    expect(api.uploadTerminalFile).not.toHaveBeenCalled()
+    expect(ws.sentOfType('input')).toEqual([])
   } finally {
     await unmount(app as never)
   }

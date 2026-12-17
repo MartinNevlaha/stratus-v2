@@ -137,8 +137,8 @@ func uploadFileName(raw string) string {
 			return -1
 		}
 		return r
-	}, filepath.Base(strings.ReplaceAll(raw, "\\", "/")))
-	if name == "" || name == "." || name == ".." {
+	}, filepath.Base(raw))
+	if name == "" || name == "." || name == ".." || name == "/" {
 		return "file"
 	}
 	return name

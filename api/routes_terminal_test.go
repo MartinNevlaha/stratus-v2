@@ -97,7 +97,7 @@ func TestTerminalUpload_StripsPathFromName(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", cache)
 	re := regexp.MustCompile("/[0-9a-f]{32}/(.+)$")
 
-	for name, want := range map[string]string{"../../etc/passwd": "passwd", "..": "file"} {
+	for name, want := range map[string]string{"../../etc/passwd": "passwd", "..": "file", "/": "file", `a\b.txt`: `a\b.txt`} {
 		a := decodeUploadAnswer(t, uploadViaRoute(t, "/api/terminal/upload", "file", name, bytes.NewReader([]byte("x"))))
 		m := re.FindStringSubmatch(a.Path)
 		if m == nil || m[1] != want || a.Filename != want {
