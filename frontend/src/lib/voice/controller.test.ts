@@ -56,7 +56,14 @@ let calls: Call[]
 // What happened, in order: fetches by path and terminal writes as keys:<data>.
 let order: string[]
 // transcripts: what the STT answers, one per utterance in order; null is a failed transcription.
-let world: { terminals: TerminalInfo[]; waits: Wait[]; transcripts: (string | null)[]; onRecord?: () => void }
+// transcribing: while set, a transcription waits for it.
+let world: {
+  terminals: TerminalInfo[]
+  waits: Wait[]
+  transcripts: (string | null)[]
+  onRecord?: () => void
+  transcribing?: Promise<void>
+}
 let term: VoiceTerminal & { sent: string[]; lines: string[]; connected: boolean }
 let listener: { mute: Mock; level: Mock; stop: Mock }
 let listenerOpts: ListenerOpts
@@ -95,6 +102,7 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
     case '/api/waits':
       return json({ waits: world.waits })
     case '/api/stt/transcribe': {
+      await world.transcribing
       const text = world.transcripts.shift()
       return text == null ? json({ error: 'stt down' }, 502) : json({ text })
     }
@@ -409,6 +417,47 @@ describe('a spoken sentence', () => {
     await until(() => voiceMode.entries[0].state === 'Odoslané')
     expect(term.sent).toEqual(['Pridaj aj test.', '\r'])
     expect(posted('/api/voice/sentences')).toHaveLength(1)
+  })
+
+  it('should press the Enter of a held sentence before typing a new one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await startVoice()
+    utter('Prvá veta.')
+    await until(() => term.sent.length === 1)
+    term.lines = ['❯ 1. Yes', '  2. No']
+    await vi.advanceTimersByTimeAsync(150)
+    await until(() => voiceMode.entries.length === 1)
+    expect(voiceMode.entries[0].held).toBe(true)
+
+    // The dialog is gone, but no event released the held sentence yet.
+    term.lines = []
+    utter('Druhá veta.')
+    await until(() => term.sent.length >= 2)
+    expect(term.sent.slice(0, 2)).toEqual(['Prvá veta.', '\r'])
+    await until(() => term.sent.length === 3)
+    await vi.advanceTimersByTimeAsync(150)
+    await until(() => voiceMode.entries.every((e) => e.state === 'Odoslané'))
+    expect(term.sent).toEqual(['Prvá veta.', '\r', 'Druhá veta.', '\r'])
+    expect(voiceMode.entries.map((e) => e.text)).toEqual(['Prvá veta.', 'Druhá veta.'])
+  })
+
+  it('should keep a new sentence behind a held one released meanwhile', async () => {
+    world.waits = [permissionWait()]
+    await startVoice()
+    utter('Prvá veta.')
+    await vi.waitFor(() => expect(voiceMode.entries).toHaveLength(1))
+
+    // The permission is decided while the next sentence is still being transcribed.
+    let transcribed!: () => void
+    world.transcribing = new Promise((r) => (transcribed = r))
+    utter('Druhá veta.')
+    world.waits = []
+    emit('waits_changed', { count: 0 })
+    await vi.waitFor(() => expect(calls.filter((c) => c.path === '/api/waits')).toHaveLength(2))
+    await settle()
+    transcribed()
+    await vi.waitFor(() => expect(voiceMode.entries.map((e) => e.state)).toEqual(['Odoslané', 'Odoslané']))
+    expect(term.sent).toEqual(['Prvá veta.', '\r', 'Druhá veta.', '\r'])
   })
 
   it('should send nothing of a sentence to a terminal voice mode moved to during its Enter delay', async () => {

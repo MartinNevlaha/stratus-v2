@@ -253,6 +253,13 @@ class VoiceMode {
         return
       }
       case 'send': {
+        // Sentences reach the terminal in order: a new one waits behind a held one, so its text
+        // is never typed before the held sentence or onto one whose Enter is outstanding.
+        if (this.entries.some((e) => e.held)) {
+          this.#add(text, HELD, true)
+          this.#releaseHeld()
+          return
+        }
         const outcome = await this.#type(text, gen, false)
         // Voice mode may have moved to another terminal during the Enter delay.
         if (outcome === 'stopped' || gen !== this.#generation) return
