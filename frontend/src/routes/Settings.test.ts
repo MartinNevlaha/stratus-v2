@@ -198,3 +198,23 @@ it('should show the server message when saving the voice settings fails', async 
     expect(section.querySelector('.err-msg')?.textContent).toBe('silence_ms must be between 300 and 3000')
   } finally { await cleanup() }
 })
+
+it('should clear a stored key with Zmazať kľúč, shown only next to a stored key', async () => {
+  voicePut = () => new Response(JSON.stringify({ ...voiceLoaded, stt: { ...voiceLoaded.stt, has_key: false } }))
+  const { target, cleanup } = await render()
+  try {
+    const section = voiceSection(target)
+    const clearButtons = () => [...section.querySelectorAll('button')].filter(b => b.textContent?.trim() === 'Zmazať kľúč')
+    expect(clearButtons()).toHaveLength(1)
+    expect(field(section, 'Prepis: kľúč').parentElement!.textContent).toContain('Zmazať kľúč')
+    clearButtons()[0].click()
+    await settle()
+    expect(voicePuts).toEqual([{
+      stt: { endpoint: 'http://localhost:8011', model: 'matoog/whisper-large-v3-turbo-sk-ct2', language: 'sk', api_key: '' },
+      tts: { endpoint: 'https://speech.example.com', model: 'speaches-ai/piper-sk_SK-lili-medium', voice: 'lili' },
+      silence_ms: 800,
+    }])
+    expect(clearButtons()).toHaveLength(0)
+    expect(section.textContent).not.toContain('Kľúč je uložený')
+  } finally { await cleanup() }
+})

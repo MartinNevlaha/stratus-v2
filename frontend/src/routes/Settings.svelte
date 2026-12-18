@@ -174,24 +174,30 @@
     }
   }
 
-  async function saveVoice() {
+  // A key field left empty keeps the stored key; a cleared key is sent as ''.
+  function keyOf(typed: string, clear: boolean): { api_key?: string } {
+    if (clear) return { api_key: '' }
+    return typed ? { api_key: typed } : {}
+  }
+
+  // Saves the card; clear names the key Zmazať kľúč removes.
+  async function saveVoice(clear?: 'stt' | 'tts') {
     voiceSaving = true
     voiceSaveMsg = null
     voiceSaveError = null
     try {
-      // A key field left empty keeps the stored key.
       voice = await updateVoiceConfig({
         stt: {
           endpoint: voice.stt.endpoint,
           model: voice.stt.model,
           language: voice.stt.language,
-          ...(sttKey ? { api_key: sttKey } : {}),
+          ...keyOf(sttKey, clear === 'stt'),
         },
         tts: {
           endpoint: voice.tts.endpoint,
           model: voice.tts.model,
           voice: voice.tts.voice,
-          ...(ttsKey ? { api_key: ttsKey } : {}),
+          ...keyOf(ttsKey, clear === 'tts'),
         },
         silence_ms: voice.silence_ms,
       })
@@ -336,7 +342,10 @@
         <label for="voice-stt-key">Prepis: kľúč</label>
         <input id="voice-stt-key" type="password" autocomplete="off" bind:value={sttKey} />
         {#if voice.stt.has_key}
-          <span class="hint">Kľúč je uložený</span>
+          <div class="key-stored">
+            <span class="hint">Kľúč je uložený</span>
+            <button class="btn-secondary" onclick={() => saveVoice('stt')} disabled={voiceSaving}>Zmazať kľúč</button>
+          </div>
         {/if}
       </div>
 
@@ -358,7 +367,10 @@
         <label for="voice-tts-key">Hlas: kľúč</label>
         <input id="voice-tts-key" type="password" autocomplete="off" bind:value={ttsKey} />
         {#if voice.tts.has_key}
-          <span class="hint">Kľúč je uložený</span>
+          <div class="key-stored">
+            <span class="hint">Kľúč je uložený</span>
+            <button class="btn-secondary" onclick={() => saveVoice('tts')} disabled={voiceSaving}>Zmazať kľúč</button>
+          </div>
         {/if}
       </div>
 
@@ -368,7 +380,7 @@
       </div>
 
       <div class="actions">
-        <button class="btn-primary" onclick={saveVoice} disabled={voiceSaving}>
+        <button class="btn-primary" onclick={() => saveVoice()} disabled={voiceSaving}>
           {voiceSaving ? 'Ukladá sa…' : 'Uložiť'}
         </button>
         {#if voiceSaveMsg}
@@ -638,6 +650,21 @@
 
   .btn-primary:hover:not(:disabled) { background: #2ea043; }
   .btn-primary:disabled { opacity: 0.5; cursor: default; }
+
+  .key-stored { display: flex; align-items: center; gap: 12px; }
+
+  .btn-secondary {
+    background: transparent;
+    color: #c9d1d9;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 2px 10px;
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+
+  .btn-secondary:hover:not(:disabled) { border-color: #8b949e; }
+  .btn-secondary:disabled { opacity: 0.5; cursor: default; }
 
   .ok-msg { color: #3fb950; font-size: 0.82rem; }
   .err-msg { color: #f85149; font-size: 0.82rem; }

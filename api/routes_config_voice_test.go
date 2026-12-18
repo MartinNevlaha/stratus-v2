@@ -151,7 +151,7 @@ func TestVoiceConfig_PutValidates(t *testing.T) {
 func TestVoiceConfig_PutKeepsAbsentKeysAndClearsEmpty(t *testing.T) {
 	s := newConfigTestServer(t)
 	s.cfg.STT.APIKey = "stt-key"
-	s.cfg.Voice.TTSAPIKey = "tts-key"
+	s.cfg.Voice.TTSEndpoint, s.cfg.Voice.TTSAPIKey = "https://speech.example.com", "tts-key"
 	path := filepath.Join(s.projectRoot, ".stratus.json")
 	onDisk := func() config.Config {
 		t.Helper()
@@ -200,6 +200,91 @@ func TestVoiceConfig_PutKeepsAbsentKeysAndClearsEmpty(t *testing.T) {
 	}
 }
 
+func TestVoiceConfig_PutTrimsTrailingSlash(t *testing.T) {
+	s := newConfigTestServer(t)
+
+	w := putVoiceConfig(s, voiceBody(t, func(b map[string]any) {
+		section(b, "stt")["endpoint"] = "http://127.0.0.1:8011/"
+		section(b, "tts")["endpoint"] = "https://speech.example.com/v1//"
+	}))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("put = %d %s", w.Code, w.Body.String())
+	}
+	var got voiceSettings
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.STT.Endpoint != "http://127.0.0.1:8011" || got.TTS.Endpoint != "https://speech.example.com/v1" {
+		t.Errorf("answer endpoints %q and %q, want them without the trailing slash", got.STT.Endpoint, got.TTS.Endpoint)
+	}
+	if s.cfg.STT.Endpoint != "http://127.0.0.1:8011" || s.cfg.Voice.TTSEndpoint != "https://speech.example.com/v1" {
+		t.Errorf("stored endpoints %q and %q, want them without the trailing slash", s.cfg.STT.Endpoint, s.cfg.Voice.TTSEndpoint)
+	}
+}
+
+// A stored key belongs to its endpoint's server: a PUT that moves the endpoint to another
+// scheme, host or port without a new key drops it, so the old provider's token never goes to
+// the new host. A path-only change keeps it.
+func TestVoiceConfig_PutDropsKeyWhenHostChanges(t *testing.T) {
+	newKey := "new-tts-key"
+	cases := []struct {
+		name                   string
+		stt, tts               string
+		ttsKey                 *string
+		wantSTTKey, wantTTSKey string
+	}{
+		{"same host, trailing slash and another path keep", "http://localhost:8011/", "https://speech.example.com/v2", nil, "stt-key", "tts-key"},
+		{"host in other case keeps", "http://LOCALHOST:8011", "https://Speech.Example.com", nil, "stt-key", "tts-key"},
+		{"other port drops", "http://localhost:8012", "https://speech.example.com", nil, "", "tts-key"},
+		{"other scheme drops", "https://localhost:8011", "https://speech.example.com", nil, "", "tts-key"},
+		{"other host drops", "http://localhost:8011", "https://other.example.com", nil, "stt-key", ""},
+		{"other host with a new key sets it", "http://localhost:8011", "https://other.example.com", &newKey, "stt-key", newKey},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newConfigTestServer(t)
+			s.cfg.STT.Endpoint, s.cfg.STT.APIKey = "http://localhost:8011", "stt-key"
+			s.cfg.Voice.TTSEndpoint, s.cfg.Voice.TTSAPIKey = "https://speech.example.com", "tts-key"
+
+			w := putVoiceConfig(s, voiceBody(t, func(b map[string]any) {
+				section(b, "stt")["endpoint"] = tc.stt
+				section(b, "tts")["endpoint"] = tc.tts
+				if tc.ttsKey != nil {
+					section(b, "tts")["api_key"] = *tc.ttsKey
+				}
+			}))
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("put = %d %s", w.Code, w.Body.String())
+			}
+			if s.cfg.STT.APIKey != tc.wantSTTKey || s.cfg.Voice.TTSAPIKey != tc.wantTTSKey {
+				t.Errorf("in memory stt key %q tts key %q, want %q and %q",
+					s.cfg.STT.APIKey, s.cfg.Voice.TTSAPIKey, tc.wantSTTKey, tc.wantTTSKey)
+			}
+			raw, err := os.ReadFile(filepath.Join(s.projectRoot, ".stratus.json"))
+			if err != nil {
+				t.Fatalf("read saved config: %v", err)
+			}
+			var onDisk config.Config
+			if err := json.Unmarshal(raw, &onDisk); err != nil {
+				t.Fatalf("decode saved config: %v", err)
+			}
+			if onDisk.STT.APIKey != tc.wantSTTKey || onDisk.Voice.TTSAPIKey != tc.wantTTSKey {
+				t.Errorf("on disk stt key %q tts key %q, want %q and %q",
+					onDisk.STT.APIKey, onDisk.Voice.TTSAPIKey, tc.wantSTTKey, tc.wantTTSKey)
+			}
+			var got voiceSettings
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if got.STT.HasKey != (tc.wantSTTKey != "") || got.TTS.HasKey != (tc.wantTTSKey != "") {
+				t.Errorf("answer has_key stt %t tts %t, want %t and %t", got.STT.HasKey, got.TTS.HasKey, tc.wantSTTKey != "", tc.wantTTSKey != "")
+			}
+		})
+	}
+}
+
 // newRoutedVoiceServer builds the full server handler; its STT endpoint refuses connections
 // until a PUT changes it, so no test reaches a real STT endpoint.
 func newRoutedVoiceServer(t *testing.T) http.Handler {
@@ -218,8 +303,9 @@ func newRoutedVoiceServer(t *testing.T) http.Handler {
 }
 
 func TestSTTProxy_UsesLiveConfigAndKey(t *testing.T) {
-	var gotAuth, gotModel, gotLanguage string
+	var gotPath, gotAuth, gotModel, gotLanguage string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
 		if r.URL.Path != "/v1/audio/transcriptions" {
 			http.NotFound(w, r)
 			return
@@ -238,7 +324,8 @@ func TestSTTProxy_UsesLiveConfigAndKey(t *testing.T) {
 	put := httptest.NewRecorder()
 	h.ServeHTTP(put, httptest.NewRequest(http.MethodPut, "/api/config/voice", strings.NewReader(voiceBody(t, func(b map[string]any) {
 		stt := section(b, "stt")
-		stt["endpoint"], stt["model"], stt["language"], stt["api_key"] = upstream.URL, "live-model", "cs", "stt-key"
+		// The trailing slash is trimmed on save, so the proxy does not ask for //v1/...
+		stt["endpoint"], stt["model"], stt["language"], stt["api_key"] = upstream.URL+"/", "live-model", "cs", "stt-key"
 	}))))
 	if put.Code != http.StatusOK {
 		t.Fatalf("PUT /api/config/voice = %d %s", put.Code, put.Body.String())
@@ -247,6 +334,9 @@ func TestSTTProxy_UsesLiveConfigAndKey(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, sttRequest(t))
 
+	if gotPath != "/v1/audio/transcriptions" {
+		t.Errorf("upstream path = %q, want /v1/audio/transcriptions", gotPath)
+	}
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "ahoj") {
 		t.Fatalf("transcribe = %d %s, want the upstream's transcription", w.Code, w.Body.String())
 	}

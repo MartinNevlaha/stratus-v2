@@ -2,7 +2,9 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"strings"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 )
@@ -45,7 +47,9 @@ func (s *Server) handleGetVoiceConfig(w http.ResponseWriter, r *http.Request) {
 
 // PUT /api/config/voice — replaces the transcription and speech settings.
 // Body: {"stt":{"endpoint","model","language","api_key"?},"tts":{"endpoint","model","voice","api_key"?},"silence_ms"}.
-// A key is write-only: absent keeps the stored one, "" clears it, any other value replaces it.
+// A key is write-only: absent keeps the stored one while its endpoint stays on the same
+// scheme, host and port (another server drops it), "" clears it, any other value replaces it.
+// A trailing "/" of an endpoint is trimmed, since the proxies append "/v1/...".
 func (s *Server) handlePutVoiceConfig(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		STT struct {
@@ -66,6 +70,8 @@ func (s *Server) handlePutVoiceConfig(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
 		return
 	}
+	in.STT.Endpoint = strings.TrimRight(in.STT.Endpoint, "/")
+	in.TTS.Endpoint = strings.TrimRight(in.TTS.Endpoint, "/")
 	stt := config.STTConfig{Endpoint: in.STT.Endpoint, Model: in.STT.Model, Language: in.STT.Language}
 	if in.STT.APIKey != nil {
 		stt.APIKey = *in.STT.APIKey
@@ -81,10 +87,10 @@ func (s *Server) handlePutVoiceConfig(w http.ResponseWriter, r *http.Request) {
 
 	var out voiceSettings
 	err := config.WithWriteLock(func() error {
-		if in.STT.APIKey == nil {
+		if in.STT.APIKey == nil && sameServer(stt.Endpoint, s.cfg.STT.Endpoint) {
 			stt.APIKey = s.cfg.STT.APIKey
 		}
-		if in.TTS.APIKey == nil {
+		if in.TTS.APIKey == nil && sameServer(voice.TTSEndpoint, s.cfg.Voice.TTSEndpoint) {
 			voice.TTSAPIKey = s.cfg.Voice.TTSAPIKey
 		}
 		prevSTT, prevVoice := s.cfg.STT, s.cfg.Voice
@@ -102,4 +108,12 @@ func (s *Server) handlePutVoiceConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	json200(w, out)
+}
+
+// sameServer reports whether two endpoints have the same scheme, host and port, so a stored
+// key never follows its endpoint to another server.
+func sameServer(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	return errA == nil && errB == nil && ua.Scheme == ub.Scheme && strings.EqualFold(ua.Host, ub.Host)
 }
