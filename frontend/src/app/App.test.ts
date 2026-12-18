@@ -143,6 +143,51 @@ describe('App', () => {
     expect(api.restartServer).toHaveBeenCalledWith('/p/alfa')
   })
 
+  it('should reload the dashboard when its server comes back on another version', async () => {
+    api.openProject.mockResolvedValue({ port: 41777, url: 'http://127.0.0.1:41777/' })
+    await start(stateOf([project('/p/alfa', { version: '0.28.3' })], { last_open: '/p/alfa' }))
+    await vi.waitFor(() => expect(frames()).toHaveLength(1))
+    const before = frames()[0]
+
+    onState(stateOf([project('/p/alfa', { version: '0.28.3' })]))
+    flushSync()
+    expect(api.openProject).toHaveBeenCalledTimes(1)
+
+    onState(stateOf([project('/p/alfa', { version: '0.28.4' })]))
+    await vi.waitFor(() => expect(api.openProject).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(frames()[0]).not.toBe(before))
+    expect(frames()).toHaveLength(1)
+  })
+
+  it('should follow the server of an open project to its new port', async () => {
+    api.openProject.mockResolvedValueOnce({ port: 41777, url: 'http://127.0.0.1:41777/' })
+    await start(stateOf([project('/p/alfa')], { last_open: '/p/alfa' }))
+    await vi.waitFor(() => expect(frames()).toHaveLength(1))
+
+    api.openProject.mockResolvedValueOnce({ port: 41790, url: 'http://127.0.0.1:41790/' })
+    onState(stateOf([project('/p/alfa', { port: 41790 })]))
+    await vi.waitFor(() => expect(frames()[0]?.getAttribute('src')).toBe('http://127.0.0.1:41790/'))
+    expect(api.openProject).toHaveBeenCalledTimes(2)
+  })
+
+  it('should not reload a project that is not open or reload twice after a banner restart', async () => {
+    api.openProject.mockResolvedValue({ port: 41777, url: 'http://127.0.0.1:41777/' })
+    await start(stateOf([project('/p/alfa', { outdated: true, version: '0.26.0' }), project('/p/beta', { version: '0.26.0' })], {
+      last_open: '/p/alfa', installed_version: '0.26.1',
+    }))
+    await vi.waitFor(() => expect(frames()).toHaveLength(1))
+
+    api.restartServer.mockResolvedValue(undefined)
+    ;[...target.querySelectorAll('button')].find((b) => b.textContent === 'Reštartovať servery')!.click()
+    await vi.waitFor(() => expect(api.openProject).toHaveBeenCalledTimes(2))
+    // The watcher reports the new versions only after the restart answered.
+    onState(stateOf([project('/p/alfa', { version: '0.26.1' }), project('/p/beta', { version: '0.26.1' })], { installed_version: '0.26.1' }))
+    flushSync()
+    await Promise.resolve()
+    expect(api.openProject).toHaveBeenCalledTimes(2)
+    expect(api.openProject).not.toHaveBeenCalledWith('/p/beta')
+  })
+
   it('should list a restart error until the next run', async () => {
     await start(stateOf([project('/p/alfa', { outdated: true, version: '' })]))
     expect(text()).toContain('alfa (neznáma verzia)')
