@@ -14,6 +14,9 @@ import { createPlayer, type Player } from './player'
 import { routeSentence } from './route'
 
 const DEFAULT_SILENCE_MS = 800
+// The bounds Settings enforce; a hand-edited .stratus.json may hold anything.
+const MIN_SILENCE_MS = 300
+const MAX_SILENCE_MS = 3000
 const ENTER_DELAY_MS = 150
 const MAX_ENTRIES = 5
 // These waiting kinds are announced through their waits, not as a waiting session.
@@ -188,7 +191,9 @@ class VoiceMode {
 
   async #silenceMs(): Promise<number> {
     try {
-      return (await getVoiceConfig()).silence_ms
+      const ms = (await getVoiceConfig()).silence_ms
+      if (typeof ms !== 'number' || !Number.isFinite(ms)) return DEFAULT_SILENCE_MS
+      return Math.min(MAX_SILENCE_MS, Math.max(MIN_SILENCE_MS, ms))
     } catch (e) {
       console.warn('voice: load voice settings failed, using the default silence', e)
       return DEFAULT_SILENCE_MS

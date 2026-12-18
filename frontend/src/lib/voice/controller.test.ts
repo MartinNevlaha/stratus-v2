@@ -64,6 +64,8 @@ let world: {
   onRecord?: () => void
   transcribing?: Promise<void>
 }
+// The silence_ms the voice settings answer; undefined leaves it out.
+let silenceMs: number | undefined
 let term: VoiceTerminal & { sent: string[]; lines: string[]; connected: boolean }
 let listener: { mute: Mock; level: Mock; stop: Mock }
 let listenerOpts: ListenerOpts
@@ -95,7 +97,7 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
       return json({
         stt: { endpoint: '', model: '', language: 'sk', has_key: false },
         tts: { endpoint: '', model: '', voice: '', has_key: false },
-        silence_ms: 650,
+        silence_ms: silenceMs,
       })
     case '/api/terminals':
       return json({ terminals: world.terminals })
@@ -121,6 +123,7 @@ beforeEach(() => {
   tracks = []
   contexts = []
   world = { terminals: [lead()], waits: [], transcripts: [] }
+  silenceMs = 650
   term = {
     sent: [],
     lines: [],
@@ -201,6 +204,15 @@ describe('voiceMode.start', () => {
     expect(voiceMode.active).toBe('lead-1')
     await pending
     expect(startListener).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ silenceMs: 650 }))
+  })
+
+  it('should keep the silence length from the settings within 300 to 3000 ms', async () => {
+    for (const [stored, used] of [[50, 300], [99999, 3000], [undefined, 800], [1200, 1200]]) {
+      silenceMs = stored
+      vi.mocked(startListener).mockClear()
+      await startVoice()
+      expect(startListener).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ silenceMs: used }))
+    }
   })
 
   it('should mute the listener while the player speaks', async () => {
