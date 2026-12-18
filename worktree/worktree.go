@@ -20,11 +20,12 @@ import (
 // Prepare returns the worktree a flow works in and its branch. created reports whether this
 // call made the worktree.
 //
-// An existing path that differs from root and is a directory is used as it is. Otherwise the
-// worktree is <root>/.stratus/worktrees/<flowID> on branch flow/<flowID>: reused when it is
-// there, added to the branch when only the branch exists, else created from HEAD of root.
+// An existing path that is a linked worktree of root's repository, and not root itself in
+// another spelling, is used as it is. Otherwise the worktree is
+// <root>/.stratus/worktrees/<flowID> on branch flow/<flowID>: reused when it is there, added
+// to the branch when only the branch exists, else created from HEAD of root.
 func Prepare(ctx context.Context, root, flowID, existing string) (dir, branch string, created bool, err error) {
-	if existing != "" && filepath.Clean(existing) != filepath.Clean(root) && isDir(existing) {
+	if existing != "" && isLinkedWorktreeOf(ctx, existing, root) {
 		branch, err = currentBranch(ctx, existing)
 		if err != nil {
 			return "", "", false, fmt.Errorf("read branch of worktree %s: %w", existing, err)
@@ -49,6 +50,11 @@ func Prepare(ctx context.Context, root, flowID, existing string) (dir, branch st
 		return dir, branch, false, nil
 	}
 
+	// A worktree directory deleted without `git worktree remove` stays registered and blocks
+	// the add below; prune forgets it.
+	if _, _, err := runGit(ctx, root, nil, "worktree", "prune"); err != nil {
+		return "", "", false, fmt.Errorf("prune worktrees of %s: %w", root, err)
+	}
 	_, code, err := runGit(ctx, root, nil, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 	switch {
 	case err == nil && code == 0:
@@ -60,6 +66,43 @@ func Prepare(ctx context.Context, root, flowID, existing string) (dir, branch st
 		return "", "", false, fmt.Errorf("add worktree %s on %s: %w", dir, branch, err)
 	}
 	return dir, branch, true, nil
+}
+
+// isLinkedWorktreeOf reports whether dir is a linked worktree (not the main checkout) of the
+// repository root belongs to, and not root itself under another path spelling.
+func isLinkedWorktreeOf(ctx context.Context, dir, root string) bool {
+	if !isDir(dir) || sameFile(dir, root) {
+		return false
+	}
+	gitDir, commonDir, err := gitDirs(ctx, dir)
+	if err != nil || sameFile(gitDir, commonDir) {
+		return false
+	}
+	_, rootCommonDir, err := gitDirs(ctx, root)
+	return err == nil && sameFile(commonDir, rootCommonDir)
+}
+
+// gitDirs returns the absolute git directory of dir and the common directory it shares with
+// the repository's other worktrees.
+func gitDirs(ctx context.Context, dir string) (gitDir, commonDir string, err error) {
+	out, _, err := runGit(ctx, dir, nil, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	if err != nil {
+		return "", "", fmt.Errorf("find git directories of %s: %w", dir, err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 {
+		return "", "", fmt.Errorf("find git directories of %s: unexpected output %q", dir, out)
+	}
+	return lines[0], lines[1], nil
+}
+
+func sameFile(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	return err == nil && os.SameFile(ai, bi)
 }
 
 // ignoreStratusDir makes git ignore everything under <root>/.stratus, so the worktrees in it

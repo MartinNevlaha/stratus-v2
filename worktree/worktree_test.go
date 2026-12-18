@@ -147,6 +147,80 @@ func TestPrepare_IgnoresExistingEqualToRootOrMissing(t *testing.T) {
 	}
 }
 
+// The flow's recorded worktree is the main checkout in another spelling (Claude Code reports
+// physical paths, the server's root may be a symlink): it is not reused.
+func TestPrepare_IgnoresExistingThatIsRootThroughASymlink(t *testing.T) {
+	root := newRepo(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ root, existing string }{
+		"root is the symlink":     {link, root},
+		"existing is the symlink": {root, link},
+	} {
+		id := "flow-" + strings.ReplaceAll(name, " ", "-")
+		dir, branch, created, err := Prepare(context.Background(), tc.root, id, tc.existing)
+		if err != nil {
+			t.Fatalf("%s: Prepare: %v", name, err)
+		}
+		if want := filepath.Join(tc.root, ".stratus", "worktrees", id); dir != want || branch != "flow/"+id || !created {
+			t.Errorf("%s: got %q %q created=%v, want %q flow/%s true", name, dir, branch, created, want, id)
+		}
+	}
+	if got := gitIn(t, root, "rev-parse", "--abbrev-ref", "HEAD"); got != "main" {
+		t.Errorf("main checkout branch = %s, want main", got)
+	}
+}
+
+// Only a linked worktree of root's repository is reused: not a directory inside the main
+// checkout, and not a worktree of another repository.
+func TestPrepare_IgnoresExistingThatIsNotALinkedWorktreeOfRoot(t *testing.T) {
+	root := newRepo(t)
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := newRepo(t)
+	otherTree := filepath.Join(t.TempDir(), "wt")
+	gitIn(t, other, "worktree", "add", "-q", "-b", "feature/y", otherTree)
+
+	for name, existing := range map[string]string{
+		"subdirectory":          sub,
+		"other repository":      other,
+		"other repo's worktree": otherTree,
+	} {
+		id := "flow-" + strings.ReplaceAll(strings.ReplaceAll(name, " ", "-"), "'", "")
+		dir, _, created, err := Prepare(context.Background(), root, id, existing)
+		if err != nil {
+			t.Fatalf("%s: Prepare: %v", name, err)
+		}
+		if want := filepath.Join(root, ".stratus", "worktrees", id); dir != want || !created {
+			t.Errorf("%s: dir = %q created = %v, want %q true", name, dir, created, want)
+		}
+	}
+}
+
+// A worktree directory that was deleted but is still registered does not block the next launch.
+func TestPrepare_RecreatesADeletedWorktree(t *testing.T) {
+	root := newRepo(t)
+	dir, _, _, err := Prepare(context.Background(), root, "flow-1", "")
+	if err != nil {
+		t.Fatalf("first Prepare: %v", err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	dir2, branch, created, err := Prepare(context.Background(), root, "flow-1", "")
+	if err != nil {
+		t.Fatalf("Prepare after the directory was deleted: %v", err)
+	}
+	if dir2 != dir || branch != "flow/flow-1" || !created || !exists(filepath.Join(dir, "README.md")) {
+		t.Errorf("got %q %q created=%v, want %q flow/flow-1 true with README.md", dir2, branch, created, dir)
+	}
+}
+
 func TestPrepare_RejectsUnsafeFlowID(t *testing.T) {
 	root := newRepo(t)
 	for _, id := range []string{"", "../x", "a/b", ".."} {
