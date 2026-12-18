@@ -530,13 +530,13 @@ func splitSegments(cmd string) []string {
 			end := closingQuote(rs, i)
 			cur.WriteString(string(rs[i : end+1]))
 			if c == '"' {
-				segs = append(segs, substitutionSegments(rs[i+1:end])...)
+				segs = append(segs, substitutionSegments(inside(rs, i, end, '"'))...)
 			}
 			i = end
 		case c == '`':
 			end := closingBacktick(rs, i)
 			cur.WriteString(string(rs[i : end+1]))
-			segs = append(segs, subshell(rs[i+1:end])...)
+			segs = append(segs, subshell(inside(rs, i, end, '`'))...)
 			i = end
 		case c == '#' && (cur.Len() == 0 || strings.HasSuffix(cur.String(), " ") || strings.HasSuffix(cur.String(), "\t")):
 			for i+1 < len(rs) && rs[i+1] != '\n' {
@@ -663,15 +663,25 @@ func substitutionSegments(rs []rune) []string {
 			j++
 		case rs[j] == '$' && j+1 < len(rs) && rs[j+1] == '(':
 			end := closingParen(rs, j+1)
-			segs = append(segs, subshell(rs[j+2:max(end, j+2)])...)
+			segs = append(segs, subshell(inside(rs, j+1, end, ')'))...)
 			j = end
 		case rs[j] == '`':
 			end := closingBacktick(rs, j)
-			segs = append(segs, subshell(rs[j+1:max(end, j+1)])...)
+			segs = append(segs, subshell(inside(rs, j, end, '`'))...)
 			j = end
 		}
 	}
 	return segs
+}
+
+// inside returns the text between the opener at rs[open] and its closer at rs[end], as the
+// closing* functions found it; an unterminated one (rs[end] is not its closer, or the opener
+// is the last rune) runs to the end of rs.
+func inside(rs []rune, open, end int, closer rune) []rune {
+	if end > open && rs[end] == closer {
+		return rs[open+1 : end]
+	}
+	return rs[open+1:]
 }
 
 // subshell returns the segments of a command that runs in a subshell, between "(" and ")".
@@ -747,11 +757,7 @@ func tokenize(seg string) []string {
 			inWord = true
 		case c == '\'' || c == '"':
 			end := closingQuote(rs, i)
-			inner := rs[i+1 : end]
-			if end == len(rs)-1 && rs[end] != c {
-				inner = rs[i+1:]
-			}
-			cur.WriteString(string(inner))
+			cur.WriteString(string(inside(rs, i, end, c)))
 			inWord = true
 			i = end
 		case c == ' ' || c == '\t' || c == '\n':

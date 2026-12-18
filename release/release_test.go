@@ -409,3 +409,43 @@ func TestDetect_SubstitutionInsideDoubleQuotes(t *testing.T) {
 		}
 	}
 }
+
+func TestDetect_UnterminatedInputDoesNotPanic(t *testing.T) {
+	for cmd, want := range map[string]Kind{
+		"echo `":               "",
+		`echo "`:               "",
+		`echo '`:               "",
+		"echo \"$(echo `)\"":   "",
+		`echo "$(`:             "",
+		"git push `":           Push,
+		`git push "`:           Push,
+		"x=`git push":          Push,
+		`OUT="$(git push 2>&1`: Push,
+		"gh pr merge 3 '":      PRMerge,
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("Detect(%q) panicked: %v", cmd, r)
+				}
+			}()
+			if kind, _ := Detect(cmd, on("feature"), nil); kind != want {
+				t.Errorf("Detect(%q) = %q, want %q", cmd, kind, want)
+			}
+			_ = CallsDecisionEndpoint(cmd)
+		}()
+	}
+}
+
+func FuzzDetect_NoPanic(f *testing.F) {
+	for _, seed := range []string{
+		"git commit -m \"$(cat <<'EOF'\nx\" (y)\nEOF\n)\" && git push",
+		"echo `", `echo "$(`, "x=$((1<<3)) <<< \"a\"", `cd "$(dirname "$0")" && git merge x`, "a\\",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, cmd string) {
+		Detect(cmd, on("main"), []string{"make release"})
+		CallsDecisionEndpoint(cmd)
+	})
+}
