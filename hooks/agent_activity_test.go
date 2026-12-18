@@ -65,6 +65,56 @@ func TestBuildAgentEvent_MainAgentToolCallIgnored(t *testing.T) {
 	}
 }
 
+func TestBuildAgentEvent_AgentResultCarriesModelAndUsage(t *testing.T) {
+	var event HookEvent
+	raw := `{"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Agent","tool_use_id":"tu1",
+		"tool_input":{"subagent_type":"implementacia","model":"sonnet","prompt":"p","description":"d"},
+		"tool_response":{"status":"completed","agentId":"ag1","content":[{"type":"text","text":"done"}],
+			"resolvedModel":"claude-sonnet-4-6","totalTokens":99,"totalDurationMs":1200,"totalToolUseCount":3,
+			"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":20,"cache_read_input_tokens":100}}}`
+	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := buildAgentEvent(event)
+	if !ok {
+		t.Fatal("the main thread's Agent result must be reported")
+	}
+	want := map[string]any{"event": "result", "session_id": "s1", "tool_use_id": "tu1", "agent_id": "ag1",
+		"resolved_model": "claude-sonnet-4-6",
+		"usage":          map[string]int{"input": 10, "output": 5, "cache_creation": 20, "cache_read": 100}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v\nwant %v", got, want)
+	}
+}
+
+func TestBuildAgentEvent_BackgroundAgentResultHasNoUsage(t *testing.T) {
+	var event HookEvent
+	raw := `{"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Task","tool_use_id":"tu2",
+		"tool_response":{"status":"async_launched","agentId":"ag2","description":"d","prompt":"p","outputFile":"/tmp/o","resolvedModel":"claude-haiku-4-5"}}`
+	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := buildAgentEvent(event)
+	if !ok || got["event"] != "result" || got["agent_id"] != "ag2" || got["resolved_model"] != "claude-haiku-4-5" || got["tool_use_id"] != "tu2" {
+		t.Fatalf("got %v ok=%v", got, ok)
+	}
+	if _, has := got["usage"]; has {
+		t.Errorf("usage = %v, want none for a background launch", got["usage"])
+	}
+}
+
+func TestBuildAgentEvent_AgentResultWithoutAgentIDIgnored(t *testing.T) {
+	for _, resp := range []string{`"an error text"`, `{"status":"completed"}`, ``} {
+		event := HookEvent{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "Agent", ToolUseID: "tu1"}
+		if resp != "" {
+			event.ToolResponse = json.RawMessage(resp)
+		}
+		if got, ok := buildAgentEvent(event); ok {
+			t.Errorf("tool_response %s gave %v, want nothing to record", resp, got)
+		}
+	}
+}
+
 func TestBuildAgentEvent_UnknownEventIgnored(t *testing.T) {
 	if _, ok := buildAgentEvent(HookEvent{HookEventName: "Stop", SessionID: "s1", AgentID: "a1"}); ok {
 		t.Error("unexpected event accepted")

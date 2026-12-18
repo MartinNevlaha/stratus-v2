@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 )
@@ -422,5 +425,159 @@ func TestAgentList_LinksOldestUnlinkedLaunchOfSessionAndRole(t *testing.T) {
 	}
 	if s.roleLaunches[0].AgentID != "" {
 		t.Errorf("the launch of session other was linked to %q", s.roleLaunches[0].AgentID)
+	}
+}
+
+// postAgentEvents posts each body and fails the test on a status other than 200.
+func postAgentEvents(t *testing.T, s *Server, bodies ...string) {
+	t.Helper()
+	for _, body := range bodies {
+		if w := postAgentEvent(t, s, body); w.Code != http.StatusOK {
+			t.Fatalf("%s -> %d %s", body, w.Code, w.Body.String())
+		}
+	}
+}
+
+// findAgent reads one agent row from the database.
+func findAgent(t *testing.T, s *Server, id string) db.WorkflowAgent {
+	t.Helper()
+	a, found, err := s.db.FindWorkflowAgent(id)
+	if err != nil || !found {
+		t.Fatalf("agent %s: found=%v err=%v", id, found, err)
+	}
+	return a
+}
+
+func TestAgentResult_SetsResolvedModelAndUsage(t *testing.T) {
+	s, h, _ := rolesCheckServer(t)
+	if a := doCheck(t, h, checkBody("implementacia", "sonnet", "medium", "Stratus: task 1")); !a.Allow {
+		t.Fatalf("answer = %+v", a)
+	}
+	postAgentEvents(t, s, `{"event":"start","session_id":"s1","agent_id":"i1","agent_type":"implementacia"}`)
+	if a := findAgent(t, s, "i1"); a.Role != "implement" || a.Difficulty != "normal" || a.Model != "sonnet" || a.Effort != "medium" || a.ToolUseID != "tu1" {
+		t.Fatalf("started row = %+v, want the launch's role fields and requested model", a)
+	}
+
+	w := postAgentEvent(t, s, `{"event":"result","session_id":"s1","tool_use_id":"tu1","agent_id":"i1","resolved_model":"claude-sonnet-4-6",
+		"usage":{"input":10,"output":5,"cache_creation":20,"cache_read":100}}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"recorded":true`) {
+		t.Fatalf("result = %d %s", w.Code, w.Body.String())
+	}
+	a := findAgent(t, s, "i1")
+	if a.Model != "claude-sonnet-4-6" || a.TokensIn != 130 || a.TokensOut != 5 {
+		t.Errorf("row = %+v, want model claude-sonnet-4-6 and 130 in / 5 out", a)
+	}
+	if a.Role != "implement" || a.Difficulty != "normal" || a.Effort != "medium" || a.ToolUseID != "tu1" {
+		t.Errorf("row = %+v, want the role fields kept", a)
+	}
+}
+
+func TestAgentResult_NonRoleAgentGetsModelAndUsage(t *testing.T) {
+	s, _ := flowAgentServer(t)
+	postAgentEvents(t, s,
+		`{"event":"start","session_id":"s-flow","agent_id":"e1","agent_type":"Explore"}`,
+		`{"event":"result","session_id":"s-flow","tool_use_id":"tu9","agent_id":"e1","resolved_model":"claude-haiku-4-5","usage":{"input":1,"output":2,"cache_creation":3,"cache_read":4}}`,
+	)
+	if a := findAgent(t, s, "e1"); a.Model != "claude-haiku-4-5" || a.TokensIn != 8 || a.TokensOut != 2 || a.Role != "" {
+		t.Errorf("row = %+v", a)
+	}
+}
+
+func TestAgentResult_WithoutRowIsNotRecorded(t *testing.T) {
+	s, _ := flowAgentServer(t)
+	w := postAgentEvent(t, s, `{"event":"result","session_id":"s-flow","tool_use_id":"tu9","agent_id":"nobody","resolved_model":"claude-haiku-4-5"}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"recorded":false`) {
+		t.Errorf("result = %d %s, want 200 recorded:false", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentResult_RelinksByToolUseID(t *testing.T) {
+	s, h, f := rolesCheckServer(t)
+	for _, body := range []string{
+		checkBody("implementacia", "sonnet", "medium", "Stratus: task 1"),
+		strings.Replace(checkBody("implementacia", "sonnet", "medium", "Stratus: task 2"), "tu1", "tu2", 1),
+	} {
+		if a := doCheck(t, h, body); !a.Allow {
+			t.Fatalf("answer = %+v for %s", a, body)
+		}
+	}
+	// The agent of the second call starts first, so the start-time link gives it task 1.
+	postAgentEvents(t, s,
+		`{"event":"start","session_id":"s1","agent_id":"i2","agent_type":"implementacia"}`,
+		`{"event":"start","session_id":"s1","agent_id":"i1","agent_type":"implementacia"}`,
+	)
+	if a := findAgent(t, s, "i2"); a.ToolUseID != "tu1" {
+		t.Fatalf("i2 started with %q, want the oldest launch tu1", a.ToolUseID)
+	}
+
+	postAgentEvents(t, s, `{"event":"result","session_id":"s1","tool_use_id":"tu2","agent_id":"i2","resolved_model":"claude-sonnet-4-6"}`)
+	if a := findAgent(t, s, "i1"); a.Role != "" || a.Difficulty != "" || a.Model != "" || a.Effort != "" || a.ToolUseID != "" {
+		t.Errorf("i1 after the result of tu2 = %+v, want its wrong role fields cleared", a)
+	}
+	postAgentEvents(t, s, `{"event":"result","session_id":"s1","tool_use_id":"tu1","agent_id":"i1","resolved_model":"claude-sonnet-4-6"}`)
+
+	all, _ := listAgentRows(t, s, f.ID)
+	for id, want := range map[string]struct {
+		tool string
+		task float64
+	}{"i1": {"tu1", 1}, "i2": {"tu2", 2}} {
+		row := all[id]
+		if row["tool_use_id"] != want.tool || !reflect.DeepEqual(row["tasks"], []any{want.task}) ||
+			row["role"] != "implement" || row["role_label"] != "Implementácia" || row["model"] != "claude-sonnet-4-6" {
+			t.Errorf("%s = %+v, want %s with task %v", id, row, want.tool, want.task)
+		}
+	}
+}
+
+func TestAgentResult_BackgroundKeepsTranscriptUsage(t *testing.T) {
+	s, h, _ := rolesCheckServer(t)
+	if a := doCheck(t, h, checkBody("implementacia", "sonnet", "medium", "Stratus: task 1")); !a.Allow {
+		t.Fatalf("answer = %+v", a)
+	}
+	transcript := filepath.Join(t.TempDir(), "agent-b1.jsonl")
+	line := `{"type":"assistant","message":{"id":"m1","role":"assistant","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":20},"content":[{"type":"text","text":"done"}]}}`
+	if err := os.WriteFile(transcript, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stop, _ := json.Marshal(map[string]string{"event": "stop", "session_id": "s1", "agent_id": "b1",
+		"agent_type": "implementacia", "agent_transcript_path": transcript, "last_assistant_message": "done"})
+	postAgentEvents(t, s,
+		`{"event":"start","session_id":"s1","agent_id":"b1","agent_type":"implementacia"}`,
+		string(stop),
+		// A background launch reports no usage: the transcript's stays.
+		`{"event":"result","session_id":"s1","tool_use_id":"tu1","agent_id":"b1","resolved_model":"claude-sonnet-4-6"}`,
+	)
+	if a := findAgent(t, s, "b1"); a.TokensIn != 130 || a.TokensOut != 5 || a.Model != "claude-sonnet-4-6" {
+		t.Errorf("row = %+v, want the transcript's 130 in / 5 out and the resolved model", a)
+	}
+}
+
+func TestAgentResult_BeforeStartLinksTheLaunch(t *testing.T) {
+	s, h, f := rolesCheckServer(t)
+	for _, body := range []string{
+		checkBody("implementacia", "sonnet", "medium", "Stratus: task 1"),
+		strings.Replace(checkBody("implementacia", "sonnet", "medium", "Stratus: task 2"), "tu1", "tu2", 1),
+	} {
+		if a := doCheck(t, h, body); !a.Allow {
+			t.Fatalf("answer = %+v for %s", a, body)
+		}
+	}
+	// The agent of the second call starts first and is given the first launch. The first call
+	// was a background launch: its result names its agent before that agent starts.
+	postAgentEvents(t, s, `{"event":"start","session_id":"s1","agent_id":"i2","agent_type":"implementacia"}`)
+	w := postAgentEvent(t, s, `{"event":"result","session_id":"s1","tool_use_id":"tu1","agent_id":"b1","resolved_model":"claude-sonnet-4-6"}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"recorded":false`) {
+		t.Fatalf("result = %d %s, want 200 recorded:false before b1 has a row", w.Code, w.Body.String())
+	}
+	if a := findAgent(t, s, "i2"); a.Role != "" || a.ToolUseID != "" || a.Model != "" {
+		t.Errorf("i2 = %+v, want the launch it was guessed for cleared", a)
+	}
+	postAgentEvents(t, s, `{"event":"start","session_id":"s1","agent_id":"b1","agent_type":"implementacia"}`)
+	all, _ := listAgentRows(t, s, f.ID)
+	if row := all["b1"]; row["tool_use_id"] != "tu1" || !reflect.DeepEqual(row["tasks"], []any{float64(1)}) {
+		t.Errorf("b1 = %+v, want the launch tu1 with task 1", row)
+	}
+	if row := all["i2"]; row["tasks"] != nil || row["role"] != nil {
+		t.Errorf("i2 = %+v, want no role until its own result", row)
 	}
 }

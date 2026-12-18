@@ -44,8 +44,10 @@ type HookEvent struct {
 	ToModel   string `json:"to_model,omitempty"`
 	// Source is why a SessionStart (startup, resume, clear, compact, fork) or a
 	// PostModelSwitch (command, picker, sdk, auto, resume) happened.
-	Source string         `json:"source,omitempty"`
-	Extra  map[string]any `json:"-"`
+	Source string `json:"source,omitempty"`
+	// ToolResponse is the result of the tool call (PostToolUse); its shape depends on the tool.
+	ToolResponse json.RawMessage `json:"tool_response,omitempty"`
+	Extra        map[string]any  `json:"-"`
 }
 
 // Decision is the output written back to Claude Code.

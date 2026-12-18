@@ -159,7 +159,7 @@ func sessionOverrides() []string {
 }
 
 // buildAgentEvent maps a hook event to the API payload; ok is false for events that
-// carry nothing to record (main-agent tool calls, other hook kinds).
+// carry nothing to record (main-agent tool calls other than Agent, other hook kinds).
 func buildAgentEvent(event HookEvent) (map[string]any, bool) {
 	if event.SessionID == "" {
 		return nil, false
@@ -168,7 +168,7 @@ func buildAgentEvent(event HookEvent) (map[string]any, bool) {
 		return p, true
 	}
 	if event.AgentID == "" {
-		return nil, false
+		return agentResultEvent(event)
 	}
 	p := map[string]any{
 		"session_id": event.SessionID,
@@ -197,6 +197,37 @@ func buildAgentEvent(event HookEvent) (map[string]any, bool) {
 		p["summary"] = toolSummary(event)
 	default:
 		return nil, false
+	}
+	return p, true
+}
+
+// agentResultEvent maps the main thread's finished Agent (or Task) call to a "result"
+// event: the agent the call ran, the model it resolved to and, for a foreground agent, the
+// usage of its whole run. A background launch reports no usage; its transcript gives it at stop.
+func agentResultEvent(event HookEvent) (map[string]any, bool) {
+	if event.HookEventName != "PostToolUse" || (event.ToolName != "Agent" && event.ToolName != "Task") {
+		return nil, false
+	}
+	var resp struct {
+		Status        string `json:"status"`
+		AgentID       string `json:"agentId"`
+		ResolvedModel string `json:"resolvedModel"`
+		Usage         *struct {
+			Input         int `json:"input_tokens"`
+			Output        int `json:"output_tokens"`
+			CacheCreation int `json:"cache_creation_input_tokens"`
+			CacheRead     int `json:"cache_read_input_tokens"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(event.ToolResponse, &resp) != nil || resp.AgentID == "" {
+		return nil, false
+	}
+	p := map[string]any{
+		"event": "result", "session_id": event.SessionID, "tool_use_id": event.ToolUseID,
+		"agent_id": resp.AgentID, "resolved_model": resp.ResolvedModel,
+	}
+	if u := resp.Usage; u != nil && resp.Status != "async_launched" {
+		p["usage"] = map[string]int{"input": u.Input, "output": u.Output, "cache_creation": u.CacheCreation, "cache_read": u.CacheRead}
 	}
 	return p, true
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
@@ -92,44 +93,65 @@ func (s *Server) recordRoleLaunch(l RoleLaunch) {
 	}
 }
 
-// linkRoleLaunch links the oldest unlinked launch of the session's role to the agent that
-// started. Agents that are not role agents link nothing.
-func (s *Server) linkRoleLaunch(sessionID, agentType, agentID string) {
+// linkRoleLaunch links the agent that started to its role launch and returns that launch:
+// the launch the agent's result already linked it to, else the oldest unlinked launch of the
+// session's role. ok is false for agents that are not role agents and when no launch is left.
+func (s *Server) linkRoleLaunch(sessionID, agentType, agentID string) (RoleLaunch, bool) {
 	role, ok := roles.RoleForAgent(agentType)
 	if !ok {
-		return
+		return RoleLaunch{}, false
 	}
 	s.roleLaunchesMu.Lock()
 	defer s.roleLaunchesMu.Unlock()
+	// A background agent's result can arrive before its start.
+	for _, l := range s.roleLaunches {
+		if l.AgentID == agentID {
+			return l, true
+		}
+	}
 	for i := range s.roleLaunches {
 		if l := &s.roleLaunches[i]; l.AgentID == "" && l.SessionID == sessionID && l.Role == role {
 			l.AgentID = agentID
-			return
+			return *l, true
 		}
 	}
+	return RoleLaunch{}, false
 }
 
-// agentRole is what an agent row shows of the role launch linked to the agent.
-type agentRole struct {
-	Role       roles.Role      `json:"role"`
-	RoleLabel  string          `json:"role_label"`
-	Tasks      []int           `json:"tasks,omitempty"`
-	Final      bool            `json:"final,omitempty"`
-	Difficulty flow.Difficulty `json:"difficulty"`
-	Model      string          `json:"model"`
-	Effort     string          `json:"effort,omitempty"`
-	Raised     string          `json:"raised,omitempty"`
-}
-
-// agentRoles returns the role of every agent a launch is linked to, by agent id.
-func (s *Server) agentRoles() map[string]*agentRole {
+// relinkRoleLaunch links the launch of the session's Agent call toolUseID to agentID, the
+// agent the call's result names; the start-time link only guessed it. A launch the guess gave
+// agentID before is unlinked. It returns the launch and, when the launch was linked to
+// another agent, that agent; ok is false when no launch has that tool_use_id.
+func (s *Server) relinkRoleLaunch(sessionID, toolUseID, agentID string) (launch RoleLaunch, previous string, ok bool) {
+	if toolUseID == "" {
+		return RoleLaunch{}, "", false
+	}
 	s.roleLaunchesMu.Lock()
 	defer s.roleLaunchesMu.Unlock()
-	out := map[string]*agentRole{}
+	at := slices.IndexFunc(s.roleLaunches, func(l RoleLaunch) bool { return l.SessionID == sessionID && l.ToolUseID == toolUseID })
+	if at < 0 {
+		return RoleLaunch{}, "", false
+	}
+	for i := range s.roleLaunches {
+		if i != at && s.roleLaunches[i].AgentID == agentID {
+			s.roleLaunches[i].AgentID = ""
+		}
+	}
+	l := &s.roleLaunches[at]
+	if l.AgentID != agentID {
+		previous, l.AgentID = l.AgentID, agentID
+	}
+	return *l, previous, true
+}
+
+// agentRoles returns the role launch linked to every agent, by agent id.
+func (s *Server) agentRoles() map[string]*RoleLaunch {
+	s.roleLaunchesMu.Lock()
+	defer s.roleLaunchesMu.Unlock()
+	out := map[string]*RoleLaunch{}
 	for _, l := range s.roleLaunches {
 		if l.AgentID != "" {
-			out[l.AgentID] = &agentRole{Role: l.Role, RoleLabel: l.Role.Label(), Tasks: l.Tasks, Final: l.Final,
-				Difficulty: l.Difficulty, Model: l.Model, Effort: l.Effort, Raised: l.Raised}
+			out[l.AgentID] = &l
 		}
 	}
 	return out

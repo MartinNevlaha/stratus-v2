@@ -216,6 +216,12 @@ SELECT id, title, content, doc_type FROM docs;
 	`ALTER TABLE claude_sessions ADD COLUMN overrides TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE claude_sessions ADD COLUMN tokens_in INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE claude_sessions ADD COLUMN tokens_out INTEGER NOT NULL DEFAULT 0`,
+	// workflow agents: the role launch linked to the agent and the model it ran on
+	`ALTER TABLE workflow_agents ADD COLUMN role TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workflow_agents ADD COLUMN difficulty TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workflow_agents ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workflow_agents ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workflow_agents ADD COLUMN tool_use_id TEXT NOT NULL DEFAULT ''`,
 }
 
 func isMigrationError(err error) bool {

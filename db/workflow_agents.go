@@ -33,6 +33,14 @@ type WorkflowAgent struct {
 	// TokensIn counts input plus cache tokens, TokensOut output tokens; filled when the agent stops.
 	TokensIn  int `json:"tokens_in"`
 	TokensOut int `json:"tokens_out"`
+	// Role, Difficulty and Effort come from the role launch linked to the agent, ToolUseID
+	// is that launch's Agent call. Model is the requested model until the call's result
+	// names the model the agent ran on; agents that are not role agents have only that.
+	Role       string `json:"role,omitempty"`
+	Difficulty string `json:"difficulty,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Effort     string `json:"effort,omitempty"`
+	ToolUseID  string `json:"tool_use_id,omitempty"`
 }
 
 // ReviewVerdict is the structured outcome parsed from a reviewer agent's final message.
@@ -43,9 +51,27 @@ type ReviewVerdict struct {
 	Suggestion int
 }
 
+// AgentRole is what an agent row keeps of the role launch linked to it; the zero value
+// clears it.
+type AgentRole struct {
+	Role, Difficulty, Model, Effort, ToolUseID string
+}
+
+// AgentUsage is the token usage of the agents of one flow (or workflow) that share a role,
+// a level and a model.
+type AgentUsage struct {
+	FlowID     string `json:"flow_id"`
+	Role       string `json:"role"`
+	Difficulty string `json:"difficulty"`
+	Model      string `json:"model"`
+	Count      int    `json:"count"`
+	TokensIn   int    `json:"tokens_in"`
+	TokensOut  int    `json:"tokens_out"`
+}
+
 const wfAgentCols = `id, workflow_id, session_id, agent_type, phase, task_index, status, started_at,
 	ended_at, last_activity, tool_calls, last_tool, files, transcript_path, verdict, must_fix, should_fix, suggestion,
-	tokens_in, tokens_out, native_agent_id, turn_id, review_generation`
+	tokens_in, tokens_out, native_agent_id, turn_id, review_generation, role, difficulty, model, effort, tool_use_id`
 
 func nowTS() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
 
@@ -58,9 +84,11 @@ func (d *DB) StartWorkflowAgent(a WorkflowAgent) error {
 	}
 	_, err := d.sql.Exec(
 		`INSERT OR IGNORE INTO workflow_agents
-		 (id, workflow_id, session_id, agent_type, phase, task_index, status, started_at, last_activity, transcript_path)
-		 VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+		 (id, workflow_id, session_id, agent_type, phase, task_index, status, started_at, last_activity, transcript_path,
+		  role, difficulty, model, effort, tool_use_id)
+		 VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.WorkflowID, a.SessionID, a.AgentType, a.Phase, task, ts, ts, a.TranscriptPath,
+		a.Role, a.Difficulty, a.Model, a.Effort, a.ToolUseID,
 	)
 	if err != nil {
 		return fmt.Errorf("start workflow agent: %w", err)
@@ -132,6 +160,50 @@ func (d *DB) SetWorkflowAgentUsage(id string, tokensIn, tokensOut int) error {
 	return nil
 }
 
+// SetWorkflowAgentRole writes the role launch linked to the agent: its role, level, model,
+// effort and tool_use_id.
+func (d *DB) SetWorkflowAgentRole(id string, r AgentRole) error {
+	if _, err := d.sql.Exec(`UPDATE workflow_agents SET role = ?, difficulty = ?, model = ?, effort = ?, tool_use_id = ? WHERE id = ?`,
+		r.Role, r.Difficulty, r.Model, r.Effort, r.ToolUseID, id); err != nil {
+		return fmt.Errorf("set workflow agent role: %w", err)
+	}
+	return nil
+}
+
+// SetWorkflowAgentModel stores the model the agent ran on.
+func (d *DB) SetWorkflowAgentModel(id, model string) error {
+	if _, err := d.sql.Exec(`UPDATE workflow_agents SET model = ? WHERE id = ?`, model, id); err != nil {
+		return fmt.Errorf("set workflow agent model: %w", err)
+	}
+	return nil
+}
+
+// SumWorkflowAgentUsage sums the tokens of the agents started at or after since, by flow,
+// role, level and model, the largest total first.
+func (d *DB) SumWorkflowAgentUsage(since time.Time) ([]AgentUsage, error) {
+	rows, err := d.sql.Query(`SELECT workflow_id, role, difficulty, model, COUNT(*), SUM(tokens_in), SUM(tokens_out)
+		FROM workflow_agents WHERE started_at >= ?
+		GROUP BY workflow_id, role, difficulty, model
+		ORDER BY SUM(tokens_in) + SUM(tokens_out) DESC, workflow_id, role, difficulty, model`,
+		since.UTC().Format("2006-01-02T15:04:05.000Z"))
+	if err != nil {
+		return nil, fmt.Errorf("sum workflow agent usage: %w", err)
+	}
+	defer rows.Close()
+	out := []AgentUsage{}
+	for rows.Next() {
+		var u AgentUsage
+		if err := rows.Scan(&u.FlowID, &u.Role, &u.Difficulty, &u.Model, &u.Count, &u.TokensIn, &u.TokensOut); err != nil {
+			return nil, fmt.Errorf("scan workflow agent usage: %w", err)
+		}
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sum workflow agent usage: %w", err)
+	}
+	return out, nil
+}
+
 // GetWorkflowAgent returns one agent of a workflow, or sql.ErrNoRows.
 func (d *DB) GetWorkflowAgent(workflowID, id string) (WorkflowAgent, error) {
 	rows, err := d.sql.Query(`SELECT `+wfAgentCols+` FROM workflow_agents WHERE workflow_id = ? AND id = ?`, workflowID, id)
@@ -181,7 +253,8 @@ func scanWorkflowAgents(rows *sql.Rows) ([]WorkflowAgent, error) {
 		var files string
 		if err := rows.Scan(&a.ID, &a.WorkflowID, &a.SessionID, &a.AgentType, &a.Phase, &task, &a.Status,
 			&a.StartedAt, &a.EndedAt, &a.LastActivity, &a.ToolCalls, &a.LastTool, &files, &a.TranscriptPath,
-			&a.Verdict, &a.MustFix, &a.ShouldFix, &a.Suggestion, &a.TokensIn, &a.TokensOut, &a.NativeAgentID, &a.TurnID, &a.ReviewGeneration); err != nil {
+			&a.Verdict, &a.MustFix, &a.ShouldFix, &a.Suggestion, &a.TokensIn, &a.TokensOut, &a.NativeAgentID, &a.TurnID, &a.ReviewGeneration,
+			&a.Role, &a.Difficulty, &a.Model, &a.Effort, &a.ToolUseID); err != nil {
 			return nil, fmt.Errorf("scan workflow agent: %w", err)
 		}
 		if task.Valid {

@@ -315,7 +315,12 @@ CREATE TABLE IF NOT EXISTS workflow_agents (
     should_fix      INTEGER NOT NULL DEFAULT 0,
     suggestion      INTEGER NOT NULL DEFAULT 0,
     tokens_in       INTEGER NOT NULL DEFAULT 0,
-    tokens_out      INTEGER NOT NULL DEFAULT 0
+    tokens_out      INTEGER NOT NULL DEFAULT 0,
+    role            TEXT NOT NULL DEFAULT '',
+    difficulty      TEXT NOT NULL DEFAULT '',
+    model           TEXT NOT NULL DEFAULT '',
+    effort          TEXT NOT NULL DEFAULT '',
+    tool_use_id     TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_workflow_agents_workflow ON workflow_agents(workflow_id);
