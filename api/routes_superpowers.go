@@ -45,6 +45,8 @@ type superpowersInstall struct {
 	GitCommitSha      string `json:"git_commit_sha"`
 	MarketplaceOffers string `json:"marketplace_offers"`
 	MarketplaceBehind bool   `json:"marketplace_behind"`
+	// Enabled is what the settings file of the install's scope says in enabledPlugins.
+	Enabled bool `json:"enabled"`
 }
 
 // marketplaceInfo is what a marketplace lists for Superpowers: a version, a commit, or neither.
@@ -61,6 +63,8 @@ type superpowersStatus struct {
 	Marketplaces    map[string]marketplaceInfo `json:"marketplaces"`
 	UpdateAvailable bool                       `json:"update_available"`
 	Updating        bool                       `json:"updating"`
+	// EnabledHere tells whether Claude Code loads Superpowers in this project's sessions.
+	EnabledHere bool `json:"enabled_here"`
 }
 
 // superpowersLatest caches the latest GitHub release of Superpowers.
@@ -123,13 +127,12 @@ func marketplaceSuperpowers(home, mkt string) (version, sha string) {
 	if err != nil {
 		return "", ""
 	}
+	// A plugin's source is an object or, for plugins inside the marketplace, a path string.
 	var file struct {
 		Plugins []struct {
-			Name    string  `json:"name"`
-			Version *string `json:"version"`
-			Source  struct {
-				Sha string `json:"sha"`
-			} `json:"source"`
+			Name    string          `json:"name"`
+			Version *string         `json:"version"`
+			Source  json.RawMessage `json:"source"`
 		} `json:"plugins"`
 	}
 	if json.Unmarshal(raw, &file) != nil {
@@ -142,9 +145,76 @@ func marketplaceSuperpowers(home, mkt string) (version, sha string) {
 		if p.Version != nil {
 			version = *p.Version
 		}
-		return version, p.Source.Sha
+		var src struct {
+			Sha string `json:"sha"`
+		}
+		if json.Unmarshal(p.Source, &src) != nil {
+			return version, ""
+		}
+		return version, src.Sha
 	}
 	return "", ""
+}
+
+// installSettingsPath is the Claude Code settings file that enables or disables an install.
+func installSettingsPath(home string, in superpowersInstall) string {
+	switch in.Scope {
+	case "project":
+		return filepath.Join(in.ProjectPath, ".claude", "settings.json")
+	case "local":
+		return filepath.Join(in.ProjectPath, ".claude", "settings.local.json")
+	default:
+		return filepath.Join(home, ".claude", "settings.json")
+	}
+}
+
+// pluginSetting returns the enabledPlugins value of key in the settings file at path and whether
+// the file sets one. Anything but true counts as disabled.
+func pluginSetting(path, key string) (enabled, set bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("superpowers: read %s: %v", path, err)
+		}
+		return false, false
+	}
+	var file struct {
+		EnabledPlugins map[string]json.RawMessage `json:"enabledPlugins"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		log.Printf("superpowers: parse %s: %v", path, err)
+		return false, false
+	}
+	v, ok := file.EnabledPlugins[key]
+	return ok && string(v) == "true", ok
+}
+
+// superpowersEnabledIn tells whether a session in root loads one of the installs: an install that
+// applies to root (user scope, or root's own project or local install) whose key the settings
+// enable, local settings over the project's over the user's.
+func superpowersEnabledIn(home, root string, installs []superpowersInstall) bool {
+	if root == "" {
+		return false
+	}
+	paths := []string{
+		filepath.Join(root, ".claude", "settings.local.json"),
+		filepath.Join(root, ".claude", "settings.json"),
+		filepath.Join(home, ".claude", "settings.json"),
+	}
+	for _, in := range installs {
+		if in.Scope != "user" && filepath.Clean(in.ProjectPath) != filepath.Clean(root) {
+			continue
+		}
+		for _, path := range paths {
+			if enabled, set := pluginSetting(path, superpowersPluginKey+in.Marketplace); set {
+				if enabled {
+					return true
+				}
+				break
+			}
+		}
+	}
+	return false
 }
 
 // latestSuperpowers returns the latest release of Superpowers on GitHub, cached for six hours.
@@ -233,12 +303,20 @@ func (s *Server) handleSuperpowers(w http.ResponseWriter, r *http.Request) {
 		if semverGT(latest, in.Version) && (m.Version == "" || !semverGT(m.Version, in.Version)) {
 			in.MarketplaceBehind = true
 			in.MarketplaceOffers = m.Version
-			if in.MarketplaceOffers == "" && len(m.Sha) >= 7 {
+			switch {
+			case in.MarketplaceOffers != "":
+			case m.Sha != "" && m.Sha == in.GitCommitSha:
+				in.MarketplaceOffers = in.Version
+			case len(m.Sha) >= 7:
 				in.MarketplaceOffers = "commit " + m.Sha[:7]
 			}
 		}
+		in.Enabled, _ = pluginSetting(installSettingsPath(s.userHome, *in), superpowersPluginKey+in.Marketplace)
 	}
 	st.UpdateAvailable = semverGT(latest, highest)
+	if s.cfg != nil {
+		st.EnabledHere = superpowersEnabledIn(s.userHome, s.cfg.ProjectRoot, st.Installed)
+	}
 	json200(w, st)
 }
 

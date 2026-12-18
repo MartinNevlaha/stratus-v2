@@ -76,6 +76,9 @@
   const where = (i: SuperpowersInstall) =>
     i.scope === 'project' ? `projekt ${i.project_path}` : i.scope === 'local' ? `lokálne ${i.project_path}` : 'používateľ'
 
+  // Enabling the user install makes Superpowers load in every project; without one they must be installed.
+  let userInstall = $derived(status?.installed.find((i) => i.scope === 'user') ?? null)
+
   let unverified = $derived(
     status ? status.installed.some((i) => !status!.verified.includes(i.version)) : false,
   )
@@ -110,13 +113,25 @@
         <tbody>
           {#each status.installed as i}
             <tr class="install">
-              <td>{where(i)}</td>
+              <td>{where(i)}{#if !i.enabled}{" "}<span class="warn">· vypnutý</span>{/if}</td>
               <td class:warn={!status.verified.includes(i.version)}>{i.version}</td>
               <td>{i.marketplace}</td>
             </tr>
           {/each}
         </tbody>
       </table>
+    {/if}
+
+    {#if status.installed.length > 0 && !status.enabled_here}
+      <div class="note warn" role="status">
+        V tomto projekte sú Superpowers vypnuté, flow ich nemôže použiť.
+        {#if userInstall}
+          Zapni ich príkazom <code>claude plugin enable superpowers@{userInstall.marketplace} --scope user</code>.
+        {:else}
+          Pridaj marketplace príkazom <code>{MARKETPLACE_ADD}</code> a nainštaluj ich príkazom <code>{INSTALL}</code>.
+        {/if}
+        Platí pre nové relácie.
+      </div>
     {/if}
 
     <div class="latest">

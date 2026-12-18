@@ -530,6 +530,7 @@ export interface SuperpowersInstall {
   git_commit_sha: string
   marketplace_offers: string // what the marketplace offers instead of the latest: a version or "commit abc1234"
   marketplace_behind: boolean // the marketplace offers less than the latest release
+  enabled: boolean // enabledPlugins in the settings file of the install's scope
 }
 
 export interface SuperpowersStatus {
@@ -540,6 +541,7 @@ export interface SuperpowersStatus {
   marketplaces: Record<string, { version: string; sha: string }>
   update_available: boolean
   updating: boolean
+  enabled_here: boolean // Claude Code loads Superpowers in this project's sessions
 }
 
 // WebSocket superpowers_update: output lines, then one message with done
