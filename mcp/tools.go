@@ -464,9 +464,10 @@ var difficultyLabels = map[string]string{"simple": "jednoduch√°", "normal": "be≈
 
 func agentStatusLine(a map[string]any, now time.Time) string {
 	str := func(k string) string { v, _ := a[k].(string); return v }
+	// An agent without a role has no Slovak name; its raw type would be read out in English.
 	label := str("role_label")
 	if label == "" {
-		label = str("agent_type")
+		label = "Agent"
 	}
 	parts := []string{label}
 	if final, _ := a["final"].(bool); final {

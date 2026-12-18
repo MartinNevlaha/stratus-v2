@@ -47,7 +47,7 @@ func TestAgentsStatusTool_Lines(t *testing.T) {
 		"Implementácia · úloha 3 · beží 4 min · posledný krok: Bash · id: agent-xyz",
 		"Kontrola · záverečná kontrola · hotovo · PASS",
 		"Diagnostika · zlyhal",
-		"general-purpose · nečinný 4 min",
+		"Agent · nečinný 4 min",
 	}, "\n")
 	if got != want {
 		t.Errorf("text =\n%v\nwant\n%s", got, want)
@@ -107,5 +107,16 @@ func TestAgentsStatusTool_RegisteredForDefaultRuntimeOnly(t *testing.T) {
 	}
 	if _, ok := servers["codex"].tools["agents_status"]; ok {
 		t.Error("codex runtime must not carry agents_status")
+	}
+}
+
+func TestAgentsStatusTool_AgentWithoutRoleIsCalledAgent(t *testing.T) {
+	s, _ := agentsAPI(t, 200, `{"agents":[
+		{"id":"a1","status":"done","agent_type":"Explore","started_at":"2026-12-18T10:00:00.000Z"},
+		{"id":"a2","status":"failed","started_at":"2026-12-18T10:00:00.000Z"}
+	]}`)
+	got, err := s.tools["agents_status"].Handler(map[string]any{"session_id": "sess-1"})
+	if want := "Agent · hotovo\nAgent · zlyhal"; err != nil || got != want {
+		t.Errorf("got %v, %v; want %q", got, err, want)
 	}
 }
