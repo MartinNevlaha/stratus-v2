@@ -309,11 +309,19 @@ func cmdServe() {
 		}()
 	}
 
-	// Start STT container (best-effort). It is shared by every stratus on the
-	// machine, so no instance stops it; a transcription that finds it down
-	// starts it again.
-	sttStart(cfg.STT.Model)
-	srv.SetSTTStarter(func() { sttStart(cfg.STT.Model) })
+	// Start the STT container (best-effort) when an endpoint points at it. It is
+	// shared by every stratus on the machine, so no instance stops it; a
+	// transcription that finds it down starts it again. The starter reads the
+	// live config: Settings can change the endpoint while the server runs.
+	startLocalSTT(cfg, sttStart, func(model string) { go sttInstallModel(sttHost, model) })
+	srv.SetSTTStarter(func() bool {
+		var stt config.STTConfig
+		_ = config.WithWriteLock(func() error {
+			stt = cfg.STT
+			return nil
+		})
+		return config.PointsAtLocalSTT(stt.Endpoint) && sttStart(stt.Model)
+	})
 
 	// Handle SIGINT/SIGTERM for graceful shutdown.
 	sigCh := make(chan os.Signal, 1)
@@ -385,10 +393,24 @@ func listenAutoPort(port int) (net.Listener, int, error) {
 	return nil, 0, fmt.Errorf("no available port in range %d–%d", port, port+10)
 }
 
-// sttStart starts the speaches STT container unless it is already running.
-func sttStart(model string) {
-	if _, err := exec.LookPath("docker"); err != nil {
+// startLocalSTT starts the shared container through start only when the transcription or the
+// speech endpoint points at it; after a start it installs the speech model through
+// installSpeech too when the speech endpoint is local.
+func startLocalSTT(cfg config.Config, start func(model string) bool, installSpeech func(model string)) {
+	speechLocal := config.PointsAtLocalSTT(cfg.Voice.TTSEndpoint)
+	if !config.PointsAtLocalSTT(cfg.STT.Endpoint) && !speechLocal {
 		return
+	}
+	if start(cfg.STT.Model) && speechLocal {
+		installSpeech(cfg.Voice.TTSModel)
+	}
+}
+
+// sttStart starts the speaches STT container unless it is already running. It
+// reports whether the container is running or was started.
+func sttStart(model string) bool {
+	if _, err := exec.LookPath("docker"); err != nil {
+		return false
 	}
 	model = normalizeSTTModel(model)
 
@@ -401,7 +423,7 @@ func sttStart(model string) {
 		// prior run that died mid-install. sttInstallModel treats 409 Conflict as
 		// success (line 380), so this is idempotent for already-installed models.
 		go sttInstallModel(sttHost, model)
-		return
+		return true
 	case "false":
 		// Stale stopped container — remove so we can recreate with current config.
 		exec.Command("docker", "rm", sttContainerName).Run()
@@ -410,7 +432,7 @@ func sttStart(model string) {
 	gpu := sttDockerHasNVIDIA()
 	if err := exec.Command("docker", sttRunArgs(model, gpu)...).Run(); err != nil {
 		log.Printf("STT: could not start container: %v", err)
-		return
+		return false
 	}
 	log.Printf("STT: container started (model: %s, gpu: %t)", model, gpu)
 
@@ -418,6 +440,7 @@ func sttStart(model string) {
 	// installed models separately from the HuggingFace file cache.
 	// POST /v1/models/{id} triggers download; subsequent calls are no-ops.
 	go sttInstallModel(sttHost, model)
+	return true
 }
 
 // sttRunArgs builds the `docker run` arguments; with gpu it uses the CUDA image.

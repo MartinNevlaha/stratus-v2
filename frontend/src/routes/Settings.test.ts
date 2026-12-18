@@ -15,10 +15,33 @@ vi.mock('$lib/api', async (orig) => ({
   updateReleaseConfig,
 }))
 
-async function settle() { for (let i = 0; i < 10; i++) await Promise.resolve(); flushSync() }
+async function settle() { for (let i = 0; i < 30; i++) await Promise.resolve(); flushSync() }
+
+const voiceLoaded = {
+  stt: { endpoint: 'http://localhost:8011', model: 'matoog/whisper-large-v3-turbo-sk-ct2', language: 'sk', has_key: true },
+  tts: { endpoint: 'https://speech.example.com', model: 'speaches-ai/piper-sk_SK-lili-medium', voice: 'lili', has_key: false },
+  silence_ms: 800,
+}
+
+// voicePut answers PUT /api/config/voice; the tests set it per case.
+let voicePut: (body: unknown) => Response = () => new Response('{}', { status: 500 })
+const voicePuts: unknown[] = []
+
+// The voice card talks to the server through fetch; the other cards load their own data and never get an answer.
+function stubFetch() {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(String(input), 'http://localhost').pathname !== '/api/config/voice') return new Promise(() => {})
+    if (init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body))
+      voicePuts.push(body)
+      return voicePut(body)
+    }
+    return new Response(JSON.stringify(voiceLoaded))
+  }))
+}
 
 async function render() {
-  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {}))) // other cards load their own data; never answer
+  stubFetch()
   const target = document.createElement('div')
   document.body.appendChild(target)
   const app = mount(Settings, { target })
@@ -37,7 +60,7 @@ function saveButton(target: Element): HTMLButtonElement {
   return [...section.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Uložiť')!
 }
 
-afterEach(() => { updateQuestionsConfig.mockReset(); updateReleaseConfig.mockReset(); vi.unstubAllGlobals() })
+afterEach(() => { updateQuestionsConfig.mockReset(); updateReleaseConfig.mockReset(); voicePuts.length = 0; vi.unstubAllGlobals() })
 
 it('should disable Uložiť when the question wait field is empty or not a whole number', async () => {
   const { target, cleanup } = await render()
@@ -105,5 +128,73 @@ it('should show the server message when saving the deploy commands fails', async
     ;[...section.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Uložiť')!.click()
     await settle()
     expect(section.querySelector('.err-msg')?.textContent).toBe('deploy_commands may list at most 20 commands, got 21')
+  } finally { await cleanup() }
+})
+
+function voiceSection(target: Element): HTMLElement {
+  return [...target.querySelectorAll<HTMLElement>('section')].find(s => s.querySelector('h3')?.textContent === 'Hlas')!
+}
+
+function field(section: HTMLElement, label: string): HTMLInputElement {
+  const l = [...section.querySelectorAll('label')].find(l => l.textContent?.trim() === label)
+  if (!l) throw new Error(`no field ${label}`)
+  return section.querySelector<HTMLInputElement>('#' + l.htmlFor)!
+}
+
+function saveVoice(section: HTMLElement) {
+  ;[...section.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Uložiť')!.click()
+}
+
+it('should show the loaded voice settings without any key and say which key is stored', async () => {
+  const { target, cleanup } = await render()
+  try {
+    const section = voiceSection(target)
+    expect(field(section, 'Prepis: adresa').value).toBe('http://localhost:8011')
+    expect(field(section, 'Prepis: model').value).toBe('matoog/whisper-large-v3-turbo-sk-ct2')
+    expect(field(section, 'Prepis: jazyk').value).toBe('sk')
+    expect(field(section, 'Hlas: adresa').value).toBe('https://speech.example.com')
+    expect(field(section, 'Hlas: model').value).toBe('speaches-ai/piper-sk_SK-lili-medium')
+    expect(field(section, 'Hlas: hlas').value).toBe('lili')
+    expect(field(section, 'Pauza na konci vety (ms)').value).toBe('800')
+    for (const label of ['Prepis: kľúč', 'Hlas: kľúč']) {
+      expect(field(section, label).type).toBe('password')
+      expect(field(section, label).value).toBe('')
+    }
+    expect(section.textContent?.match(/Kľúč je uložený/g)?.length).toBe(1)
+    expect(field(section, 'Prepis: kľúč').parentElement!.textContent).toContain('Kľúč je uložený')
+  } finally { await cleanup() }
+})
+
+it('should save the voice settings through PUT /api/config/voice, sending only a typed key', async () => {
+  voicePut = () => new Response(JSON.stringify({ ...voiceLoaded, tts: { ...voiceLoaded.tts, has_key: true }, silence_ms: 1200 }))
+  const { target, cleanup } = await render()
+  try {
+    const section = voiceSection(target)
+    type(field(section, 'Pauza na konci vety (ms)'), '1200')
+    type(field(section, 'Hlas: kľúč'), 'tts-secret')
+    saveVoice(section)
+    await settle()
+    expect(voicePuts).toEqual([{
+      stt: { endpoint: 'http://localhost:8011', model: 'matoog/whisper-large-v3-turbo-sk-ct2', language: 'sk' },
+      tts: { endpoint: 'https://speech.example.com', model: 'speaches-ai/piper-sk_SK-lili-medium', voice: 'lili', api_key: 'tts-secret' },
+      silence_ms: 1200,
+    }])
+    expect(section.querySelector('.ok-msg')?.textContent).toBe('Uložené')
+    expect(field(section, 'Hlas: kľúč').value).toBe('')
+    expect(section.innerHTML).not.toContain('tts-secret')
+    expect(section.textContent?.match(/Kľúč je uložený/g)?.length).toBe(2)
+  } finally { await cleanup() }
+})
+
+it('should show the server message when saving the voice settings fails', async () => {
+  voicePut = () => new Response(JSON.stringify({ error: 'silence_ms must be between 300 and 3000' }), { status: 400 })
+  const { target, cleanup } = await render()
+  try {
+    const section = voiceSection(target)
+    type(field(section, 'Pauza na konci vety (ms)'), '100')
+    saveVoice(section)
+    await settle()
+    expect(voicePuts).toHaveLength(1)
+    expect(section.querySelector('.err-msg')?.textContent).toBe('silence_ms must be between 300 and 3000')
   } finally { await cleanup() }
 })

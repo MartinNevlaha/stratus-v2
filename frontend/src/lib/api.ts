@@ -41,6 +41,8 @@ import type {
   ClaudeSession,
   SessionsCheckResponse,
   UsageResponse,
+  VoiceConfig,
+  VoiceConfigUpdate,
 } from './types'
 
 const BASE = '/api'
@@ -143,6 +145,8 @@ export const updateReleaseConfig = (c: { deploy_commands: string[] }) =>
 export const getQuestionsConfig = () => get<{ wait_seconds: number }>('/config/questions')
 export const updateQuestionsConfig = (c: { wait_seconds: number }) =>
   put<{ wait_seconds: number }>('/config/questions', c)
+export const getVoiceConfig = () => get<VoiceConfig>('/config/voice')
+export const updateVoiceConfig = (body: VoiceConfigUpdate) => put<VoiceConfig>('/config/voice', body)
 export const getRoles = () => get<RolesResponse>('/roles')
 export const saveRoles = (scope: 'global' | 'project', table: RolesTable) =>
   put<RolesResponse>(`/roles?scope=${scope}`, table)

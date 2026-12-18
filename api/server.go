@@ -68,10 +68,10 @@ type Server struct {
 	usageReadsMu sync.Mutex
 	usageReads   map[string]usageReadState
 
-	sttEndpoint   string
-	sttModel      string
-	sttStart      func()     // starts the shared STT container; nil disables recovery
-	sttStartMu    sync.Mutex // one recovery at a time
+	sttEndpoint   string      // used only when cfg is nil; the STT proxy reads cfg.STT per request
+	sttModel      string      // used only when cfg is nil
+	sttStart      func() bool // starts the shared STT container; nil disables recovery
+	sttStartMu    sync.Mutex  // one recovery at a time
 	staticFiles   fs.FS
 	version       string
 	syncedVersion string         // version when assets were last refreshed to disk
@@ -211,8 +211,9 @@ func (s *Server) SetWikiHost(h *wikihost.Host) {
 }
 
 // SetSTTStarter sets how a transcription that finds the STT endpoint down
-// starts it again.
-func (s *Server) SetSTTStarter(start func()) {
+// starts it again. start reports whether the container is starting or running;
+// false (nothing to start) fails the transcription at once.
+func (s *Server) SetSTTStarter(start func() bool) {
 	s.sttStart = start
 }
 
@@ -406,6 +407,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/config/release", s.handlePutReleaseConfig)
 	mux.HandleFunc("GET /api/config/worktree", s.handleGetWorktreeConfig)
 	mux.HandleFunc("PUT /api/config/worktree", s.handlePutWorktreeConfig)
+	mux.HandleFunc("GET /api/config/voice", s.handleGetVoiceConfig)
+	mux.HandleFunc("PUT /api/config/voice", s.handlePutVoiceConfig)
 
 	// LLM config, status, usage, and connectivity test
 	mux.HandleFunc("GET /api/llm/config", s.handleGetLLMConfig)

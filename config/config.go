@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -161,6 +162,7 @@ type Config struct {
 	LLM                      LLMConfig   `json:"llm"`
 	Vexor                    VexorConfig `json:"vexor"`
 	STT                      STTConfig   `json:"stt"`
+	Voice                    VoiceConfig `json:"voice"`
 	SyncState                *SyncState  `json:"sync_state,omitempty"`
 	MetricsBroadcastInterval int         `json:"metrics_broadcast_interval"`
 	Wiki                     WikiConfig  `json:"wiki"`
@@ -285,6 +287,109 @@ type STTConfig struct {
 	Model    string `json:"model"`
 	// Language is the ISO-639-1 code sent to Whisper; empty means auto-detect.
 	Language string `json:"language"`
+	// APIKey is sent as a Bearer token. It is write-only: no API answer contains it.
+	APIKey string `json:"api_key,omitempty"`
+}
+
+// VoiceConfig configures voice mode: the OpenAI-compatible speech endpoint that reads
+// replies aloud and the pause that ends a spoken sentence.
+type VoiceConfig struct {
+	TTSEndpoint string `json:"tts_endpoint"`
+	TTSModel    string `json:"tts_model"`
+	TTSVoice    string `json:"tts_voice"`
+	// TTSAPIKey is sent as a Bearer token. It is write-only: no API answer contains it.
+	TTSAPIKey string `json:"tts_api_key,omitempty"`
+	// SilenceMS is the pause in milliseconds that ends a spoken sentence. Default 800, 300..3000.
+	SilenceMS int `json:"silence_ms"`
+}
+
+// Bounds of the transcription and speech settings.
+const (
+	MaxVoiceEndpointRunes = 300
+	MaxVoiceNameRunes     = 200
+	MaxVoiceKeyRunes      = 500
+	MinVoiceSilenceMS     = 300
+	MaxVoiceSilenceMS     = 3000
+)
+
+var voiceLanguagePattern = regexp.MustCompile(`^[a-z]{2}$`)
+
+// ValidateVoiceSettings checks the transcription and speech settings and names the field it
+// rejects as the voice settings API does (stt.endpoint, tts.voice, silence_ms, ...): an
+// endpoint must be an absolute http(s) URL of at most 300 characters; a model and the voice
+// 1 to 200 characters on one line; the language "" (auto-detect) or two lowercase letters;
+// a key at most 500 characters; silence_ms 300..3000.
+func ValidateVoiceSettings(stt STTConfig, voice VoiceConfig) error {
+	for _, err := range []error{
+		validateVoiceEndpoint("stt.endpoint", stt.Endpoint),
+		validateVoiceName("stt.model", stt.Model),
+		validateVoiceLanguage(stt.Language),
+		validateVoiceKey("stt.api_key", stt.APIKey),
+		validateVoiceEndpoint("tts.endpoint", voice.TTSEndpoint),
+		validateVoiceName("tts.model", voice.TTSModel),
+		validateVoiceName("tts.voice", voice.TTSVoice),
+		validateVoiceKey("tts.api_key", voice.TTSAPIKey),
+	} {
+		if err != nil {
+			return err
+		}
+	}
+	if voice.SilenceMS < MinVoiceSilenceMS || voice.SilenceMS > MaxVoiceSilenceMS {
+		return fmt.Errorf("silence_ms must be between %d and %d", MinVoiceSilenceMS, MaxVoiceSilenceMS)
+	}
+	return nil
+}
+
+func validateVoiceEndpoint(field, endpoint string) error {
+	if n := utf8.RuneCountInString(endpoint); n > MaxVoiceEndpointRunes {
+		return fmt.Errorf("%s must be at most %d characters, got %d", field, MaxVoiceEndpointRunes, n)
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%s must be an absolute http or https URL", field)
+	}
+	return nil
+}
+
+func validateVoiceName(field, name string) error {
+	if strings.ContainsAny(name, "\r\n") {
+		return fmt.Errorf("%s must be a single line", field)
+	}
+	if n := utf8.RuneCountInString(strings.TrimSpace(name)); n < 1 || n > MaxVoiceNameRunes {
+		return fmt.Errorf("%s must be 1 to %d characters, got %d", field, MaxVoiceNameRunes, n)
+	}
+	return nil
+}
+
+func validateVoiceLanguage(language string) error {
+	if language != "" && !voiceLanguagePattern.MatchString(language) {
+		return errors.New(`stt.language must be "" (auto-detect) or two lowercase letters`)
+	}
+	return nil
+}
+
+func validateVoiceKey(field, key string) error {
+	if utf8.RuneCountInString(key) > MaxVoiceKeyRunes {
+		return fmt.Errorf("%s must be at most %d characters", field, MaxVoiceKeyRunes)
+	}
+	return nil
+}
+
+// localSTTPort is the host port of the shared speaches container that serve starts.
+const localSTTPort = "8011"
+
+// PointsAtLocalSTT reports whether endpoint is the shared local speaches container: host
+// localhost, 127.0.0.1 or ::1 and port 8011.
+func PointsAtLocalSTT(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Port() != localSTTPort {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }
 
 func Default() Config {
@@ -312,6 +417,12 @@ func Default() Config {
 			Endpoint: "http://localhost:8011",
 			Model:    "matoog/whisper-large-v3-turbo-sk-ct2",
 			Language: "sk",
+		},
+		Voice: VoiceConfig{
+			TTSEndpoint: "http://localhost:8011",
+			TTSModel:    "speaches-ai/piper-sk_SK-lili-medium",
+			TTSVoice:    "lili",
+			SilenceMS:   800,
 		},
 		MetricsBroadcastInterval: 30,
 		Wiki: WikiConfig{

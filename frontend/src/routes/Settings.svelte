@@ -9,11 +9,13 @@
     updateQuestionsConfig,
     getReleaseConfig,
     updateReleaseConfig,
+    getVoiceConfig,
+    updateVoiceConfig,
     getLanguage,
     setLanguage,
   } from '$lib/api'
   import { messageOf } from '$lib/apiMessage'
-  import type { Language, LLMConfig, WikiConfig } from '$lib/types'
+  import type { Language, LLMConfig, VoiceConfig, WikiConfig } from '$lib/types'
   import { appState } from '$lib/store.svelte'
   import VexorIndexStatus from '../components/VexorIndexStatus.svelte'
   import SuperpowersCard from '../components/SuperpowersCard.svelte'
@@ -72,20 +74,34 @@
   let deploySaveMsg = $state<string | null>(null)
   let deploySaveError = $state<string | null>(null)
 
+  // Voice settings. The server never sends a key back; a key typed here is sent once and the field is cleared.
+  let voice = $state<VoiceConfig>({
+    stt: { endpoint: '', model: '', language: '', has_key: false },
+    tts: { endpoint: '', model: '', voice: '', has_key: false },
+    silence_ms: 800,
+  })
+  let sttKey = $state('')
+  let ttsKey = $state('')
+  let voiceSaving = $state(false)
+  let voiceSaveMsg = $state<string | null>(null)
+  let voiceSaveError = $state<string | null>(null)
+
   onMount(async () => {
     try {
-      const [llmCfg, wCfg, langRes, qCfg, rCfg] = await Promise.all([
+      const [llmCfg, wCfg, langRes, qCfg, rCfg, vCfg] = await Promise.all([
         getLLMConfig(),
         getWikiConfig(),
         getLanguage(),
         getQuestionsConfig(),
         getReleaseConfig(),
+        getVoiceConfig(),
       ])
       globalLLM = llmCfg
       wikiCfg = wCfg
       language = langRes.language as Language
       questionWaitSeconds = qCfg.wait_seconds
       deployText = rCfg.deploy_commands.join('\n')
+      voice = vCfg
     } catch (e) {
       loadError = 'Failed to load config'
     } finally {
@@ -155,6 +171,38 @@
       deploySaveError = messageOf(e) || 'Uloženie zlyhalo'
     } finally {
       deploySaving = false
+    }
+  }
+
+  async function saveVoice() {
+    voiceSaving = true
+    voiceSaveMsg = null
+    voiceSaveError = null
+    try {
+      // A key field left empty keeps the stored key.
+      voice = await updateVoiceConfig({
+        stt: {
+          endpoint: voice.stt.endpoint,
+          model: voice.stt.model,
+          language: voice.stt.language,
+          ...(sttKey ? { api_key: sttKey } : {}),
+        },
+        tts: {
+          endpoint: voice.tts.endpoint,
+          model: voice.tts.model,
+          voice: voice.tts.voice,
+          ...(ttsKey ? { api_key: ttsKey } : {}),
+        },
+        silence_ms: voice.silence_ms,
+      })
+      sttKey = ''
+      ttsKey = ''
+      voiceSaveMsg = 'Uložené'
+      setTimeout(() => { voiceSaveMsg = null }, 3000)
+    } catch (e) {
+      voiceSaveError = messageOf(e) || 'Uloženie zlyhalo'
+    } finally {
+      voiceSaving = false
     }
   }
 
@@ -260,6 +308,74 @@
         {/if}
         {#if deploySaveError}
           <span class="err-msg">{deploySaveError}</span>
+        {/if}
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Hlas</h3>
+      <p class="section-desc">
+        Prepis reči a hlas, ktorý číta odpovede nahlas. Kľúč zostane na serveri; okno ho už neukáže.
+      </p>
+
+      <div class="form-group">
+        <label for="voice-stt-endpoint">Prepis: adresa</label>
+        <input id="voice-stt-endpoint" type="url" bind:value={voice.stt.endpoint} />
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="voice-stt-model">Prepis: model</label>
+          <input id="voice-stt-model" type="text" bind:value={voice.stt.model} />
+        </div>
+        <div class="form-group">
+          <label for="voice-stt-language">Prepis: jazyk</label>
+          <input id="voice-stt-language" type="text" bind:value={voice.stt.language} />
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="voice-stt-key">Prepis: kľúč</label>
+        <input id="voice-stt-key" type="password" autocomplete="off" bind:value={sttKey} />
+        {#if voice.stt.has_key}
+          <span class="hint">Kľúč je uložený</span>
+        {/if}
+      </div>
+
+      <div class="form-group">
+        <label for="voice-tts-endpoint">Hlas: adresa</label>
+        <input id="voice-tts-endpoint" type="url" bind:value={voice.tts.endpoint} />
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="voice-tts-model">Hlas: model</label>
+          <input id="voice-tts-model" type="text" bind:value={voice.tts.model} />
+        </div>
+        <div class="form-group">
+          <label for="voice-tts-voice">Hlas: hlas</label>
+          <input id="voice-tts-voice" type="text" bind:value={voice.tts.voice} />
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="voice-tts-key">Hlas: kľúč</label>
+        <input id="voice-tts-key" type="password" autocomplete="off" bind:value={ttsKey} />
+        {#if voice.tts.has_key}
+          <span class="hint">Kľúč je uložený</span>
+        {/if}
+      </div>
+
+      <div class="form-group">
+        <label for="voice-silence-ms">Pauza na konci vety (ms)</label>
+        <input id="voice-silence-ms" type="number" min="300" max="3000" bind:value={voice.silence_ms} />
+      </div>
+
+      <div class="actions">
+        <button class="btn-primary" onclick={saveVoice} disabled={voiceSaving}>
+          {voiceSaving ? 'Ukladá sa…' : 'Uložiť'}
+        </button>
+        {#if voiceSaveMsg}
+          <span class="ok-msg">{voiceSaveMsg}</span>
+        {/if}
+        {#if voiceSaveError}
+          <span class="err-msg">{voiceSaveError}</span>
         {/if}
       </div>
     </section>

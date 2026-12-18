@@ -371,6 +371,20 @@ export interface LLMConfig {
   min_request_interval_ms?: number
 }
 
+// Voice settings. Keys are write-only: the server answers has_key, never a key.
+export interface VoiceConfig {
+  stt: { endpoint: string; model: string; language: string; has_key: boolean }
+  tts: { endpoint: string; model: string; voice: string; has_key: boolean }
+  silence_ms: number
+}
+
+// A key left out keeps the stored one; '' clears it.
+export interface VoiceConfigUpdate {
+  stt: { endpoint: string; model: string; language: string; api_key?: string }
+  tts: { endpoint: string; model: string; voice: string; api_key?: string }
+  silence_ms: number
+}
+
 // Wiki
 
 export interface WikiPage {
