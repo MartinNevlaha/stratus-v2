@@ -561,11 +561,25 @@ describe('a spoken sentence', () => {
   })
 
   it('should keep the last five sentences', async () => {
-    world.waits = [permissionWait()]
     await startVoice()
     for (const n of [1, 2, 3, 4, 5, 6]) utter(`Veta číslo ${n}.`)
     await vi.waitFor(() => expect(posted('/api/stt/transcribe')).toHaveLength(6))
     await vi.waitFor(() => expect(voiceMode.entries.map((e) => e.text)).toEqual([2, 3, 4, 5, 6].map((n) => `Veta číslo ${n}.`)))
+  })
+
+  it('should never push a held sentence out of the panel', async () => {
+    world.waits = [permissionWait()]
+    await startVoice()
+    const texts = [1, 2, 3, 4, 5, 6, 7].map((n) => `Veta číslo ${n}.`)
+    for (const t of texts) utter(t)
+    await vi.waitFor(() => expect(posted('/api/stt/transcribe')).toHaveLength(7))
+    await vi.waitFor(() => expect(voiceMode.entries.map((e) => e.text)).toEqual(texts))
+    expect(voiceMode.entries.every((e) => e.held)).toBe(true)
+
+    world.waits = []
+    emit('waits_changed', { count: 0 })
+    await vi.waitFor(() => expect(term.sent.filter((s) => s !== '\r')).toEqual(texts))
+    await vi.waitFor(() => expect(voiceMode.entries.map((e) => e.text)).toEqual(texts.slice(2)))
   })
 })
 
@@ -661,13 +675,25 @@ describe('turning voice mode off', () => {
     ])
   })
 
-  it('should not record a sentence for a session that ended', async () => {
+  it('should hold a sentence spoken between /clear and the next session and send it there', async () => {
     await startVoice()
     emit('session_state', { session_id: 's1', state: 'ended' })
     utter('Pridaj aj test.')
+    await vi.waitFor(() => expect(voiceMode.entries).toHaveLength(1))
+    expect(voiceMode.entries[0]).toMatchObject({ state: 'Podržané, kým sa nezačne nová relácia', held: true })
+    expect(term.sent).toEqual([])
+
+    // The terminal list still names the ended session until the next one starts.
+    emit('terminals_changed', { id: 'lead-1' })
+    await settle()
+    expect(term.sent).toEqual([])
+
+    emit('session_state', session({ session_id: 's2', state: 'idle' }))
     await vi.waitFor(() => expect(voiceMode.entries[0]?.state).toBe('Odoslané'))
     expect(term.sent).toEqual(['Pridaj aj test.', '\r'])
-    expect(posted('/api/voice/sentences')).toEqual([])
+    expect(posted('/api/voice/sentences').map((c) => c.body)).toEqual([
+      { session_id: 's2', terminal_id: 'lead-1', text: 'Pridaj aj test.' },
+    ])
   })
 
   it('should turn off when the terminal is gone after its session ended', async () => {
