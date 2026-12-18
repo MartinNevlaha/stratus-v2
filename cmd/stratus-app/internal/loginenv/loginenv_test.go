@@ -34,6 +34,19 @@ func TestResolve_ReturnsEnvAfterMarker(t *testing.T) {
 	}
 }
 
+func TestResolve_DropsTextAfterTheLastEntry(t *testing.T) {
+	// env -0 ends every entry with NUL; what a logout script prints after it is no entry.
+	sh := fakeShell(t, `printf '__STRATUS_APP_ENV__PATH=/x\0A=1\0logout: bye TERM=dumb\n'`)
+
+	got, err := Resolve(context.Background(), sh, []string{"PATH=/usr/bin:/bin"})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if want := []string{"PATH=/x", "A=1"}; !slices.Equal(got, want) {
+		t.Errorf("Resolve = %q, want %q", got, want)
+	}
+}
+
 func TestResolve_MissingMarker(t *testing.T) {
 	sh := fakeShell(t, `printf 'A=1\0PATH=/x\0'`)
 
