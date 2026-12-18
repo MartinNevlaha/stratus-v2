@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -63,10 +65,9 @@ var assistantMarker = []byte(`"assistant"`)
 // Code writes one response as several lines that repeat its usage, so the last line of a
 // message id counts, and a line without an id counts on its own. Unparseable lines are skipped.
 func readAgentTranscript(path string, limit int) ([]TranscriptStep, TranscriptUsage, error) {
-	var usage TranscriptUsage
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, usage, fmt.Errorf("open transcript: %w", err)
+		return nil, TranscriptUsage{}, fmt.Errorf("open transcript: %w", err)
 	}
 	defer f.Close()
 	var stepsFrom int64 // lines that start before this offset give usage but no steps
@@ -74,72 +75,124 @@ func readAgentTranscript(path string, limit int) ([]TranscriptStep, TranscriptUs
 		stepsFrom = st.Size() - maxTranscriptBytes
 	}
 
-	byID := map[string]TranscriptUsage{}
-	steps := []TranscriptStep{}
+	tally := transcriptTally{byID: map[string]TranscriptUsage{}, steps: []TranscriptStep{}}
+	r := bufio.NewReaderSize(f, 64<<10)
+	var buf []byte
 	var offset int64
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), maxTranscriptBytes)
-	for sc.Scan() {
-		raw := sc.Bytes()
+	for {
+		line, n, err := readTranscriptLine(r, buf)
 		start := offset
-		offset += int64(len(raw)) + 1
-		if !bytes.Contains(raw, assistantMarker) {
-			continue
+		offset += n
+		// An over-long line (nil) is skipped unparsed, so one huge Read or Write payload does not
+		// end the read. An assistant line that long loses its usage only if no other line of
+		// the same message repeats it.
+		if line != nil {
+			buf = line
+			tally.addLine(line, start >= stepsFrom)
 		}
-		var line struct {
-			Type    string `json:"type"`
-			Message struct {
-				ID    string `json:"id"`
-				Usage struct {
-					Input         int `json:"input_tokens"`
-					Output        int `json:"output_tokens"`
-					CacheRead     int `json:"cache_read_input_tokens"`
-					CacheCreation int `json:"cache_creation_input_tokens"`
-				} `json:"usage"`
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		if json.Unmarshal(raw, &line) != nil || line.Type != "assistant" {
-			continue
-		}
-		mu := line.Message.Usage
-		u := TranscriptUsage{InputTokens: mu.Input, OutputTokens: mu.Output, CacheReadTokens: mu.CacheRead, CacheCreationTokens: mu.CacheCreation}
-		if id := line.Message.ID; id != "" {
-			byID[id] = u
-		} else {
-			usage.add(u)
-		}
-		if start < stepsFrom {
-			continue
-		}
-
-		var blocks []struct {
-			Type  string         `json:"type"`
-			Text  string         `json:"text"`
-			Name  string         `json:"name"`
-			Input map[string]any `json:"input"`
-		}
-		if json.Unmarshal(line.Message.Content, &blocks) != nil {
-			continue
-		}
-		for _, b := range blocks {
-			switch b.Type {
-			case "text":
-				if t := strings.TrimSpace(b.Text); t != "" {
-					steps = append(steps, TranscriptStep{Kind: "text", Text: clip(t, maxStepText)})
-				}
-			case "tool_use":
-				steps = append(steps, TranscriptStep{Kind: "tool", Name: b.Name, Summary: clip(toolInputSummary(b.Input), maxStepSummary)})
-			}
+		if err != nil {
+			return nil, TranscriptUsage{}, fmt.Errorf("read transcript: %w", err)
 		}
 	}
-	for _, u := range byID {
+
+	usage := tally.usage
+	for _, u := range tally.byID {
 		usage.add(u)
 	}
+	steps := tally.steps
 	if limit > 0 && len(steps) > limit {
 		steps = steps[len(steps)-limit:]
 	}
 	return steps, usage, nil
+}
+
+// readTranscriptLine reads the next line of r into buf's storage, without its line ending; n is
+// how many bytes the line takes in the file. A line longer than maxTranscriptBytes is read to
+// its end but not kept: line is nil. err is io.EOF after the last line.
+func readTranscriptLine(r *bufio.Reader, buf []byte) (line []byte, n int64, err error) {
+	line = buf[:0]
+	tooLong := false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		n += int64(len(chunk))
+		if !tooLong && len(line)+len(chunk) > maxTranscriptBytes+1 {
+			tooLong, line = true, line[:0]
+		}
+		if !tooLong {
+			line = append(line, chunk...)
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if tooLong {
+			return nil, n, err
+		}
+		line = bytes.TrimSuffix(line, []byte("\n"))
+		return bytes.TrimSuffix(line, []byte("\r")), n, err
+	}
+}
+
+// transcriptTally collects the usage and steps of a transcript, one line at a time.
+type transcriptTally struct {
+	usage TranscriptUsage            // lines without a message id
+	byID  map[string]TranscriptUsage // the last line of each message id
+	steps []TranscriptStep
+}
+
+// addLine counts the usage of one assistant line and, when withSteps, its visible actions.
+func (t *transcriptTally) addLine(raw []byte, withSteps bool) {
+	if !bytes.Contains(raw, assistantMarker) {
+		return
+	}
+	var line struct {
+		Type    string `json:"type"`
+		Message struct {
+			ID    string `json:"id"`
+			Usage struct {
+				Input         int `json:"input_tokens"`
+				Output        int `json:"output_tokens"`
+				CacheRead     int `json:"cache_read_input_tokens"`
+				CacheCreation int `json:"cache_creation_input_tokens"`
+			} `json:"usage"`
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(raw, &line) != nil || line.Type != "assistant" {
+		return
+	}
+	mu := line.Message.Usage
+	u := TranscriptUsage{InputTokens: mu.Input, OutputTokens: mu.Output, CacheReadTokens: mu.CacheRead, CacheCreationTokens: mu.CacheCreation}
+	if id := line.Message.ID; id != "" {
+		t.byID[id] = u
+	} else {
+		t.usage.add(u)
+	}
+	if !withSteps {
+		return
+	}
+
+	var blocks []struct {
+		Type  string         `json:"type"`
+		Text  string         `json:"text"`
+		Name  string         `json:"name"`
+		Input map[string]any `json:"input"`
+	}
+	if json.Unmarshal(line.Message.Content, &blocks) != nil {
+		return
+	}
+	for _, b := range blocks {
+		switch b.Type {
+		case "text":
+			if text := strings.TrimSpace(b.Text); text != "" {
+				t.steps = append(t.steps, TranscriptStep{Kind: "text", Text: clip(text, maxStepText)})
+			}
+		case "tool_use":
+			t.steps = append(t.steps, TranscriptStep{Kind: "tool", Name: b.Name, Summary: clip(toolInputSummary(b.Input), maxStepSummary)})
+		}
+	}
 }
 
 func toolInputSummary(in map[string]any) string {

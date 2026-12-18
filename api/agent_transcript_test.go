@@ -216,3 +216,41 @@ func TestReadAgentTranscript_UsageOfTheWholeFileStepsOfItsTail(t *testing.T) {
 		t.Errorf("steps = %+v, want only the tail's Bash call", steps)
 	}
 }
+
+func TestReadAgentTranscript_SkipsAnOverLongLine(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":5,"output_tokens":1},"content":[{"type":"text","text":"early"}]}}` + "\n")
+	// One line over the limit, as a large Read or Write payload makes.
+	b.WriteString(`{"type":"user","message":{"role":"user","content":"` + strings.Repeat("x", 9<<20) + `"}}` + "\n")
+	b.WriteString(`{"type":"assistant","message":{"id":"msg_2","usage":{"input_tokens":7,"output_tokens":3},"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}` + "\n")
+
+	steps, usage, err := readAgentTranscript(writeTranscript(t, b.String()), 0)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if usage.InputTokens != 12 || usage.OutputTokens != 4 {
+		t.Errorf("usage = %+v, want 12/4: the line after the over-long one counts", usage)
+	}
+	if len(steps) != 1 || steps[0].Name != "Bash" {
+		t.Errorf("steps = %+v, want the Bash call after the over-long line", steps)
+	}
+}
+
+func TestReadAgentTranscript_ReadErrorIsReturned(t *testing.T) {
+	// A directory opens but cannot be read.
+	if _, _, err := readAgentTranscript(t.TempDir(), 0); err == nil {
+		t.Fatal("err = nil, want the read error")
+	}
+}
+
+func TestReadAgentTranscript_LastLineWithoutNewline(t *testing.T) {
+	content := "{\"type\":\"user\",\"message\":{\"content\":\"go\"}}\r\n" +
+		`{"type":"assistant","message":{"id":"m","usage":{"input_tokens":3,"output_tokens":2},"content":[{"type":"text","text":"done"}]}}`
+	steps, usage, err := readAgentTranscript(writeTranscript(t, content), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.InputTokens != 3 || usage.OutputTokens != 2 || len(steps) != 1 || steps[0].Text != "done" {
+		t.Errorf("steps = %+v usage = %+v, want the unterminated last line counted", steps, usage)
+	}
+}
