@@ -85,6 +85,9 @@
         const { url } = await openProject(root)
         if (epoch !== epochOf(root)) return
         opened[root] = { url, key: `${root}#${++generation}` }
+        // The new iframe shows the server on the port it answered, at a version its next
+        // report tells; only a change after that reloads it.
+        served.set(root, { port: Number(new URL(url).port), version: '' })
       } catch (e) {
         if (epoch === epochOf(root)) openErrors[root] = message(e)
       } finally {
@@ -120,7 +123,10 @@
       if (!p.running || !p.port || !p.version) continue
       const before = served.get(p.root)
       served.set(p.root, { port: p.port, version: p.version })
-      if (!before || (before.port === p.port && before.version === p.version)) continue
+      if (!before) continue
+      const moved = before.port !== p.port
+      const updated = before.version !== '' && before.version !== p.version
+      if (!moved && !updated) continue
       if (opened[p.root] && restartingRoot !== p.root) void open(p.root)
     }
   }
@@ -157,11 +163,8 @@
       restartingRoot = p.root
       try {
         await restartServer(p.root)
-        // The dashboard does not reload itself after a restart. The server now runs the
-        // installed version: a later report of it is no change.
+        // The dashboard does not reload itself after a restart.
         if (opened[p.root]) await open(p.root)
-        const url = opened[p.root]?.url
-        if (url && appState) served.set(p.root, { port: Number(new URL(url).port), version: appState.installed_version })
       } catch (e) {
         restartErrors = [...restartErrors, `${p.name}: ${message(e)}`]
       } finally {

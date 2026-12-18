@@ -188,6 +188,21 @@ describe('App', () => {
     expect(api.openProject).not.toHaveBeenCalledWith('/p/beta')
   })
 
+  it('should load a stopped project opened after an update once', async () => {
+    api.openProject.mockResolvedValue({ port: 41777, url: 'http://127.0.0.1:41777/' })
+    await start(stateOf([project('/p/alfa', { version: '0.28.3' })]))
+    // The server stopped; selecting the project starts it on the installed version.
+    onState(stateOf([project('/p/alfa', { running: false, version: '' })]))
+    flushSync()
+    ;[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('alfa'))!.click()
+    await vi.waitFor(() => expect(frames()).toHaveLength(1))
+
+    onState(stateOf([project('/p/alfa', { version: '0.28.4' })]))
+    flushSync()
+    await Promise.resolve()
+    expect(api.openProject).toHaveBeenCalledTimes(1)
+  })
+
   it('should list a restart error until the next run', async () => {
     await start(stateOf([project('/p/alfa', { outdated: true, version: '' })]))
     expect(text()).toContain('alfa (neznáma verzia)')
