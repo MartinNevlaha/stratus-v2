@@ -1236,18 +1236,24 @@ func TestTrackerStart_TakesBrainstormingBeforeStart(t *testing.T) {
 	}
 
 	f := mustStart(t, tr, "Funkcia", "S", "clarify", "plan")
-	if got := stepOf(f, Clarify).Status; got != "done" {
-		t.Fatalf("clarify = %q, want done", got)
+	// Brainstorming goes on after flow_start: the step runs from the skill's start.
+	if c := stepOf(f, Clarify); c.Status != "running" || c.EndedAt != "" || c.StartedAt == "" || c.StartedAt >= f.CreatedAt {
+		t.Fatalf("clarify = %+v, want running since before the flow (created %s)", c, f.CreatedAt)
 	}
 	if f.DesignRel != "docs/superpowers/specs/a.md" || f.DesignPath != spec || f.DesignContent != "# A\n" {
 		t.Fatalf("design = %q %q %q", f.DesignPath, f.DesignRel, f.DesignContent)
 	}
 	last := f.History[len(f.History)-1]
-	if last.By != "stratus" || last.Change != "Krok „Ujasnenie“ prebehol pred založením flow" {
+	if last.By != "stratus" || last.Change != "Krok „Ujasnenie“ začal pred založením flow" {
 		t.Fatalf("history = %+v", f.History)
 	}
-	if st := storedFlow(t, s, f.ID); stepOf(st, Clarify).Status != "done" || st.DesignRel != f.DesignRel {
+	if st := storedFlow(t, s, f.ID); stepOf(st, Clarify).Status != "running" || st.DesignRel != f.DesignRel {
 		t.Fatalf("stored = %+v", st)
+	}
+	// It ends when the plan starts.
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:writing-plans"})
+	if st := storedFlow(t, s, f.ID); stepOf(st, Clarify).Status != "done" || stepOf(st, Clarify).EndedAt == "" || stepOf(st, Plan).Status != "running" {
+		t.Fatalf("after writing-plans: steps %+v, want clarify done and plan running", st.Steps)
 	}
 
 	// The entry was consumed: a second flow of the session gets nothing.
@@ -1264,7 +1270,7 @@ func TestTrackerStart_PreFlowStepMissingFromFlowIsSkipped(t *testing.T) {
 	if len(f.Steps) != 2 || stepOf(f, Diagnose).Key != "" {
 		t.Fatalf("steps %+v; the flow must not gain a step", f.Steps)
 	}
-	if len(f.History) != 2 || f.History[1].By != "stratus" || f.History[1].Change != "Krok „Príčina“ prebehol pred založením flow" {
+	if len(f.History) != 2 || f.History[1].By != "stratus" || f.History[1].Change != "Krok „Príčina“ začal pred založením flow" {
 		t.Fatalf("history = %+v; the line is written even without the step", f.History)
 	}
 }
@@ -1273,11 +1279,11 @@ func TestTrackerStart_TakesDebuggingBeforeStart(t *testing.T) {
 	tr, _, _, _ := newTestTracker(t)
 	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:systematic-debugging"})
 	f := mustStart(t, tr, "Chyba", "S", "diagnose", "plan")
-	if got := stepOf(f, Diagnose).Status; got != "done" {
-		t.Fatalf("diagnose = %q, want done", got)
+	if got := stepOf(f, Diagnose).Status; got != "running" {
+		t.Fatalf("diagnose = %q, want running", got)
 	}
 	last := f.History[len(f.History)-1]
-	if last.By != "stratus" || last.Change != "Krok „Príčina“ prebehol pred založením flow" {
+	if last.By != "stratus" || last.Change != "Krok „Príčina“ začal pred založením flow" {
 		t.Fatalf("history = %+v", f.History)
 	}
 }
@@ -1296,7 +1302,7 @@ func TestTrackerStart_UnreadableRememberedSpecIsLeftOut(t *testing.T) {
 	if f.DesignRel != "" || f.DesignContent != "" {
 		t.Fatalf("unreadable spec became the design: %q", f.DesignRel)
 	}
-	if stepOf(f, Clarify).Status != "done" {
+	if stepOf(f, Clarify).Status != "running" {
 		t.Fatalf("clarify = %+v", stepOf(f, Clarify))
 	}
 	if _, kept := tr.pre["S"]; kept {
@@ -1398,7 +1404,7 @@ func TestTrackerStart_PreFlowMemoryJustUnderTTLIsTaken(t *testing.T) {
 	tr.now = func() time.Time { return inner().Add(11*time.Hour + 59*time.Minute) }
 
 	f := mustStart(t, tr, "Včas", "S", "clarify", "plan")
-	if stepOf(f, Clarify).Status != "done" || f.DesignRel != "docs/superpowers/specs/a.md" {
+	if stepOf(f, Clarify).Status != "running" || f.DesignRel != "docs/superpowers/specs/a.md" {
 		t.Fatalf("memory just under the TTL was not taken: %+v design %q", f.Steps, f.DesignRel)
 	}
 }
@@ -1784,5 +1790,25 @@ func TestNudge_GoneLedgerMeansNoNudge(t *testing.T) {
 	}
 	if st := storedFlow(t, s, f.ID); st.Coordinator.Nudges != 0 {
 		t.Errorf("nudges = %d, want 0", st.Coordinator.Nudges)
+	}
+}
+
+func TestTrackerStart_PreFlowStepStartsWhenItsSkillRan(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	clock := time.Date(2026, 12, 18, 9, 41, 9, 0, time.UTC)
+	tr.now = func() time.Time { return clock }
+	root := t.TempDir()
+	spec := filepath.Join(root, "docs/superpowers/specs/a.md")
+	writeFile(t, spec, "# A\n")
+
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "skill", Skill: "superpowers:brainstorming"})
+	// The design is written later, still before the flow: it must not move the step's start.
+	clock = clock.Add(5 * time.Minute)
+	mustObserve(t, tr, Observation{SessionID: "S", Kind: "file", Paths: []string{spec}})
+	clock = clock.Add(time.Minute)
+	f := mustStart(t, tr, "Funkcia", "S", "clarify", "plan")
+
+	if got := stepOf(f, Clarify).StartedAt; got != "2026-12-18T09:41:09Z" {
+		t.Errorf("clarify started %s, want 2026-12-18T09:41:09Z when brainstorming ran", got)
 	}
 }

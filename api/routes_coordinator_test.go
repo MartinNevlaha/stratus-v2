@@ -38,18 +38,15 @@ func coordinatorTestServer(t *testing.T) (*Server, *fakeTerminals, http.Handler)
 
 // approveResponse is the body of POST /api/flows/{id}/approve.
 type approveResponse struct {
-	ID          string         `json:"id"`
-	Approval    *flow.Approval `json:"approval"`
-	Coordinator struct {
-		Started bool   `json:"started"`
-		Label   string `json:"label"`
-		Reason  string `json:"reason"`
-	} `json:"coordinator"`
+	ID          string             `json:"id"`
+	Approval    *flow.Approval     `json:"approval"`
+	Coordinator coordinatorOutcome `json:"coordinator"`
 }
 
 func approve(t *testing.T, h http.Handler, id string) approveResponse {
 	t.Helper()
-	w := doFlow(h, "POST", "/api/flows/"+id+"/approve", `{"summary":"Adds search in two tasks"}`)
+	// The coordinator tests ask for the Koordinátor; a plain approval starts none.
+	w := doFlow(h, "POST", "/api/flows/"+id+"/approve", `{"summary":"Adds search in two tasks","coordinator":true}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
 	}
@@ -78,8 +75,8 @@ func TestApprove_StartsCoordinator(t *testing.T) {
 	if out.Approval == nil || out.ID != f.ID {
 		t.Fatalf("approve lost the flow: %+v", out)
 	}
-	if !out.Coordinator.Started || out.Coordinator.Label != "Koordinátor" || out.Coordinator.Reason != "" {
-		t.Errorf("coordinator = %+v, want started in Koordinátor", out.Coordinator)
+	if !out.Coordinator.Requested || !out.Coordinator.Started || out.Coordinator.Label != "Koordinátor" || out.Coordinator.Reason != "" {
+		t.Errorf("coordinator = %+v, want asked for and started in Koordinátor", out.Coordinator)
 	}
 	if len(fake.created) != 1 {
 		t.Fatalf("created %d terminals, want 1", len(fake.created))
@@ -231,6 +228,61 @@ func TestStartCoordinator_UnapprovedAndUnknown(t *testing.T) {
 	}
 	if w := doFlow(h, "POST", "/api/flows/nope/coordinator", ""); w.Code != http.StatusNotFound {
 		t.Errorf("unknown flow = %d %s, want 404", w.Code, w.Body.String())
+	}
+}
+
+// plainApprove approves the flow's plan without asking for the Koordinátor.
+func plainApprove(t *testing.T, h http.Handler, id string) approveResponse {
+	t.Helper()
+	w := doFlow(h, "POST", "/api/flows/"+id+"/approve", `{"summary":"Adds search in two tasks"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
+	}
+	var out approveResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode approve: %v (%s)", err, w.Body.String())
+	}
+	return out
+}
+
+func TestApprove_WithoutCoordinatorStartsNothing(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+
+	out := plainApprove(t, h, f.ID)
+
+	if out.Approval == nil {
+		t.Fatalf("approve = %+v, want the plan approved", out)
+	}
+	if out.Coordinator != (coordinatorOutcome{}) {
+		t.Errorf("coordinator = %+v, want none asked for and none started", out.Coordinator)
+	}
+	if len(fake.created) != 0 {
+		t.Errorf("created %d terminals, want none: Vedenie carries out the plan", len(fake.created))
+	}
+	if got, _ := s.flows.Get(f.ID); got.Coordinator != nil {
+		t.Errorf("flow coordinator = %+v, want none", got.Coordinator)
+	}
+}
+
+func TestApprove_WithoutCoordinatorNamesTheOneRunning(t *testing.T) {
+	_, fake, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	// The plan changes and is approved again, without asking, while the Koordinátor runs.
+	if err := os.WriteFile(f.PlanPath, []byte(approvalPlanMD+"\n### Task 3: Three\n\nz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"session_id": "s1", "kind": "file", "paths": []string{f.PlanPath}})
+	doFlow(h, "POST", "/api/flows/observe", string(body))
+
+	out := plainApprove(t, h, f.ID)
+
+	if want := (coordinatorOutcome{Started: true, Label: "Koordinátor"}); out.Coordinator != want {
+		t.Errorf("coordinator = %+v, want %+v", out.Coordinator, want)
+	}
+	if len(fake.created) != 1 {
+		t.Errorf("created %d terminals, want 1", len(fake.created))
 	}
 }
 

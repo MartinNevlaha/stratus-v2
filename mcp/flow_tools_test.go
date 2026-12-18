@@ -118,6 +118,33 @@ func TestFlowTools_RegisteredForDefaultRuntimeOnly(t *testing.T) {
 	}
 }
 
+func TestFlowApprove_AsksForTheCoordinatorOnlyWhenTrue(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		value any
+		want  map[string]any
+	}{
+		{"true", true, map[string]any{"summary": "S", "coordinator": true}},
+		{"false", false, map[string]any{"summary": "S"}},
+		{"a string", "true", map[string]any{"summary": "S"}},
+		{"missing", nil, map[string]any{"summary": "S"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, rec := flowAPI(t)
+			args := map[string]any{"flow_id": "flow-1", "summary": "S"}
+			if c.value != nil {
+				args["coordinator"] = c.value
+			}
+			if _, err := s.tools["flow_approve"].Handler(args); err != nil {
+				t.Fatalf("flow_approve: %v", err)
+			}
+			if !reflect.DeepEqual(rec.body, c.want) {
+				t.Errorf("body = %v, want %v", rec.body, c.want)
+			}
+		})
+	}
+}
+
 func TestFlowApprove_PostsToAPI(t *testing.T) {
 	s, rec := flowAPI(t)
 	tool, ok := s.tools["flow_approve"]
@@ -281,6 +308,10 @@ func TestFlowApproveTool_Texts(t *testing.T) {
 	cases := []struct{ name, body, want string }{
 		{"started", `{"id":"flow-1","coordinator":{"started":true,"label":"Koordinátor 2","reason":""}}`,
 			"Plán je schválený. Realizáciu robí Koordinátor v záložke „Koordinátor 2“. Výsledok ti pošle správou; plán zatiaľ nerealizuj."},
+		{"not requested", `{"id":"flow-1","coordinator":{"requested":false,"started":false,"label":"","reason":""}}`,
+			"Plán je schválený. Realizuj ho sám skillom superpowers:subagent-driven-development."},
+		{"not requested, one runs", `{"id":"flow-1","coordinator":{"requested":false,"started":true,"label":"Koordinátor","reason":""}}`,
+			"Plán je schválený. Realizáciu robí Koordinátor v záložke „Koordinátor“. Výsledok ti pošle správou; plán zatiaľ nerealizuj."},
 		{"not started", `{"id":"flow-1","coordinator":{"started":false,"label":"","reason":"claude sa nenašiel na PATH ani v ~/.local/bin"}}`,
 			"Plán je schválený, ale Koordinátor sa nespustil: claude sa nenašiel na PATH ani v ~/.local/bin. Realizuj plán sám skillom superpowers:subagent-driven-development."},
 	}

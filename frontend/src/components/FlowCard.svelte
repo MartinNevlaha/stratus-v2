@@ -49,10 +49,12 @@
 
   let coordinatorGone = $derived(!!coordinatorTerminal && liveTerminals !== null && !liveTerminals.includes(coordinatorTerminal))
   let coordinatorShown = $derived(!!flow.coordinator?.label && !coordinatorGone)
-  // An approved plan with no coordinator running (none started, the last start failed, or its
-  // terminal is gone) can start one.
+  // A flow whose Koordinátor was asked for (it started once, or its start failed) can start it
+  // again while none runs (the last start failed, or its terminal is gone). A plan approved
+  // without one is carried out by Vedenie: a Koordinátor would carry it out a second time.
+  let hadCoordinator = $derived(!!(flow.coordinator?.started_at || flow.coordinator?.error))
   let canStartCoordinator = $derived(
-    flow.status === 'running' && approved && (!coordinatorShown || !!flow.coordinator?.error),
+    flow.status === 'running' && approved && hadCoordinator && (!coordinatorShown || !!flow.coordinator?.error),
   )
 
   function levelOf(t: FlowTask): Difficulty {

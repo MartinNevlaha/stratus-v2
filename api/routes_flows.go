@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/terminal"
 )
 
 // maxFlowBody caps the body of the flow routes; observations carry file paths and a
@@ -192,18 +193,24 @@ func (s *Server) handleCloseFlow(w http.ResponseWriter, r *http.Request) {
 // coordinatorOutcome tells the approval's caller whether a Koordinátor carries out the plan:
 // started with the label of its tab, or the reason it did not start.
 type coordinatorOutcome struct {
-	Started bool   `json:"started"`
-	Label   string `json:"label"`
-	Reason  string `json:"reason"`
+	// Requested says the approval asked for the Koordinátor; without it Vedenie carries out
+	// the plan, unless one already runs (Started with its Label).
+	Requested bool   `json:"requested"`
+	Started   bool   `json:"started"`
+	Label     string `json:"label"`
+	Reason    string `json:"reason"`
 }
 
-// handleApproveFlow records the approval and starts the Koordinátor. A coordinator that does
-// not start leaves the approval in place; the response says why, so Vedenie runs the plan.
-// The response is the flow with "coordinator" holding the outcome in place of the flow's own
-// coordinator info.
+// handleApproveFlow records the approval. Vedenie carries out the plan, unless the approval
+// asks for the Koordinátor ("coordinator": true), which it then starts; one that does not start
+// leaves the approval in place and the response says why, so Vedenie runs the plan. Without
+// the request a Koordinátor that already runs for the flow is named, so the plan is not carried
+// out twice. The response is the flow with "coordinator" holding the outcome in place of the
+// flow's own coordinator info.
 func (s *Server) handleApproveFlow(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Summary string `json:"summary"`
+		Summary     string `json:"summary"`
+		Coordinator bool   `json:"coordinator"`
 	}
 	if !decodeFlowBody(w, r, &in) {
 		return
@@ -213,15 +220,23 @@ func (s *Server) handleApproveFlow(w http.ResponseWriter, r *http.Request) {
 		flowError(w, "approve flow", err)
 		return
 	}
-	f, info, err := s.launchCoordinator(f)
-	out := coordinatorOutcome{Started: err == nil, Label: info.Label}
-	var running errCoordinatorRunning
-	switch {
-	case errors.As(err, &running):
-		// Approved again while one runs: that one carries out the plan.
-		out = coordinatorOutcome{Started: true, Label: running.label}
-	case err != nil:
-		out.Reason, _ = coordinatorReason(err)
+	var out coordinatorOutcome
+	if in.Coordinator {
+		var info terminal.Info
+		f, info, err = s.launchCoordinator(f)
+		out = coordinatorOutcome{Requested: true, Started: err == nil, Label: info.Label}
+		var running errCoordinatorRunning
+		switch {
+		case errors.As(err, &running):
+			// Approved again while one runs: that one carries out the plan.
+			out = coordinatorOutcome{Requested: true, Started: true, Label: running.label}
+		case err != nil:
+			out.Reason, _ = coordinatorReason(err)
+		}
+	} else if s.terminals != nil {
+		if live, ok := s.terminals.LiveForFlow(f.ID); ok {
+			out = coordinatorOutcome{Started: true, Label: live.Label}
+		}
 	}
 	json200(w, struct {
 		*flow.Flow

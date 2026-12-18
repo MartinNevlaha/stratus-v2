@@ -115,7 +115,7 @@ func TestSessionStart_AllowsWhenAPIIsDown(t *testing.T) {
 
 func TestSessionStart_LeadNoteOnlyOutsideCoordinator(t *testing.T) {
 	t.Setenv("STRATUS_PORT", "1")
-	const note = "Po schválení plánu Realizáciu robí Koordinátor v novej záložke a výsledok ti pošle správou."
+	const note = "Schválený plán realizuješ sám. Koordinátor v novej záložke beží, len keď si ho používateľ vypýta; vtedy plán realizuje on a výsledok ti pošle správou."
 	for _, c := range []struct {
 		role string
 		want bool

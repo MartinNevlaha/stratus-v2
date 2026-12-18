@@ -17,7 +17,7 @@ Implementácia beží vo flow so schváleným plánom. Kontrola nezapisuje, Diag
 Tabuľka (rola: jednoduchá | bežná | náročná):`
 
 // LeadNote tells a session other than the Koordinátor who carries out an approved plan.
-const LeadNote = "Po schválení plánu Realizáciu robí Koordinátor v novej záložke a výsledok ti pošle správou."
+const LeadNote = "Schválený plán realizuješ sám. Koordinátor v novej záložke beží, len keď si ho používateľ vypýta; vtedy plán realizuje on a výsledok ti pošle správou."
 
 // Instruction is the text every session gets about the role agents: which agents
 // exist, the launch line they need and the model and effort of each cell of t.

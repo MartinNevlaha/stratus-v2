@@ -287,11 +287,20 @@ it('should keep the coordinator line while the terminal list cannot be read', as
   } finally { await cleanup() }
 })
 
-it('should offer to start the coordinator when the plan is approved and none runs', async () => {
-  startCoordinator.mockResolvedValue({ terminal_id: 'coordinator-1', label: 'Koordinátor' })
+it('should not offer the coordinator for a plan approved without one', async () => {
+  // Vedenie carries out such a plan itself: a Koordinátor would carry it out a second time.
   const { target, cleanup } = await render({ ...planned, approval } as Flow)
   try {
     expect(target.textContent).not.toContain('Koordinátor:')
+    expect(buttonByText(target, 'Spustiť Koordinátora')).toBeUndefined()
+  } finally { await cleanup() }
+})
+
+it('should offer the start again for a coordinator that was asked for and closed', async () => {
+  startCoordinator.mockResolvedValue({ terminal_id: 'coordinator-2', label: 'Koordinátor' })
+  const coordinator = { started_at: '2026-12-18T10:00:00Z' }
+  const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)
+  try {
     buttonByText(target, 'Spustiť Koordinátora')!.click()
     await vi.waitFor(() => expect(startCoordinator).toHaveBeenCalledWith('f1'))
   } finally { await cleanup() }
@@ -317,7 +326,7 @@ it('should not offer the start without an approved plan or once the flow ended',
 
 it('should show the server message when the start is refused', async () => {
   startCoordinator.mockRejectedValue(new Error('409 {"error":"Koordinátor už beží v záložke „Koordinátor“"}\n'))
-  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  const { target, cleanup } = await render({ ...planned, approval, coordinator: { started_at: '2026-12-18T10:00:00Z' } } as Flow)
   try {
     buttonByText(target, 'Spustiť Koordinátora')!.click()
     await vi.waitFor(() => expect(target.textContent).toContain('Koordinátor už beží v záložke „Koordinátor“'))

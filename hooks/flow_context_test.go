@@ -21,7 +21,7 @@ const wantFlowInstruction = `Stratus flow: make small changes (a fix you can sho
 - finish: superpowers:finishing-a-development-branch
 A new feature usually goes clarify → plan → implement → finish, a bug diagnose → plan → implement → finish. When you change the steps, call mcp__stratus__flow_steps with the reason. Stratus records the progress from the skills and files by itself; the old /spec and /bug workflows and their tools are gone.
 
-In the plan, give each task a line ` + "`**Náročnosť:** jednoduchá|bežná|náročná — <reason in one line>`" + ` (simple: 1–2 files with exact steps; normal: several files fitting into existing code; hard: design decisions, concurrency, security or data migration). When the plan is written, call mcp__stratus__flow_approve with the flow id (or your session_id) and a one-sentence summary before implementing; Claude Code asks the user to approve it.`
+In the plan, give each task a line ` + "`**Náročnosť:** jednoduchá|bežná|náročná — <reason in one line>`" + ` (simple: 1–2 files with exact steps; normal: several files fitting into existing code; hard: design decisions, concurrency, security or data migration). When the plan is written, call mcp__stratus__flow_approve with the flow id (or your session_id) and a one-sentence summary before implementing; Claude Code asks the user to approve it. After the approval you carry out the plan yourself with superpowers:subagent-driven-development. Only when the user asks for the Koordinátor (the plan carried out in its own tab), pass coordinator: true to mcp__stratus__flow_approve; the Koordinátor then carries out the plan, not you.`
 
 // runningFlows is a GET /api/flows?status=running payload: a flow of another session and
 // one the session s1 joined.

@@ -76,7 +76,8 @@ const (
 type preFlow struct {
 	step                  StepKey
 	designPath, designRel string
-	at                    time.Time
+	// at is the last thing remembered (for the TTL), stepAt when the step's skill ran.
+	at, stepAt time.Time
 }
 
 // NewTracker returns a tracker that keeps its flows in s.
@@ -732,6 +733,9 @@ func (t *Tracker) remember(o Observation, step StepKey, isStep bool, paths []str
 	}
 	e, known := t.pre[o.SessionID]
 	if p.step != "" {
+		if p.step != e.step {
+			e.stepAt = now
+		}
 		e.step = p.step
 	}
 	if p.designPath != "" {
@@ -753,7 +757,9 @@ func (t *Tracker) remember(o Observation, step StepKey, isStep bool, paths []str
 
 // takePre gives the new flow f what its session did before it existed and
 // forgets it: the remembered step is noted in the history and, when f has it,
-// done, and the remembered spec is f's design unless f has one. Expired memory
+// runs from the time its skill started (the skill usually goes on after the
+// flow starts; the next step ends it), and the remembered spec is f's design
+// unless f has one. Expired memory
 // is dropped untouched. It never fails: this work is optional, so a spec that
 // cannot be read is left out.
 func (t *Tracker) takePre(f *Flow, sessionID, at string) {
@@ -767,9 +773,9 @@ func (t *Tracker) takePre(f *Flow, sessionID, at string) {
 	}
 	if i := f.indexOf(e.step); e.step != "" {
 		if i >= 0 {
-			f.Steps[i].Status, f.Steps[i].StartedAt, f.Steps[i].EndedAt = "done", at, at
+			f.Steps[i].Status, f.Steps[i].StartedAt, f.Steps[i].EndedAt = "running", e.stepAt.UTC().Format(time.RFC3339), ""
 		}
-		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: "Krok „" + e.step.Label() + "“ prebehol pred založením flow"})
+		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: "Krok „" + e.step.Label() + "“ začal pred založením flow"})
 	}
 	if e.designPath != "" && f.DesignRel == "" {
 		// Optional work: a spec that cannot be read is left out, as in autoTitle.

@@ -206,11 +206,13 @@ func RegisterTools(s *Server, apiBase string, httpClient *http.Client) {
 		Name: "flow_approve",
 		Description: "Ask the user to approve the flow's plan before implementation starts. Claude Code shows the user a permission prompt for this call and runs it only after the user agrees; Stratus then records the approval. " +
 			"Call it once the plan is written and before implementing, with a one-sentence summary of what the plan does and how many tasks it has. If the user declines, talk the plan over with them and call it again. " +
-			"Pass flow_id when you know it; otherwise pass session_id from the Stratus comms line and Stratus approves this session's running flow.",
+			"Pass flow_id when you know it; otherwise pass session_id from the Stratus comms line and Stratus approves this session's running flow. " +
+			"Without coordinator you carry out the approved plan yourself with superpowers:subagent-driven-development.",
 		InputSchema: obj(
 			opt("flow_id", "string", "ID of the flow, as flow_start returned it"),
 			opt("session_id", "string", "The session_id from the \"Stratus comms\" context line; used when flow_id is not given"),
 			req("summary", "string", "One sentence on what the plan does and how many tasks it has"),
+			opt("coordinator", "boolean", "true only when the user asked for the Koordinátor to carry out the plan in its own tab; without it you carry out the approved plan yourself"),
 		),
 		Meta: map[string]any{"anthropic/requiresUserInteraction": true},
 		Handler: func(args map[string]any) (any, error) {
@@ -225,9 +227,11 @@ func RegisterTools(s *Server, apiBase string, httpClient *http.Client) {
 					return nil, err
 				}
 			}
-			res, err := client.post(fmt.Sprintf("/api/flows/%s/approve", neturl.PathEscape(id)), map[string]any{
-				"summary": args["summary"],
-			})
+			body := map[string]any{"summary": args["summary"]}
+			if args["coordinator"] == true {
+				body["coordinator"] = true
+			}
+			res, err := client.post(fmt.Sprintf("/api/flows/%s/approve", neturl.PathEscape(id)), body)
 			if err != nil {
 				return nil, err
 			}
@@ -429,7 +433,9 @@ func decodeJSON(r io.Reader) (any, error) {
 }
 
 // approvalText tells Vedenie who carries out the approved plan, from the "coordinator" outcome
-// of the approve response. A response without one (an older server) is returned as it is.
+// of the approve response: a Koordinátor that runs, Vedenie itself when none was asked for, or
+// Vedenie because the one asked for did not start. A response without an outcome (an older
+// server) is returned as it is; one without "requested" (also older) always asked for one.
 func approvalText(res any) any {
 	body, _ := res.(map[string]any)
 	c, ok := body["coordinator"].(map[string]any)
@@ -439,6 +445,9 @@ func approvalText(res any) any {
 	if started, _ := c["started"].(bool); started {
 		label, _ := c["label"].(string)
 		return "Plán je schválený. Realizáciu robí Koordinátor v záložke „" + label + "“. Výsledok ti pošle správou; plán zatiaľ nerealizuj."
+	}
+	if requested, has := c["requested"].(bool); has && !requested {
+		return "Plán je schválený. Realizuj ho sám skillom superpowers:subagent-driven-development."
 	}
 	reason, _ := c["reason"].(string)
 	return "Plán je schválený, ale Koordinátor sa nespustil: " + reason + ". Realizuj plán sám skillom superpowers:subagent-driven-development."
