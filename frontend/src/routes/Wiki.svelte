@@ -518,7 +518,8 @@
 		</div>
 
 		<div class="vault-status">
-			{#if vaultStatus}
+			<!-- Without a vault path (Settings → Wiki — Obsidian Vault) there is nothing to sync. -->
+			{#if vaultStatus?.vault_path}
 				<span class="vault-info">
 					{vaultStatus.file_count} vault files
 					{#if vaultStatus.last_sync}
@@ -529,9 +530,11 @@
 			<button class="onboard-btn" onclick={() => showOnboarding = !showOnboarding} disabled={onboardingLoading}>
 				{onboardingLoading ? 'Onboarding...' : 'Onboard Project'}
 			</button>
-			<button class="sync-btn" onclick={doVaultSync} disabled={syncLoading}>
-				{syncLoading ? 'Syncing...' : '↻ Sync Vault'}
-			</button>
+			{#if vaultStatus?.vault_path}
+				<button class="sync-btn" onclick={doVaultSync} disabled={syncLoading}>
+					{syncLoading ? 'Syncing...' : '↻ Sync Vault'}
+				</button>
+			{/if}
 			{#if syncMessage}
 				<span class="sync-msg">{syncMessage}</span>
 			{/if}

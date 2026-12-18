@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/config"
 )
 
 const (
@@ -190,10 +192,10 @@ func TestSuperpowersStatus_UpdateAvailable(t *testing.T) {
 	if m := got.Marketplaces[spMktName]; m.Sha != spSha || m.Version != "" {
 		t.Errorf("marketplaces = %+v", got.Marketplaces)
 	}
-	// Ruling 2: the marketplace has no version, so it offers its commit.
+	// The marketplace has no version but pins the installed commit, so it offers the installed version.
 	for _, in := range got.Installed {
-		if !in.MarketplaceBehind || in.MarketplaceOffers != "commit 22f0b46" {
-			t.Errorf("install %+v: want behind with commit 22f0b46", in)
+		if !in.MarketplaceBehind || in.MarketplaceOffers != "7.0.2" {
+			t.Errorf("install %+v: want behind offering 7.0.2", in)
 		}
 	}
 
@@ -591,5 +593,91 @@ func TestSuperpowersUpdate_ProjectWithoutPathFails(t *testing.T) {
 	}
 	if e, _ := msgs[len(msgs)-1]["error"].(string); !strings.Contains(e, "no project path") {
 		t.Errorf("done = %v, want an error about the missing path", msgs[len(msgs)-1])
+	}
+}
+
+func TestMarketplaceSuperpowers_ToleratesStringSources(t *testing.T) {
+	home := t.TempDir()
+	writeMarketplace(t, home, "official", `[
+	  {"name": "asana", "source": "./external_plugins/asana"},
+	  {"name": "superpowers", "source": {"source": "url", "url": "https://github.com/obra/superpowers.git", "sha": "`+spSha+`"}}]`)
+	if v, sha := marketplaceSuperpowers(home, "official"); v != "" || sha != spSha {
+		t.Errorf("official = %q/%q, want empty version and the sha", v, sha)
+	}
+}
+
+func TestSuperpowersStatus_MarketplaceOffersOtherCommit(t *testing.T) {
+	home := t.TempDir()
+	writeInstalled(t, home, twoInstalls)
+	writeMarketplace(t, home, spMktName, `[{"name": "superpowers", "source": {"source": "url", "sha": "abcdef1234567890"}}]`)
+	gh, _ := fakeGitHub(t, 200, `{"tag_name": "v7.1.0", "html_url": "u"}`)
+
+	got := getStatus(t, spServer(t, home, gh.URL))
+	if in := got.Installed[0]; !in.MarketplaceBehind || in.MarketplaceOffers != "commit abcdef1" {
+		t.Errorf("install = %+v, want behind offering commit abcdef1", in)
+	}
+}
+
+// writeSettings writes a Claude Code settings file with the given enabledPlugins object.
+func writeSettings(t *testing.T, path, enabledPlugins string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"enabledPlugins": `+enabledPlugins+`}`), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func TestSuperpowersStatus_EnabledState(t *testing.T) {
+	const key = `"superpowers@claude-plugins-official"`
+	cases := []struct {
+		name                       string
+		user, project, local       string // enabledPlugins objects; "" writes no file
+		root                       string // the server's project; the project install is /home/me/stratus-v2
+		wantUser, wantProject, here bool
+	}{
+		{"enabled only in its project", `{}`, `{` + key + `: true}`, "", "/home/me/stratus-v2", false, true, true},
+		{"enabled only in another project", `{}`, `{` + key + `: true}`, "", "/home/me/other", false, true, false},
+		{"enabled for the user", `{` + key + `: true}`, "", "", "/home/me/other", true, true, true},
+		{"the project turns the user's off", `{` + key + `: true}`, `{` + key + `: false}`, "", "/home/me/stratus-v2", true, false, false},
+		{"local settings win over the project", `{}`, `{` + key + `: true}`, `{` + key + `: false}`, "/home/me/stratus-v2", false, false, false},
+		{"no settings at all", "", "", "", "/home/me/stratus-v2", false, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			proj := filepath.Join(home, "stratus-v2")
+			writeInstalled(t, home, strings.ReplaceAll(twoInstalls, "/home/me/stratus-v2", proj))
+			if c.user != "" {
+				writeSettings(t, filepath.Join(home, ".claude", "settings.json"), c.user)
+			}
+			if c.project != "" {
+				writeSettings(t, filepath.Join(proj, ".claude", "settings.json"), c.project)
+			}
+			if c.local != "" {
+				writeSettings(t, filepath.Join(proj, ".claude", "settings.local.json"), c.local)
+			}
+			gh, _ := fakeGitHub(t, 200, `{"tag_name": "v7.0.2", "html_url": "u"}`)
+			s := spServer(t, home, gh.URL)
+			s.cfg = &config.Config{ProjectRoot: strings.Replace(c.root, "/home/me", home, 1)}
+
+			w := httptest.NewRecorder()
+			s.handleSuperpowers(w, httptest.NewRequest(http.MethodGet, "/api/superpowers", nil))
+			var got struct {
+				Installed []struct {
+					Scope   string `json:"scope"`
+					Enabled bool   `json:"enabled"`
+				} `json:"installed"`
+				EnabledHere bool `json:"enabled_here"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Installed) != 2 {
+				t.Fatalf("decode %s: %v", w.Body.String(), err)
+			}
+			if got.Installed[0].Enabled != c.wantUser || got.Installed[1].Enabled != c.wantProject || got.EnabledHere != c.here {
+				t.Errorf("user enabled = %v, project enabled = %v, enabled_here = %v; want %v, %v, %v",
+					got.Installed[0].Enabled, got.Installed[1].Enabled, got.EnabledHere, c.wantUser, c.wantProject, c.here)
+			}
+		})
 	}
 }

@@ -13,12 +13,12 @@ vi.mock('$lib/api', () => ({ getSuperpowers, updateSuperpowers }))
 
 const install = {
   scope: 'user', version: '7.0.2', marketplace: 'claude-plugins-official', project_path: '',
-  git_commit_sha: '22f0b46', marketplace_offers: '', marketplace_behind: false,
+  git_commit_sha: '22f0b46', marketplace_offers: '', marketplace_behind: false, enabled: true,
 }
 const status = (over: Partial<SuperpowersStatus> = {}): SuperpowersStatus => ({
   installed: [install],
   latest: '7.1.0', latest_url: 'https://github.com/obra/superpowers/releases/tag/v7.1.0',
-  verified: ['7.0.2', '7.1.0'], marketplaces: {}, update_available: true, updating: false,
+  verified: ['7.0.2', '7.1.0'], marketplaces: {}, update_available: true, updating: false, enabled_here: true,
   ...over,
 })
 
@@ -176,5 +176,55 @@ it('should label a local install with its project path', async () => {
   const { target, cleanup } = await render()
   try {
     await vi.waitFor(() => expect(target.textContent).toContain('lokálne /home/me/app'))
+  } finally { await cleanup() }
+})
+
+it('should mark a disabled install and tell how to enable Superpowers for flows', async () => {
+  getSuperpowers.mockResolvedValue(status({ installed: [{ ...install, enabled: false }], enabled_here: false }))
+  const { target, cleanup } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('používateľ · vypnutý'))
+    const note = [...target.querySelectorAll('.note')].find((n) => n.textContent?.includes('flow ich nemôže použiť'))
+    expect(note?.textContent).toContain('V tomto projekte sú Superpowers vypnuté, flow ich nemôže použiť.')
+    expect([...(note?.querySelectorAll('code') ?? [])].map((c) => c.textContent)).toEqual([
+      'claude plugin enable superpowers@claude-plugins-official --scope user',
+    ])
+    expect(note?.textContent).toContain('Platí pre nové relácie.')
+  } finally { await cleanup() }
+})
+
+it('should tell how to install Superpowers when only another project has them', async () => {
+  getSuperpowers.mockResolvedValue(status({
+    installed: [{ ...install, scope: 'project', project_path: '/home/me/app' }], enabled_here: false,
+  }))
+  const { target, cleanup } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('flow ich nemôže použiť'))
+    const note = [...target.querySelectorAll('.note')].find((n) => n.textContent?.includes('flow ich nemôže použiť'))
+    expect([...(note?.querySelectorAll('code') ?? [])].map((c) => c.textContent)).toEqual([
+      'claude plugin marketplace add obra/superpowers-marketplace',
+      'claude plugin install superpowers@superpowers-marketplace',
+    ])
+  } finally { await cleanup() }
+})
+
+it('should not warn when Superpowers is enabled in this project', async () => {
+  getSuperpowers.mockResolvedValue(status())
+  const { target, cleanup } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('používateľ'))
+    expect(target.textContent).not.toContain('vypnutý')
+    expect(target.textContent).not.toContain('flow ich nemôže použiť')
+  } finally { await cleanup() }
+})
+
+it('should name the project settings when they turn on Superpowers off', async () => {
+  getSuperpowers.mockResolvedValue(status({ installed: [install], enabled_here: false }))
+  const { target, cleanup } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('flow ich nemôže použiť'))
+    const note = [...target.querySelectorAll('.note')].find((n) => n.textContent?.includes('flow ich nemôže použiť'))
+    expect(note?.textContent).toContain('Vypína ich enabledPlugins v .claude/settings.json alebo .claude/settings.local.json tohto projektu.')
+    expect(note?.querySelectorAll('code').length).toBe(0)
   } finally { await cleanup() }
 })
