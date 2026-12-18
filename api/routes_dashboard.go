@@ -96,6 +96,13 @@ func (s *Server) handleSTTTranscribe(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusServiceUnavailable, "STT not configured")
 		return
 	}
+	// Read before the request: a key file that cannot be read is not the endpoint being down.
+	key, err := stt.Key()
+	if err != nil {
+		log.Printf("stt: %v", err)
+		jsonErr(w, http.StatusInternalServerError, "read transcription key failed")
+		return
+	}
 
 	// Parse the incoming multipart to extract the audio file, then rebuild
 	// it with the correct model name from config (speaches requires the exact
@@ -129,13 +136,13 @@ func (s *Server) handleSTTTranscribe(w http.ResponseWriter, r *http.Request) {
 	}
 	mw.Close()
 
-	resp, err := s.postSTT(r.Context(), stt, buf.Bytes(), mw.FormDataContentType())
+	resp, err := s.postSTT(r.Context(), stt.Endpoint, key, buf.Bytes(), mw.FormDataContentType())
 	// The container is shared by every stratus on the machine and may be gone;
 	// start it again and resend rather than lose the recording. A timeout means
 	// speaches is up but slow, so resending would only double the wait.
 	var netErr net.Error
 	if err != nil && !(errors.As(err, &netErr) && netErr.Timeout()) && s.recoverSTT(r.Context(), stt.Endpoint) {
-		resp, err = s.postSTT(r.Context(), stt, buf.Bytes(), mw.FormDataContentType())
+		resp, err = s.postSTT(r.Context(), stt.Endpoint, key, buf.Bytes(), mw.FormDataContentType())
 	}
 	if err != nil {
 		jsonErr(w, http.StatusBadGateway, "STT endpoint unavailable: "+err.Error())
@@ -147,15 +154,15 @@ func (s *Server) handleSTTTranscribe(w http.ResponseWriter, r *http.Request) {
 	copyBody(w, resp.Body)
 }
 
-func (s *Server) postSTT(ctx context.Context, stt config.STTConfig, body []byte, contentType string) (*http.Response, error) {
+func (s *Server) postSTT(ctx context.Context, endpoint, key string, body []byte, contentType string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		stt.Endpoint+"/v1/audio/transcriptions", bytes.NewReader(body))
+		endpoint+"/v1/audio/transcriptions", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
-	if stt.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+stt.APIKey)
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	client := &http.Client{Timeout: 60 * time.Second}
 	return client.Do(req)

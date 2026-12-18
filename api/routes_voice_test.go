@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -103,8 +105,8 @@ func TestVoiceSpeech_Bounds(t *testing.T) {
 	})
 	t.Run("too long counts runes", func(t *testing.T) {
 		s := speechServer(t, up.URL)
-		if w := postSpeech(s, `{"text":"`+strings.Repeat("ž", 2001)+`"}`); w.Code != http.StatusBadRequest {
-			t.Errorf("2001 runes: expected 400, got %d", w.Code)
+		if w := postSpeech(s, `{"text":"`+strings.Repeat("ž", 1001)+`"}`); w.Code != http.StatusBadRequest {
+			t.Errorf("1001 runes: expected 400, got %d", w.Code)
 		}
 	})
 	t.Run("not configured", func(t *testing.T) {
@@ -126,15 +128,15 @@ func TestVoiceSpeech_Bounds(t *testing.T) {
 	})
 }
 
-func TestVoiceSpeech_AcceptsExactly2000Runes(t *testing.T) {
+func TestVoiceSpeech_AcceptsExactly1000Runes(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "audio/wav")
 		_, _ = w.Write([]byte("x"))
 	}))
 	defer up.Close()
 	s := speechServer(t, up.URL)
-	if w := postSpeech(s, `{"text":"`+strings.Repeat("ž", 2000)+`"}`); w.Code != http.StatusOK {
-		t.Errorf("2000 runes: expected 200, got %d (%s)", w.Code, w.Body.String())
+	if w := postSpeech(s, `{"text":"`+strings.Repeat("ž", 1000)+`"}`); w.Code != http.StatusOK {
+		t.Errorf("1000 runes: expected 200, got %d (%s)", w.Code, w.Body.String())
 	}
 }
 
@@ -193,5 +195,44 @@ func TestVoiceSpeech_OversizedAudioIsRejected(t *testing.T) {
 
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("expected 502 for audio over 20 MiB, got %d", w.Code)
+	}
+}
+
+func TestVoiceSpeech_KeyFromFile(t *testing.T) {
+	var gotAuth string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = w.Write([]byte("RIFF"))
+	}))
+	defer up.Close()
+	s := speechServer(t, up.URL)
+	s.cfg.Voice.TTSAPIKey = ""
+	s.cfg.Voice.TTSAPIKeyFile = filepath.Join(t.TempDir(), "tts.key")
+	if err := os.WriteFile(s.cfg.Voice.TTSAPIKeyFile, []byte("file-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if w := postSpeech(s, `{"text":"Ahoj"}`); w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", w.Code, w.Body.String())
+	}
+	if gotAuth != "Bearer file-key" {
+		t.Errorf("Authorization = %q, want Bearer file-key", gotAuth)
+	}
+}
+
+func TestVoiceSpeech_MissingKeyFileFailsWithoutCalling(t *testing.T) {
+	called := false
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
+	defer up.Close()
+	s := speechServer(t, up.URL)
+	s.cfg.Voice.TTSAPIKey = ""
+	s.cfg.Voice.TTSAPIKeyFile = filepath.Join(t.TempDir(), "missing.key")
+
+	if w := postSpeech(s, `{"text":"Ahoj"}`); w.Code != http.StatusBadGateway {
+		t.Errorf("expected 502, got %d (%s)", w.Code, w.Body.String())
+	}
+	if called {
+		t.Error("the speech endpoint was called without its key")
 	}
 }

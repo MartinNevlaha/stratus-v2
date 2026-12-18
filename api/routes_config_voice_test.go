@@ -396,3 +396,105 @@ func TestSTTProxy_UsesLiveConfigAndKey(t *testing.T) {
 		t.Errorf("model %q language %q, want live-model and cs", gotModel, gotLanguage)
 	}
 }
+
+func TestSTTTranscribe_KeyFromFile(t *testing.T) {
+	var gotAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"ahoj"}`))
+	}))
+	t.Cleanup(upstream.Close)
+	s := newConfigTestServer(t)
+	s.cfg.STT.Endpoint = upstream.URL
+	s.cfg.STT.APIKeyFile = filepath.Join(t.TempDir(), "stt.key")
+	if err := os.WriteFile(s.cfg.STT.APIKeyFile, []byte("stt-file-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	s.handleSTTTranscribe(w, sttRequest(t))
+
+	if w.Code != http.StatusOK || gotAuth != "Bearer stt-file-key" {
+		t.Errorf("transcribe = %d %s, Authorization = %q; want 200 and Bearer stt-file-key", w.Code, w.Body.String(), gotAuth)
+	}
+}
+
+func TestPutVoiceConfig_KeepsKeyFilesOnTheSameServer(t *testing.T) {
+	s := newConfigTestServer(t)
+	var body map[string]any
+	if err := json.Unmarshal([]byte(validVoiceBody), &body); err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.STT.Endpoint = section(body, "stt")["endpoint"].(string)
+	s.cfg.STT.APIKeyFile = "~/.config/sola-voice/stt.key"
+	s.cfg.Voice.TTSEndpoint = section(body, "tts")["endpoint"].(string)
+	s.cfg.Voice.TTSAPIKeyFile = "~/.config/sola-voice/tts.key"
+
+	// The window sends no api_key when the user leaves the key alone.
+	w := putVoiceConfig(s, voiceBody(t, func(b map[string]any) {
+		delete(section(b, "stt"), "api_key")
+		delete(section(b, "tts"), "api_key")
+	}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", w.Code, w.Body.String())
+	}
+	if s.cfg.STT.APIKeyFile != "~/.config/sola-voice/stt.key" || s.cfg.Voice.TTSAPIKeyFile != "~/.config/sola-voice/tts.key" {
+		t.Errorf("key files after PUT = %q, %q", s.cfg.STT.APIKeyFile, s.cfg.Voice.TTSAPIKeyFile)
+	}
+	var got struct {
+		STT struct {
+			HasKey bool `json:"has_key"`
+		} `json:"stt"`
+		TTS struct {
+			HasKey bool `json:"has_key"`
+		} `json:"tts"`
+	}
+	if err := json.Unmarshal(getVoiceConfig(s).Body.Bytes(), &got); err != nil || !got.STT.HasKey || !got.TTS.HasKey {
+		t.Errorf("GET has_key = %+v, %v; want both true", got, err)
+	}
+}
+
+func TestSTTTranscribe_MissingKeyFileFailsWithoutCalling(t *testing.T) {
+	called := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
+	t.Cleanup(upstream.Close)
+	s := newConfigTestServer(t)
+	s.cfg.STT.Endpoint = upstream.URL
+	s.cfg.STT.APIKeyFile = filepath.Join(t.TempDir(), "missing.key")
+	restarted := false
+	s.sttStart = func() bool { restarted = true; return true }
+
+	w := httptest.NewRecorder()
+	s.handleSTTTranscribe(w, sttRequest(t))
+
+	if w.Code != http.StatusInternalServerError || called || restarted {
+		t.Errorf("transcribe = %d %s, endpoint called %v, STT restarted %v; want 500 and neither", w.Code, w.Body.String(), called, restarted)
+	}
+}
+
+func TestPutVoiceConfig_ExplicitKeyOrAnotherServerDropsKeyFile(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(stt map[string]any)
+	}{
+		{"an explicit key", func(stt map[string]any) { stt["api_key"] = "inline" }},
+		{"another server", func(stt map[string]any) { delete(stt, "api_key"); stt["endpoint"] = "http://other.example.com:8013" }},
+	}
+	for _, c := range cases {
+		s := newConfigTestServer(t)
+		var body map[string]any
+		if err := json.Unmarshal([]byte(validVoiceBody), &body); err != nil {
+			t.Fatal(err)
+		}
+		s.cfg.STT.Endpoint = section(body, "stt")["endpoint"].(string)
+		s.cfg.STT.APIKeyFile = "~/.config/sola-voice/stt.key"
+
+		if w := putVoiceConfig(s, voiceBody(t, func(b map[string]any) { c.edit(section(b, "stt")) })); w.Code != http.StatusOK {
+			t.Fatalf("%s: PUT = %d %s", c.name, w.Code, w.Body.String())
+		}
+		if s.cfg.STT.APIKeyFile != "" {
+			t.Errorf("%s: key file after PUT = %q, want it dropped", c.name, s.cfg.STT.APIKeyFile)
+		}
+	}
+}
