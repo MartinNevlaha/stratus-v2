@@ -63,7 +63,8 @@ func TestSTTRunArgs_RestartsUnlessStopped(t *testing.T) {
 }
 
 // The shared container starts only when the transcription or the speech endpoint points at
-// it; after a start the speech model is installed too when the speech endpoint is local.
+// it; after a start only the models of the endpoints that point at it are installed, so
+// whisper is not downloaded when only speech is local.
 func TestServe_StartsContainerOnlyForLocalEndpoint(t *testing.T) {
 	const local, remote = "http://localhost:8011", "https://speech.example.com"
 	for _, tc := range []struct {
@@ -73,9 +74,9 @@ func TestServe_StartsContainerOnlyForLocalEndpoint(t *testing.T) {
 		wantInstalls   []string
 	}{
 		{"both remote", remote, remote, true, 0, nil},
-		{"transcription local", local, remote, true, 1, nil},
+		{"transcription local", local, remote, true, 1, []string{"whisper-model"}},
 		{"speech local", remote, local, true, 1, []string{"piper-model"}},
-		{"both local", local, "http://127.0.0.1:8011", true, 1, []string{"piper-model"}},
+		{"both local", local, "http://127.0.0.1:8011", true, 1, []string{"whisper-model", "piper-model"}},
 		{"start failed", local, local, false, 1, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,6 +97,43 @@ func TestServe_StartsContainerOnlyForLocalEndpoint(t *testing.T) {
 				if m != "whisper-model" {
 					t.Errorf("starter got model %q, want the transcription model", m)
 				}
+			}
+			if !slices.Equal(installs, tc.wantInstalls) {
+				t.Errorf("installed %v, want %v", installs, tc.wantInstalls)
+			}
+		})
+	}
+}
+
+// A transcription that finds the endpoint down starts the container again only when the
+// transcription endpoint points at it, and then installs the model of each local endpoint.
+func TestServe_RecoveryStartsOnlyForLocalTranscription(t *testing.T) {
+	const local, remote = "http://localhost:8011", "https://speech.example.com"
+	for _, tc := range []struct {
+		name, stt, tts string
+		started        bool // what the starter reports
+		want           bool
+		wantStarts     int
+		wantInstalls   []string
+	}{
+		{"transcription remote, speech local", remote, local, true, false, 0, nil},
+		{"transcription local", local, remote, true, true, 1, []string{"whisper-model"}},
+		{"both local", local, local, true, true, 1, []string{"whisper-model", "piper-model"}},
+		{"start failed", local, local, false, false, 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.STT.Endpoint, cfg.STT.Model = tc.stt, "whisper-model"
+			cfg.Voice.TTSEndpoint, cfg.Voice.TTSModel = tc.tts, "piper-model"
+			starts := 0
+			var installs []string
+
+			got := recoverLocalSTT(cfg,
+				func(string) bool { starts++; return tc.started },
+				func(model string) { installs = append(installs, model) })
+
+			if got != tc.want || starts != tc.wantStarts {
+				t.Errorf("recover = %t with %d starts, want %t with %d", got, starts, tc.want, tc.wantStarts)
 			}
 			if !slices.Equal(installs, tc.wantInstalls) {
 				t.Errorf("installed %v, want %v", installs, tc.wantInstalls)

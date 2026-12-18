@@ -50,6 +50,7 @@ func (s *Server) handleGetVoiceConfig(w http.ResponseWriter, r *http.Request) {
 // A key is write-only: absent keeps the stored one while its endpoint stays on the same
 // scheme, host and port (another server drops it), "" clears it, any other value replaces it.
 // A trailing "/" of an endpoint is trimmed, since the proxies append "/v1/...".
+// A model the shared local container must now serve is installed there in the background.
 func (s *Server) handlePutVoiceConfig(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		STT struct {
@@ -86,6 +87,7 @@ func (s *Server) handlePutVoiceConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var out voiceSettings
+	var install []string // models the shared local container must now serve
 	err := config.WithWriteLock(func() error {
 		if in.STT.APIKey == nil && sameServer(stt.Endpoint, s.cfg.STT.Endpoint) {
 			stt.APIKey = s.cfg.STT.APIKey
@@ -100,6 +102,12 @@ func (s *Server) handlePutVoiceConfig(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out = voiceSettingsOf(stt, voice)
+		if newLocalModel(prevSTT.Endpoint, prevSTT.Model, stt.Endpoint, stt.Model) {
+			install = append(install, stt.Model)
+		}
+		if newLocalModel(prevVoice.TTSEndpoint, prevVoice.TTSModel, voice.TTSEndpoint, voice.TTSModel) {
+			install = append(install, voice.TTSModel)
+		}
 		return nil
 	})
 	if err != nil {
@@ -107,7 +115,19 @@ func (s *Server) handlePutVoiceConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.modelInstall != nil {
+		for _, model := range install {
+			s.modelInstall(model)
+		}
+	}
 	json200(w, out)
+}
+
+// newLocalModel reports whether an endpoint saved with model points at the shared local
+// container while it did not before or served another model there; the container downloads
+// a model only when asked to install it.
+func newLocalModel(prevEndpoint, prevModel, endpoint, model string) bool {
+	return config.PointsAtLocalSTT(endpoint) && (model != prevModel || !config.PointsAtLocalSTT(prevEndpoint))
 }
 
 // sameServer reports whether two endpoints have the same scheme, host and port, so a stored

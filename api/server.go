@@ -73,10 +73,11 @@ type Server struct {
 	usageReadsMu sync.Mutex
 	usageReads   map[string]usageReadState
 
-	sttEndpoint   string      // used only when cfg is nil; the STT proxy reads cfg.STT per request
-	sttModel      string      // used only when cfg is nil
-	sttStart      func() bool // starts the shared STT container; nil disables recovery
-	sttStartMu    sync.Mutex  // one recovery at a time
+	sttEndpoint   string             // used only when cfg is nil; the STT proxy reads cfg.STT per request
+	sttModel      string             // used only when cfg is nil
+	sttStart      func() bool        // starts the shared STT container; nil disables recovery
+	sttStartMu    sync.Mutex         // one recovery at a time
+	modelInstall  func(model string) // installs a model in the shared local container; nil installs nothing
 	staticFiles   fs.FS
 	version       string
 	syncedVersion string         // version when assets were last refreshed to disk
@@ -221,6 +222,12 @@ func (s *Server) SetWikiHost(h *wikihost.Host) {
 // false (nothing to start) fails the transcription at once.
 func (s *Server) SetSTTStarter(start func() bool) {
 	s.sttStart = start
+}
+
+// SetModelInstaller sets how a model newly chosen in Settings for an endpoint that points at
+// the shared local container is installed there; install must not block.
+func (s *Server) SetModelInstaller(install func(model string)) {
+	s.modelInstall = install
 }
 
 // SetLLMClient injects the shared LLM client used for wiki link suggestions.

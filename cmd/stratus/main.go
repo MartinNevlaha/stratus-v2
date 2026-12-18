@@ -312,15 +312,18 @@ func cmdServe() {
 	// Start the STT container (best-effort) when an endpoint points at it. It is
 	// shared by every stratus on the machine, so no instance stops it; a
 	// transcription that finds it down starts it again. The starter reads the
-	// live config: Settings can change the endpoint while the server runs.
-	startLocalSTT(cfg, sttStart, func(model string) { go sttInstallModel(sttHost, model) })
+	// live config: Settings can change the endpoint while the server runs, and
+	// a model chosen there is installed in the container at once.
+	installModel := func(model string) { go sttInstallModel(sttHost, model) }
+	startLocalSTT(cfg, sttStart, installModel)
+	srv.SetModelInstaller(installModel)
 	srv.SetSTTStarter(func() bool {
-		var stt config.STTConfig
+		var live config.Config
 		_ = config.WithWriteLock(func() error {
-			stt = cfg.STT
+			live.STT, live.Voice = cfg.STT, cfg.Voice
 			return nil
 		})
-		return config.PointsAtLocalSTT(stt.Endpoint) && sttStart(stt.Model)
+		return recoverLocalSTT(live, sttStart, installModel)
 	})
 
 	// Handle SIGINT/SIGTERM for graceful shutdown.
@@ -394,16 +397,30 @@ func listenAutoPort(port int) (net.Listener, int, error) {
 }
 
 // startLocalSTT starts the shared container through start only when the transcription or the
-// speech endpoint points at it; after a start it installs the speech model through
-// installSpeech too when the speech endpoint is local.
-func startLocalSTT(cfg config.Config, start func(model string) bool, installSpeech func(model string)) {
+// speech endpoint points at it; after a start it installs through install the model of each
+// endpoint that does. It reports whether the container is starting or running.
+func startLocalSTT(cfg config.Config, start func(model string) bool, install func(model string)) bool {
+	sttLocal := config.PointsAtLocalSTT(cfg.STT.Endpoint)
 	speechLocal := config.PointsAtLocalSTT(cfg.Voice.TTSEndpoint)
-	if !config.PointsAtLocalSTT(cfg.STT.Endpoint) && !speechLocal {
-		return
+	if !sttLocal && !speechLocal {
+		return false
 	}
-	if start(cfg.STT.Model) && speechLocal {
-		installSpeech(cfg.Voice.TTSModel)
+	if !start(cfg.STT.Model) {
+		return false
 	}
+	if sttLocal {
+		install(cfg.STT.Model)
+	}
+	if speechLocal {
+		install(cfg.Voice.TTSModel)
+	}
+	return true
+}
+
+// recoverLocalSTT starts the shared container again for a transcription that found it down,
+// only when the transcription endpoint points at it; see startLocalSTT.
+func recoverLocalSTT(cfg config.Config, start func(model string) bool, install func(model string)) bool {
+	return config.PointsAtLocalSTT(cfg.STT.Endpoint) && startLocalSTT(cfg, start, install)
 }
 
 // sttStart starts the speaches STT container unless it is already running. It
@@ -419,10 +436,6 @@ func sttStart(model string) bool {
 	switch strings.TrimSpace(string(out)) {
 	case "true":
 		log.Printf("STT: container %q already running", sttContainerName)
-		// Ensure the model is installed even if the container was started by a
-		// prior run that died mid-install. sttInstallModel treats 409 Conflict as
-		// success (line 380), so this is idempotent for already-installed models.
-		go sttInstallModel(sttHost, model)
 		return true
 	case "false":
 		// Stale stopped container — remove so we can recreate with current config.
@@ -435,11 +448,6 @@ func sttStart(model string) bool {
 		return false
 	}
 	log.Printf("STT: container started (model: %s, gpu: %t)", model, gpu)
-
-	// Install the model in speaches in the background — speaches tracks
-	// installed models separately from the HuggingFace file cache.
-	// POST /v1/models/{id} triggers download; subsequent calls are no-ops.
-	go sttInstallModel(sttHost, model)
 	return true
 }
 
@@ -475,6 +483,8 @@ func normalizeSTTModel(model string) string {
 }
 
 // sttInstallModel waits for the speaches health endpoint then installs the model.
+// speaches tracks installed models apart from the HuggingFace file cache and
+// downloads one only when asked; installing an installed model is a no-op.
 func sttInstallModel(host, model string) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	// Wait up to 30s for the container to be healthy.

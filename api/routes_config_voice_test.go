@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -280,6 +281,54 @@ func TestVoiceConfig_PutDropsKeyWhenHostChanges(t *testing.T) {
 			}
 			if got.STT.HasKey != (tc.wantSTTKey != "") || got.TTS.HasKey != (tc.wantTTSKey != "") {
 				t.Errorf("answer has_key stt %t tts %t, want %t and %t", got.STT.HasKey, got.TTS.HasKey, tc.wantSTTKey != "", tc.wantTTSKey != "")
+			}
+		})
+	}
+}
+
+// The local container downloads a model only when asked, so a PUT that changes the model of an
+// endpoint pointing at it, or moves an endpoint onto it, installs that model. A remote endpoint,
+// an unchanged model or a rejected PUT installs nothing.
+func TestVoiceConfig_PutInstallsChangedLocalModels(t *testing.T) {
+	const local, remote = "http://localhost:8011", "https://speech.example.com"
+	cases := []struct {
+		name               string
+		prevSTT, prevTTS   string // stored endpoints before the PUT
+		stt, tts           string // endpoints in the PUT
+		sttModel, ttsModel string // models in the PUT
+		badBody            bool
+		want               []string
+	}{
+		{"unchanged models", local, local, local, local, "whisper", "piper", false, nil},
+		{"changed local transcription model", local, local, local, local, "whisper-2", "piper", false, []string{"whisper-2"}},
+		{"changed local speech model", local, local, local, "http://127.0.0.1:8011", "whisper", "piper-2", false, []string{"piper-2"}},
+		{"both changed", local, local, local, local, "whisper-2", "piper-2", false, []string{"whisper-2", "piper-2"}},
+		{"changed remote models", remote, remote, remote, remote, "whisper-2", "piper-2", false, nil},
+		{"speech endpoint became local", local, remote, local, local, "whisper", "piper", false, []string{"piper"}},
+		{"transcription endpoint became local", remote, remote, local, remote, "whisper", "piper", false, []string{"whisper"}},
+		{"rejected put", local, local, local, local, "whisper-2", "piper-2", true, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newConfigTestServer(t)
+			s.cfg.STT.Endpoint, s.cfg.STT.Model = tc.prevSTT, "whisper"
+			s.cfg.Voice.TTSEndpoint, s.cfg.Voice.TTSModel = tc.prevTTS, "piper"
+			var installed []string
+			s.SetModelInstaller(func(model string) { installed = append(installed, model) })
+
+			w := putVoiceConfig(s, voiceBody(t, func(b map[string]any) {
+				section(b, "stt")["endpoint"], section(b, "stt")["model"] = tc.stt, tc.sttModel
+				section(b, "tts")["endpoint"], section(b, "tts")["model"] = tc.tts, tc.ttsModel
+				if tc.badBody {
+					b["silence_ms"] = 1
+				}
+			}))
+
+			if wantCode := map[bool]int{false: http.StatusOK, true: http.StatusBadRequest}[tc.badBody]; w.Code != wantCode {
+				t.Fatalf("put = %d %s, want %d", w.Code, w.Body.String(), wantCode)
+			}
+			if !slices.Equal(installed, tc.want) {
+				t.Errorf("installed %v, want %v", installed, tc.want)
 			}
 		})
 	}
