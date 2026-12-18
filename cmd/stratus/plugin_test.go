@@ -124,3 +124,37 @@ func TestWriteAssetsTo_KeepsSomeoneElsesFile(t *testing.T) {
 		t.Fatalf("skipped = %v, want mods/mdview/LICENSE", res.skipped)
 	}
 }
+
+func TestInactiveRulesNote_NamesMissingGuards(t *testing.T) {
+	root := t.TempDir()
+	initClaudeCode(root, map[string]string{})
+	if note := inactiveRulesNote(root); note != "" {
+		t.Fatalf("shipped hooks.json: note = %q, want none", note)
+	}
+	hooksJSON := filepath.Join(root, ".claude", "skills", "stratus", "hooks", "hooks.json")
+	write := func(content string) {
+		if err := os.WriteFile(hooksJSON, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const file = ".claude/skills/stratus/hooks/hooks.json"
+	for content, want := range map[string]string{
+		`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"stratus hook phase_guard"}]}]}}`: "note: " + file +
+			" does not register agent_guard and release_guard, so rules 1 and 3 are not active until that file is updated or reset.",
+		`{"hooks":{"PreToolUse":[{"matcher":"Agent|Task","hooks":[{"type":"command","command":"stratus hook agent_guard"}]}]}}`: "note: " + file +
+			" does not register release_guard, so rule 3 is not active until that file is updated or reset.",
+		`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"stratus hook release_guard"}]}]}}`: "note: " + file +
+			" does not register agent_guard, so rule 1 is not active until that file is updated or reset.",
+	} {
+		write(content)
+		if note := inactiveRulesNote(root); note != want {
+			t.Errorf("hooks.json %s:\nnote = %q\nwant %q", content, note, want)
+		}
+	}
+	if err := os.Remove(hooksJSON); err != nil {
+		t.Fatal(err)
+	}
+	if note := inactiveRulesNote(root); !strings.Contains(note, "rules 1 and 3 are not active") {
+		t.Errorf("no hooks.json: note = %q, want rules 1 and 3 named", note)
+	}
+}

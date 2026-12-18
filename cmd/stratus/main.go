@@ -662,6 +662,10 @@ func cmdInit() {
 	}
 
 	printInitSummary()
+	if note := inactiveRulesNote(wd); note != "" {
+		fmt.Println()
+		fmt.Println(note)
+	}
 }
 
 // initClaudeCode writes all Claude Code integration files: .mcp.json,
@@ -855,6 +859,28 @@ func writeAssetsFS(
 // project's .claude/skills once the folder is trusted, with no registration in settings.
 const pluginDir = ".claude/skills/stratus"
 
+// inactiveRulesNote is one line naming the rules the installed stratus plugin's hooks.json
+// leaves off because it does not register their guard (a customized copy that refresh
+// skipped, for example); "" when it registers them all.
+func inactiveRulesNote(projectRoot string) string {
+	rel := pluginDir + "/hooks/hooks.json"
+	data, _ := os.ReadFile(filepath.Join(projectRoot, rel)) // a missing file registers nothing
+	var guards, rules []string
+	for _, g := range []struct{ hook, rule string }{{"agent_guard", "1"}, {"release_guard", "3"}} {
+		if !strings.Contains(string(data), "stratus hook "+g.hook) {
+			guards, rules = append(guards, g.hook), append(rules, g.rule)
+		}
+	}
+	switch len(rules) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("note: %s does not register %s, so rule %s is not active until that file is updated or reset.", rel, guards[0], rules[0])
+	}
+	return fmt.Sprintf("note: %s does not register %s, so rules %s are not active until that file is updated or reset.",
+		rel, strings.Join(guards, " and "), strings.Join(rules, " and "))
+}
+
 // cmdUpdate updates the stratus binary via `go install`, then re-execs the new
 // binary with `stratus refresh` to update project files from the latest embedded content.
 func cmdUpdate() {
@@ -963,6 +989,9 @@ func cmdRefresh() {
 		fmt.Println("Run /sync-stratus to review the new asset versions.")
 	} else {
 		fmt.Println("stratus refreshed — agents, skills, rules, mods, and hooks updated to latest version.")
+	}
+	if note := inactiveRulesNote(wd); note != "" {
+		fmt.Println(note)
 	}
 }
 
