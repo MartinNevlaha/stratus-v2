@@ -15,7 +15,8 @@ import (
 // SessionStart registers the session with Stratus and tells it how Stratus flows work and
 // which running flow it takes part in, and gives it the role agents with their model and
 // effort, so a new, resumed, cleared or compacted session knows where the work stands. A
-// session other than the Koordinátor also learns who carries out an approved plan.
+// session other than the Koordinátor also learns who carries out an approved plan; the
+// Koordinátor learns the flow it carries out instead of how to start and approve flows.
 // Fail-open: an unreachable API adds no flow line, falls back to the default roles table
 // and blocks nothing.
 func SessionStart(event HookEvent) Decision {
@@ -25,11 +26,14 @@ func SessionStart(event HookEvent) Decision {
 	if notice := mcpDisabledNotice(candidateProjectDirs(event)); notice != "" {
 		parts = append(parts, notice)
 	}
+	var flowText string
 	rolesText := rolesContext()
-	if os.Getenv("STRATUS_ROLE") != coordinatorRole {
-		rolesText += "\n" + roles.LeadNote
+	if os.Getenv("STRATUS_ROLE") == coordinatorRole {
+		flowText = coordinatorFlowContext()
+	} else {
+		flowText, rolesText = flowContext(event), rolesText+"\n"+roles.LeadNote
 	}
-	parts = append(parts, flowContext(event), rolesText)
+	parts = append(parts, flowText, rolesText)
 	if comms := commsContext(event); comms != "" {
 		parts = append(parts, comms)
 	}

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +38,53 @@ func flowContext(e HookEvent) string {
 		return flowInstruction
 	}
 	return flowInstruction + "\n" + runningFlowLine(f)
+}
+
+// coordinatorFlowContext is the flow line of a Koordinátor session in place of the flow
+// instruction: the flow it carries out (STRATUS_FLOW_ID) with its plan and progress. Its plan
+// is approved already, so the line holds nothing about starting or approving a flow. It reads
+// the flow by id, because the session may not have joined it yet. Fail-open: when the API
+// cannot tell, the line names the flow id alone.
+func coordinatorFlowContext() string {
+	const tail = " Postup Stratus číta zo záznamu SDD."
+	id := os.Getenv("STRATUS_FLOW_ID")
+	if id == "" {
+		return "Stratus flow: realizuješ schválený plán." + tail
+	}
+	f, err := flowByID(id)
+	if err != nil {
+		return "Stratus flow: realizuješ schválený plán flow " + id + "." + tail
+	}
+	line := fmt.Sprintf("Stratus flow: realizuješ schválený plán flow „%s“ (%s)", f.Title, f.ID)
+	var plan []string
+	if f.PlanRel != "" {
+		plan = append(plan, f.PlanRel)
+	}
+	if len(f.Tasks) > 0 {
+		plan = append(plan, fmt.Sprintf("hotové úlohy %d/%d", f.DoneTasks(), len(f.Tasks)))
+	}
+	if len(plan) > 0 {
+		line += ": " + strings.Join(plan, ", ")
+	}
+	return line + "." + tail
+}
+
+// flowByID reads one flow from the API.
+func flowByID(id string) (*flow.Flow, error) {
+	client := &http.Client{Timeout: time.Second}
+	resp, err := client.Get("http://localhost:" + getPort() + "/api/flows/" + url.PathEscape(id))
+	if err != nil {
+		return nil, fmt.Errorf("get flow %s: %w", id, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("get flow %s: status %d", id, resp.StatusCode)
+	}
+	var f flow.Flow
+	if err := json.NewDecoder(resp.Body).Decode(&f); err != nil {
+		return nil, fmt.Errorf("decode flow %s: %w", id, err)
+	}
+	return &f, nil
 }
 
 // rolesFetchTimeout is longer than the flow lookup: the first GET /api/roles of a server

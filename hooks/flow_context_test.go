@@ -145,3 +145,44 @@ func TestRunningFlowLine_ApprovalState(t *testing.T) {
 		t.Errorf("a flow without a plan mentions approval: %q", got)
 	}
 }
+
+// startFlowAPI serves GET /api/flows/{id} for one flow.
+func startFlowAPI(t *testing.T, f map[string]any) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/flows/"+f["id"].(string) {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(f)
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+}
+
+func TestCoordinatorFlowContext(t *testing.T) {
+	const tail = " Postup Stratus číta zo záznamu SDD."
+	t.Setenv("STRATUS_FLOW_ID", "flow-dark-mode")
+	startFlowAPI(t, runningFlows[1])
+	want := "Stratus flow: realizuješ schválený plán flow „Dark mode“ (flow-dark-mode): " +
+		"docs/superpowers/plans/2026-12-17-dark-mode.md, hotové úlohy 1/3." + tail
+	if got := coordinatorFlowContext(); got != want {
+		t.Errorf("coordinatorFlowContext =\n%s\nwant\n%s", got, want)
+	}
+
+	startFlowAPI(t, map[string]any{"id": "flow-dark-mode", "title": "Bare", "status": "running"})
+	if got, want := coordinatorFlowContext(), "Stratus flow: realizuješ schválený plán flow „Bare“ (flow-dark-mode)."+tail; got != want {
+		t.Errorf("a flow without plan or tasks: got %q, want %q", got, want)
+	}
+
+	t.Setenv("STRATUS_PORT", "1")
+	if got, want := coordinatorFlowContext(), "Stratus flow: realizuješ schválený plán flow flow-dark-mode."+tail; got != want {
+		t.Errorf("API down: got %q, want %q", got, want)
+	}
+	t.Setenv("STRATUS_FLOW_ID", "")
+	if got, want := coordinatorFlowContext(), "Stratus flow: realizuješ schválený plán."+tail; got != want {
+		t.Errorf("no flow id: got %q, want %q", got, want)
+	}
+}

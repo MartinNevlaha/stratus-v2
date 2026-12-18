@@ -131,6 +131,25 @@ func TestSessionStart_LeadNoteOnlyOutsideCoordinator(t *testing.T) {
 	}
 }
 
+// A Koordinátor session gets the flow it carries out, not Vedenie's instruction to start and
+// approve flows; it does not depend on having joined the flow yet.
+func TestSessionStart_CoordinatorGetsItsFlowNotTheFlowInstruction(t *testing.T) {
+	t.Setenv("STRATUS_ROLE", "coordinator")
+	t.Setenv("STRATUS_FLOW_ID", "flow-dark-mode")
+	startFlowAPI(t, runningFlows[1])
+
+	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "c1", Cwd: t.TempDir()})
+
+	if !decision.Continue || !strings.Contains(decision.Context, "Stratus flow: realizuješ schválený plán flow „Dark mode“ (flow-dark-mode)") {
+		t.Fatalf("context lacks the coordinator's flow line: %q", decision.Context)
+	}
+	for _, gone := range []string{wantFlowInstruction, "flow_start", "flow_approve", "Your running flow"} {
+		if strings.Contains(decision.Context, gone) {
+			t.Errorf("a Koordinátor session gets %q: %q", gone, decision.Context)
+		}
+	}
+}
+
 func TestWriteContext_UsesHookSpecificOutput(t *testing.T) {
 	var out bytes.Buffer
 	writeContext(&out, "SessionStart", "Active Stratus workflows: spec-x")
