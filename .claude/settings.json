@@ -1,9 +1,9 @@
 {
-  "statusLine": {
-    "type": "command",
-    "command": "bash -c 'input=$(cat); echo \"$input\" | stratus statusline'"
-  },
   "enabledPlugins": {
     "superpowers@claude-plugins-official": true
+  },
+  "statusLine": {
+    "command": "bash -c 'input=$(cat); echo \"$input\" | stratus statusline'",
+    "type": "command"
   }
 }
