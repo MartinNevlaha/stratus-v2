@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { uploadTerminalFile } from './api'
+import { speak, uploadTerminalFile } from './api'
 
 describe('uploadTerminalFile', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -29,5 +29,25 @@ describe('uploadTerminalFile', () => {
     Object.defineProperty(edge, 'size', { value: 100 * 1024 * 1024 })
     await expect(uploadTerminalFile(edge, 'f')).resolves.toEqual({ path: '/p', filename: 'f' })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('speak', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('should post the text and resolve the audio bytes', async () => {
+    const audio = new Uint8Array([1, 2, 3]).buffer
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, arrayBuffer: async () => audio })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(speak('Ahoj')).resolves.toBe(audio)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/voice/speech')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body)).toEqual({ text: 'Ahoj' })
+  })
+
+  it('should reject with an Error when the response is not OK', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 502 }))
+    await expect(speak('Ahoj')).rejects.toThrow('Speech error: 502')
   })
 })

@@ -344,6 +344,7 @@ func (s *Server) Handler() http.Handler {
 	// STT
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)
 	mux.HandleFunc("GET /api/stt/status", s.handleSTTStatus)
+	mux.HandleFunc("POST /api/voice/speech", s.handleVoiceSpeech)
 
 	// Agents
 	mux.HandleFunc("GET /api/agents", s.handleListAgents)

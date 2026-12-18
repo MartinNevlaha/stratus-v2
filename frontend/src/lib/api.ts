@@ -221,6 +221,17 @@ export async function transcribeAudio(blob: Blob, filename = 'recording.wav'): P
   return res.json()
 }
 
+// Speech: the server reads the text aloud through the configured endpoint and answers audio bytes.
+export async function speak(text: string): Promise<ArrayBuffer> {
+  const res = await fetch(BASE + '/voice/speech', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  })
+  if (!res.ok) throw new Error(`Speech error: ${res.status}`)
+  return res.arrayBuffer()
+}
+
 // Terminal file upload (any type; the server answers the stored absolute path)
 export async function uploadTerminalFile(file: Blob, filename: string): Promise<{ path: string; filename: string }> {
   // The server refuses it too, but only after reading 100 MiB, and then closes the connection.

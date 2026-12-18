@@ -1,0 +1,121 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/MartinNevlaha/stratus-v2/config"
+)
+
+const (
+	maxSpeechRunes   = 2000
+	maxSpeechReqBody = 256 << 10
+	maxSpeechAudio   = 20 << 20
+	speechTimeout    = 60 * time.Second
+)
+
+// speechSettings returns the speech settings as they are now, read while no config save runs.
+func (s *Server) speechSettings() config.VoiceConfig {
+	var voice config.VoiceConfig
+	if s.cfg == nil {
+		return voice
+	}
+	_ = config.WithWriteLock(func() error {
+		voice = s.cfg.Voice
+		return nil
+	})
+	return voice
+}
+
+// POST /api/voice/speech — reads text aloud through the configured OpenAI-compatible
+// speech endpoint. Body: {"text"}. Answers the endpoint's audio bytes and content type; the
+// key stays on the server and appears in no answer.
+func (s *Server) handleVoiceSpeech(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Text string `json:"text"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSpeechReqBody)
+	if err := decodeBody(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		jsonErr(w, http.StatusBadRequest, "text is required")
+		return
+	}
+	if utf8.RuneCountInString(in.Text) > maxSpeechRunes {
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("text is longer than %d characters", maxSpeechRunes))
+		return
+	}
+	voice := s.speechSettings()
+	if voice.TTSEndpoint == "" || voice.TTSModel == "" || voice.TTSVoice == "" {
+		jsonErr(w, http.StatusServiceUnavailable, "Hlas nie je nastavený.")
+		return
+	}
+
+	audio, contentType, status, err := s.postSpeech(r.Context(), voice, in.Text)
+	if err != nil {
+		// The error text of a failed request names the URL, never the key; it still is not
+		// passed on, since the endpoint's own words are of no use to the user.
+		jsonErr(w, http.StatusBadGateway, "Hlas sa nepodarilo vytvoriť.")
+		return
+	}
+	if status != http.StatusOK {
+		jsonErr(w, http.StatusBadGateway, fmt.Sprintf("Hlas sa nepodarilo vytvoriť (%d).", status))
+		return
+	}
+	if contentType == "" {
+		contentType = "audio/wav"
+	}
+	w.Header().Set("Content-Type", contentType)
+	_, _ = w.Write(audio)
+}
+
+var errSpeechTooLarge = errors.New("speech audio exceeds the size limit")
+
+// postSpeech asks the endpoint for wav audio of text. It returns the audio, its content type
+// and the endpoint's status; the audio is only read when the status is 200.
+func (s *Server) postSpeech(ctx context.Context, voice config.VoiceConfig, text string) ([]byte, string, int, error) {
+	payload, err := json.Marshal(map[string]string{
+		"model":           voice.TTSModel,
+		"voice":           voice.TTSVoice,
+		"input":           text,
+		"response_format": "wav",
+	})
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("encode speech request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		strings.TrimRight(voice.TTSEndpoint, "/")+"/v1/audio/speech", bytes.NewReader(payload))
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("build speech request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if voice.TTSAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+voice.TTSAPIKey)
+	}
+	resp, err := (&http.Client{Timeout: speechTimeout}).Do(req)
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("speech request: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", resp.StatusCode, nil
+	}
+	audio, err := io.ReadAll(io.LimitReader(resp.Body, maxSpeechAudio+1))
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("read speech audio: %w", err)
+	}
+	if len(audio) > maxSpeechAudio {
+		return nil, "", 0, errSpeechTooLarge
+	}
+	return audio, resp.Header.Get("Content-Type"), resp.StatusCode, nil
+}
