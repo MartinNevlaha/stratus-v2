@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/planusage"
 )
 
 // usageTestServer is a flow server that also serves GET /api/usage.
@@ -111,5 +113,39 @@ func TestUsage_DaysBounds400(t *testing.T) {
 		if w := doFlow(h, "GET", "/api/usage?days="+days, ""); w.Code != http.StatusOK {
 			t.Errorf("days=%s = %d %s, want 200", days, w.Code, w.Body.String())
 		}
+	}
+}
+
+// planUsageTestServer serves GET /api/plan-usage from a fresh data dir.
+func planUsageTestServer(t *testing.T) (string, http.Handler) {
+	t.Helper()
+	s, _ := flowTestServer(t)
+	s.cfg = &config.Config{DataDir: t.TempDir()}
+	mux := http.NewServeMux()
+	s.registerUsageRoutes(mux)
+	return s.cfg.DataDir, mux
+}
+
+func TestPlanUsage_ReturnsSavedWindows(t *testing.T) {
+	dir, h := planUsageTestServer(t)
+	saved := planusage.Usage{
+		FiveHour:  &planusage.Window{UsedPercentage: 42.5, ResetsAt: 1797590000},
+		UpdatedAt: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC),
+	}
+	if err := planusage.Save(dir, saved); err != nil {
+		t.Fatal(err)
+	}
+	w := doFlow(h, "GET", "/api/plan-usage", "")
+	want := `{"five_hour":{"used_percentage":42.5,"resets_at":1797590000},"seven_day":null,"updated_at":"2026-12-18T09:00:00Z"}`
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
+		t.Errorf("plan usage = %d %s, want %s", w.Code, w.Body.String(), want)
+	}
+}
+
+func TestPlanUsage_NoFileIsNulls(t *testing.T) {
+	_, h := planUsageTestServer(t)
+	w := doFlow(h, "GET", "/api/plan-usage", "")
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"five_hour":null,"seven_day":null,"updated_at":null}` {
+		t.Errorf("plan usage without a file = %d %s", w.Code, w.Body.String())
 	}
 }

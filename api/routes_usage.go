@@ -11,6 +11,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/planusage"
 )
 
 // defaultUsageDays is the window GET /api/usage sums over when days is not given;
@@ -37,6 +38,29 @@ type sessionUsage struct {
 
 func (s *Server) registerUsageRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/usage", s.handleUsage)
+	mux.HandleFunc("GET /api/plan-usage", s.handlePlanUsage)
+}
+
+// planUsageResponse is the plan's limit windows; a field is null when there is no figure.
+type planUsageResponse struct {
+	FiveHour  *planusage.Window `json:"five_hour"`
+	SevenDay  *planusage.Window `json:"seven_day"`
+	UpdatedAt *time.Time        `json:"updated_at"`
+}
+
+// handlePlanUsage returns the subscription's limit windows the status line saved last.
+func (s *Server) handlePlanUsage(w http.ResponseWriter, r *http.Request) {
+	u, err := planusage.Load(s.cfg.DataDir)
+	if err != nil {
+		log.Printf("plan usage: %v", err)
+		jsonErr(w, http.StatusInternalServerError, "read plan usage failed")
+		return
+	}
+	out := planUsageResponse{FiveHour: u.FiveHour, SevenDay: u.SevenDay}
+	if !u.UpdatedAt.IsZero() {
+		out.UpdatedAt = &u.UpdatedAt
+	}
+	json200(w, out)
 }
 
 // handleUsage sums the token usage of the last ?days (default 30, 1..365): the agents by
