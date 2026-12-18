@@ -58,7 +58,7 @@ Stratus follows a larger change through the [Superpowers](https://github.com/obr
 - **Shown in Prehľad** — the running flow with its steps and plan progress; when it ends Stratus writes a Wiki page about it
 - **History** — workflows from earlier versions stay readable in Prehľad; the `orchestration` package still holds their state machine
 - **Role agents** — every session is told at start (also after resume, clear and compact) which role agent does which work, which model and effort the roles table gives it, and the `Stratus: …` line each launch carries in its prompt
-- **Guard** — `agent_guard` checks that line, the model and the effort of every role agent launch against the roles table; `phase_guard` holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own worktree; `release_guard` asks you before a push, a merge or a deploy; if a hook cannot read its input it blocks the call
+- **Guard** — `agent_guard` checks that line, the model and the effort of every role agent launch against the roles table; `phase_guard` holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own worktree and blocks any session's Bash call to Stratus's approval endpoints; if a hook cannot read its input it blocks the call
 
 ### Role Agents (4) and Explore
 Pre-configured, automatically written to `.claude/agents/`:
@@ -95,7 +95,7 @@ The table is layered cell by cell and changed in the Tím table of the window, w
 ### Rules of the roles
 - **Rule 1 — a plan first.** `implementacia` runs only in a flow with an approved plan; `agent_guard` checks that at launch.
 - **Rule 2 — who writes what.** `kontrola` writes nothing, `diagnostika` writes only in its own worktree and `navrh-a-plan` writes only Markdown under `docs/`; `phase_guard` enforces it.
-- **Rule 3 — you decide on release.** A `git push`, a merge into the main branch, a `gh pr merge` and every command listed in `release.deploy_commands` of `.stratus.json` (for example `make release`) ask you first. In bypass mode the command waits for your decision in the Stratus window (Povoliť raz, Povoliť do konca flow, Zamietnuť). Until a decision is made it stays held for at most 600 s and is then blocked with the reason; when no window is connected, it is blocked with the reason after about 5 s (a window reload within that time keeps it held). „Povoliť do konca flow“ grants one kind of command (for example push) until the flow ends; in the other modes the permission request of a release command in a flow carries the same button in the window, and that request itself is still allowed in the terminal. Granted kinds show on the flow card. Only you decide: a Bash call to Stratus's own approval and decision endpoints is blocked. Set the deploy commands in Settings → Príkazy na nasadenie, with `PUT /api/config/release` or in `.stratus.json`.
+- **Only you approve.** A Bash call that approves a plan or answers a question through Stratus's own API (`curl` and other HTTP clients on `/api/flows/<id>/approve`, `/api/waits/<id>/answer` or `/api/waits/<id>/release`) is blocked in every session; `phase_guard` enforces it.
 
 ### Koordinátor
 Vedenie carries out an approved plan itself. When you ask for the Koordinátor instead (say so to Vedenie, for example „schváľ a daj to Koordinátorovi“, earlier in the conversation or as the note when you decline its approval request), Vedenie approves with `flow_approve` `coordinator: true` and Stratus opens a terminal tab „Koordinátor“ (a second one is „Koordinátor 2“) that runs `stratus coordinator-run`. It works in the foreground of that tab, so you see each step and Ctrl+C stops a command that hangs:
@@ -115,7 +115,7 @@ The Koordinátor carries out the plan with `superpowers:subagent-driven-developm
 - **Overview** — the running flow with its steps and plan progress, earlier workflows as history
 - **Agenti → Živé** — the first view of the Agenti tab: the sessions with label, role, model, state and tokens, and below them the agents. A role agent reads like `Implementácia · úloha 6 · náročná · sonnet/high`, with its last tool and running time; a finished one shows its verdict and tokens; any other agent shows its type and model
 - **Tím** — under the roles table, `Relácie` lists each session with label, role, model, effort and tokens, and names what differs from the roles table: another model (`Model nesedí s tabuľkou: …`), another reported effort (`Effort nesedí s tabuľkou: …`) and each variable that overrides the model or effort (`Prepísané premennou …`). A session started outside the app is marked `Spustená mimo appky` and compared with nothing, and a line says when fast mode is on in `~/.claude/settings.json`. `Spotreba za 30 dní` sums the tokens of the agents by flow, role, level and model, and of the sessions by role, model and flow
-- **Čaká na teba** — what Claude waits for (open questions, permission requests and release commands held in bypass mode) is listed at the top of the overview; while the dashboard is open you answer an `AskUserQuestion` there instead of in the terminal, and Settings → Otázky od Clauda sets how many seconds a question waits for your answer (`questions.wait_seconds`, default 60, 0 = straight to the terminal)
+- **Čaká na teba** — what Claude waits for (open questions and permission requests) is listed at the top of the overview; while the dashboard is open you answer an `AskUserQuestion` there instead of in the terminal, and Settings → Otázky od Clauda sets how many seconds a question waits for your answer (`questions.wait_seconds`, default 60, 0 = straight to the terminal)
 - **Terminal** — full PTY terminal embedded 50/50 next to the overview via xterm.js + WebSocket
 - **Voice mode** — talk to Vedenie or the Koordinátor and hear the answers, hands-free (see [Voice mode](#voice-mode--talk-and-listen))
 - **Voice input (STT)** — talk instead of type: describe a feature, dictate a bug report, or think out loud while your hands stay on code. One click to record, one click to transcribe. By default it runs locally via faster-whisper — no cloud, no API keys, no latency; Settings → Hlas can point it at another endpoint
@@ -177,9 +177,8 @@ Real-time metrics visualization for the workflows recorded so far:
 ### Hooks
 | Hook | Behaviour |
 |------|-----------|
-| `phase_guard` | Holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own git worktree; blocks the call when its input cannot be read |
+| `phase_guard` | Holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own git worktree; blocks Bash calls to Stratus's own approval endpoints in every session; blocks the call when its input cannot be read |
 | `agent_guard` | Checks the `Stratus: …` launch line, the model and the effort of every role agent launch (`Agent`, `Task`) against the roles table; blocks the launch with the reason. In a Koordinátor session it lets only the role agents and `Explore` run |
-| `release_guard` | Asks before a push, a merge into the main branch, a pull request merge and the `release.deploy_commands`; in bypass mode holds them up to 600 s for your decision in the window, about 5 s when no window is connected; blocks Bash calls to Stratus's own approval endpoints; records released kinds in the flow |
 | `watcher` | Queues written files for Vexor re-indexing |
 | `session_start` | Registers the session and tells it how flows work, which flow it takes part in and which role agents to use with which model and effort |
 | `agent_activity` | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files; reports a session's model at SessionStart and on PostModelSwitch, its role, its overriding variables and its transcript path, and the resolved model and usage of each Agent call |
@@ -189,7 +188,7 @@ Real-time metrics visualization for the workflows recorded so far:
 | `session_end` | Marks the session as ended for messaging |
 | `voice_prompt` | On UserPromptSubmit, adds the brief-answer instruction (`additionalContext`) to a prompt that the user spoke in voice mode; any other prompt, and any error, passes unchanged (timeout 5 s, not in `strictHooks`) |
 
-The rule hooks read a Bash command as text and cannot look inside strings handed to an interpreter. A command run through `python -c`, `perl -pi`, `bash -c`, `sh -c` or `eval` is not seen by `phase_guard` or `release_guard`, so a write or a push made that way passes. Treat the hooks as a guard against slips, not as a sandbox.
+The rule hooks read a Bash command as text and cannot look inside strings handed to an interpreter. A command run through `python -c`, `perl -pi`, `bash -c`, `sh -c` or `eval` is not seen by `phase_guard`, so a write made that way passes. Treat the hooks as a guard against slips, not as a sandbox.
 
 ---
 
@@ -197,7 +196,7 @@ The rule hooks read a Bash command as text and cannot look inside strings handed
 
 **Requirements:** Go 1.25 or newer, and Claude Code 2.1.295 or newer (verified with 2.1.352).
 
-Claude Code 2.1.295 is the first that honors `onFailure: "block"` on command hooks, which the rule hooks (`agent_guard`, `phase_guard`, `release_guard`) rely on to block a call they cannot check. The other hook features came earlier: `PostModelSwitch` in 2.1.251, plugins loaded from `.claude/skills` in 2.1.157, `effort.level` in hook input in 2.1.133, `StopFailure` in 2.1.78, and `PostToolUseFailure` by 2.1.119. With an older Claude Code the `stratus` plugin's hooks are not loaded or do not block.
+Claude Code 2.1.295 is the first that honors `onFailure: "block"` on command hooks, which the rule hooks (`agent_guard`, `phase_guard`) rely on to block a call they cannot check. The other hook features came earlier: `PostModelSwitch` in 2.1.251, plugins loaded from `.claude/skills` in 2.1.157, `effort.level` in hook input in 2.1.133, `StopFailure` in 2.1.78, and `PostToolUseFailure` by 2.1.119. With an older Claude Code the `stratus` plugin's hooks are not loaded or do not block.
 
 ```bash
 go install github.com/MartinNevlaha/stratus-v2/cmd/stratus@latest
@@ -364,18 +363,12 @@ GET    /api/sessions/check               Sessions of the last 24 h against the r
 GET    /api/usage?days=30                Tokens of the agents by flow, role, level and model, and of the sessions by role, model and flow (days 1–365)
 ```
 
-### Roles and release rules
+### Roles and rules
 ```
 GET    /api/roles                        Effective roles table with its layers, sources and the model catalog
 PUT    /api/roles?scope=global|project   Replace the global or the project layer of the table
 POST   /api/roles/check                  Check a role agent launch (subagent_type, model, effort, prompt) — used by agent_guard
 GET    /api/roles/blocks                 Blocks of the rule hooks in this project over the last 30 days, per hook (the Tím table)
-GET    /api/config/release               Deploy commands that ask before they run (rule 3)
-PUT    /api/config/release               Replace them (at most 20, each 1–200 characters)
-POST   /api/release/check                Decide a push, merge or deploy command — used by release_guard
-POST   /api/release/record               Record a released command in the flow
-POST   /api/waits/{id}/decide            Decide a held release command: once, flow or deny (the release card in the window)
-POST   /api/flows/{id}/release-grant     Grant one kind of command until the flow ends
 ```
 
 ### Workflows (history)
@@ -477,12 +470,11 @@ WS     /api/terminal/ws        PTY terminal I/O
 
 Environment overrides: `STRATUS_PORT`, `STRATUS_DATA_DIR`.
 
-Two optional keys belong to the roles. `roles` overrides cells of the roles table for this project (same shape as the global file; cells you leave out keep their lower layer). `release.deploy_commands` lists the commands that rule 3 asks about:
+Two optional keys belong to the roles. `roles` overrides cells of the roles table for this project (same shape as the global file; cells you leave out keep their lower layer):
 
 ```json
 {
-  "roles": {"agents": {"implement": {"hard": {"model": "sonnet", "effort": "max"}}}},
-  "release": {"deploy_commands": ["make release"]}
+  "roles": {"agents": {"implement": {"hard": {"model": "sonnet", "effort": "max"}}}}
 }
 ```
 
@@ -550,14 +542,14 @@ Dictation puts text at the cursor and waits for you. Voice mode is the hands-fre
 
 - nothing open — the text is typed into the terminal, and Enter is sent as a separate `"\r"` write 150 ms later. Stratus never types on its own: only your spoken sentence, followed by Enter;
 - one open question (`AskUserQuestion`) held for the dashboard — it answers the question: if the sentence names an option label, that option is chosen (several for a multi-select), otherwise the sentence is the custom answer. A question with more parts, or more open waits, keeps the sentence in the panel and tells you to answer on the card;
-- a permission request, a release card, or a question the terminal asks itself (not held for the dashboard) — the sentence is **held** in the panel until the request is gone. **Permissions are never given by voice**: they are decided only in the terminal, on the release card by click, or through Remote Control. The same holds when a permission dialog is on the terminal screen at the moment of typing, and for the Enter, which is held too.
+- a permission request, or a question the terminal asks itself (not held for the dashboard) — the sentence is **held** in the panel until the request is gone. **Permissions are never given by voice**: they are decided only in the terminal or through Remote Control. The same holds when a permission dialog is on the terminal screen at the moment of typing, and for the Enter, which is held too.
 
 Before it is typed, the sentence is recorded on the server (`POST /api/voice/sentences`). The `voice_prompt` hook then recognises the prompt on UserPromptSubmit and adds the instruction to answer briefly, in whole sentences, without code, tables, lists and file paths, and to use `agents_status` when you ask what the agents do. The instruction is best effort: a message Claude Code takes in the middle of a turn without UserPromptSubmit is still read aloud, only without it.
 
 **What is spoken.**
 
 - Claude's reply: the server follows the session transcript from the point where the sentence was recorded and sends the assistant text after your message as `voice_reply`; it ends at the first tool call after some text, at your next message, or at the end of the turn, so progress between steps stays silent. Code blocks, tables, bare URLs and long inline code are left out, and a text over 1500 characters is cut at a sentence end;
-- announcements composed in the window, with no model: a new question (`Claude sa pýta: …`), a permission request or release card (`Claude žiada povolenie: …`, `Claude žiada súhlas: …`), a session that waits for you (`Relácia čaká na teba.`) and a flow that ended (`Flow „…“ skončil.`).
+- announcements composed in the window, with no model: a new question (`Claude sa pýta: …`), a permission request (`Claude žiada povolenie: …`), a session that waits for you (`Relácia čaká na teba.`) and a flow that ended (`Flow „…“ skončil.`).
 
 **The panel.** The last five sentences show with their state: `Odoslané`, `Odpoveď na otázku: „…“`, `Vlastná odpoveď na otázku`, `Podržané, kým je otvorená žiadosť o povolenie`, `Otázka má viac častí, odpovedz na karte.`, `Neodoslané: terminál nie je pripojený.` and `Neodoslané: odpoveď sa nepodarilo poslať.`. A held sentence is sent when the session has no wait left, and a sentence spoken while one is held waits behind it, so they reach the terminal in order; `Zahodiť` drops it. Errors read `Mikrofón sa nepodarilo zapnúť.`, `Prepis zlyhal.`, `Hlas sa nepodarilo prehrať.`.
 
@@ -577,10 +569,10 @@ orchestration/      Phase state machine of the earlier spec + bug workflows (his
 flow/               Flow tracker: steps, Superpowers progress, Wiki page at the end
 api/                HTTP server, all REST routes, WebSocket hub, SPA handler
 mcp/                MCP stdio server (JSON-RPC, 20 tools) — thin HTTP proxy
-hooks/              Hook handlers: phase_guard, agent_guard, release_guard, watcher, session_start, agent_activity, coordinator_stop, ask_question, inbox, session_end, voice_prompt
+hooks/              Hook handlers: phase_guard, agent_guard, watcher, session_start, agent_activity, coordinator_stop, ask_question, inbox, session_end, voice_prompt
 voice/              Voice mode on the server: spoken-sentence store, reply reader (session transcript), Speakable text for the speech
 roles/              Roles table (model and effort per role and difficulty), the role instruction, the launch line parser
-release/            Detects push, merge and deploy commands for rule 3
+shellcmd/           Reads shell commands for the hooks: whether one calls a Stratus approval endpoint
 terminal/           PTY session management + WebSocket I/O (creack/pty + xterm.js)
 worktree/           The Koordinátor's flow worktree: git worktree, .worktreeinclude, dependency setup
 vexor/              CLI wrapper for Vexor code embedding
@@ -589,7 +581,7 @@ frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)
 
 **Key design principles:**
 - **MCP is a thin proxy** — `mcp/` never touches the DB directly; it translates JSON-RPC calls into HTTP requests to the API server
-- **Hooks are stateless** — read JSON from stdin; allow with `{"continue": true}` and exit 0, block with the reason on stderr and exit 2, or add context through `hookSpecificOutput`; `phase_guard`, `agent_guard` and `release_guard` block the call when they cannot read their input, every other hook allows it
+- **Hooks are stateless** — read JSON from stdin; allow with `{"continue": true}` and exit 0, block with the reason on stderr and exit 2, or add context through `hookSpecificOutput`; `phase_guard` and `agent_guard` block the call when they cannot read their input, every other hook allows it
 - **Flows follow, they do not gate** — Stratus reads Superpowers skills and files; the earlier workflow state machine (`orchestration/state.go`, `validTransitions`) is kept for history
 - **Single SQLite connection** — `db.DB` is the shared connection passed to all subsystems; no connection pools, no ORMs
 
