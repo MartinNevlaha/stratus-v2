@@ -251,7 +251,7 @@
           <span class="label" class:lead={t.kind === 'lead'}>{t.label}</span>
         </button>
         <!-- The badge is a button of its own, so it sits beside the tab button, not inside it. -->
-        {#if t.kind === 'lead'}
+        {#if t.kind === 'lead' || t.kind === 'coordinator'}
           <ModeMenu
             terminal={t}
             pending={pending[t.id] ?? null}

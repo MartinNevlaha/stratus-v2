@@ -101,6 +101,26 @@ it('should render a red bez povolení badge for a lead in bypassPermissions', as
   }
 })
 
+it('should show the mode badge and the Remote Control icon on a coordinator tab, not on a shell', async () => {
+  stubFetch([
+    lead({ id: 'coord-1', kind: 'coordinator', label: 'Koordinátor', permission_mode: 'bypassPermissions' }),
+    lead({ id: 'shell-1', kind: 'shell', label: 'Terminál', permission_mode: '' }),
+  ])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelectorAll('.tab')).toHaveLength(2))
+    const [coordinator, shell] = [...target.querySelectorAll('.tab')] as HTMLElement[]
+    const badge = coordinator.querySelector('.mode-badge') as HTMLElement | null
+    expect(badge?.textContent).toBe('bez povolení')
+    expect(badge?.classList.contains('bypass')).toBe(true)
+    expect(coordinator.querySelector('[aria-label="Remote Control"]')).not.toBeNull()
+    expect(shell.querySelector('.mode-badge')).toBeNull()
+    expect(shell.querySelector('[aria-label="Remote Control"]')).toBeNull()
+  } finally {
+    await unmount(app)
+  }
+})
+
 it('should post kind lead with the chosen mode when Spustiť Vedenie is clicked', async () => {
   stubFetch([lead()])
   const { target, app } = await render()
