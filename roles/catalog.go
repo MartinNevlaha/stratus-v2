@@ -187,6 +187,15 @@ func Validate(t Table, catalog []Model) error {
 		}
 		return nil
 	}
+	checkSession := func(cell string, s Setting) error {
+		if err := check(cell, s); err != nil {
+			return err
+		}
+		if s.Mode != "" && !slices.Contains(Modes, s.Mode) {
+			return fmt.Errorf("%s: mode must be one of %s", cell, strings.Join(Modes, ", "))
+		}
+		return nil
+	}
 	roleNames := make([]string, 0, len(t.Agents))
 	for r := range t.Agents {
 		roleNames = append(roleNames, string(r))
@@ -206,18 +215,22 @@ func Validate(t Table, catalog []Model) error {
 			if !slices.Contains(difficulties, flow.Difficulty(d)) {
 				return fmt.Errorf("%s: unknown difficulty %q", name, d)
 			}
-			if err := check(name+"."+d, row[flow.Difficulty(d)]); err != nil {
+			cell := row[flow.Difficulty(d)]
+			if cell.Mode != "" {
+				return fmt.Errorf("%s.%s: mode applies only to lead and coordinator", name, d)
+			}
+			if err := check(name+"."+d, cell); err != nil {
 				return err
 			}
 		}
 	}
 	if t.Lead != nil {
-		if err := check("lead", *t.Lead); err != nil {
+		if err := checkSession("lead", *t.Lead); err != nil {
 			return err
 		}
 	}
 	if t.Coordinator != nil {
-		if err := check("coordinator", *t.Coordinator); err != nil {
+		if err := checkSession("coordinator", *t.Coordinator); err != nil {
 			return err
 		}
 	}

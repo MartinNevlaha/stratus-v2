@@ -206,3 +206,26 @@ cat "`+fixture+`"
 		t.Errorf("scratch directory %s still exists: %v", lines[0], err)
 	}
 }
+
+func TestValidate_ModeOnlyOnSessionRoles(t *testing.T) {
+	catalog := StaticCatalog()
+	for _, mode := range Modes {
+		ok := Table{Lead: &Setting{Model: "opus", Mode: mode}, Coordinator: &Setting{Model: "opus", Mode: mode}}
+		if err := Validate(ok, catalog); err != nil {
+			t.Errorf("mode %q on lead and coordinator: %v", mode, err)
+		}
+	}
+	want := "mode must be one of default, acceptEdits, plan, auto, bypassPermissions"
+	for _, bad := range []Table{
+		{Lead: &Setting{Model: "opus", Mode: "dontAsk"}},
+		{Coordinator: &Setting{Model: "opus", Mode: "yolo"}},
+	} {
+		if err := Validate(bad, catalog); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Validate(%+v) = %v, want %q", bad, err, want)
+		}
+	}
+	onCell := Table{Agents: map[Role]map[flow.Difficulty]Setting{Implement: {flow.Hard: {Model: "opus", Effort: "low", Mode: "plan"}}}}
+	if err := Validate(onCell, catalog); err == nil || !strings.Contains(err.Error(), "implement.hard") {
+		t.Errorf("Validate mode on a role cell = %v, want an error naming implement.hard", err)
+	}
+}

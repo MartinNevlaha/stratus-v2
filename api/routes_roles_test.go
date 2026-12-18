@@ -216,11 +216,28 @@ func TestRolesPut_BadEffort400(t *testing.T) {
 	}
 }
 
+func TestRolesPut_BadMode400(t *testing.T) {
+	s, _ := newRolesServer(t)
+	w := doRoles(s, http.MethodPut, "?scope=project", `{"coordinator":{"model":"opus","effort":"low","mode":"dontAsk"}}`)
+	want := "mode must be one of default, acceptEdits, plan, auto, bypassPermissions"
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {
+		t.Errorf("PUT = %d %s, want 400 %q", w.Code, w.Body.String(), want)
+	}
+	w = doRoles(s, http.MethodPut, "?scope=project", `{"agents":{"review":{"hard":{"model":"opus","effort":"low","mode":"plan"}}}}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "review.hard") {
+		t.Errorf("mode on a role cell = %d %s, want 400 naming review.hard", w.Code, w.Body.String())
+	}
+	w = doRoles(s, http.MethodPut, "?scope=project", `{"lead":{"model":"opus","effort":"low","mode":"plan"}}`)
+	if out := decodeRoles(t, w); out.Table.Lead.Mode != "plan" {
+		t.Errorf("saved lead mode = %q, want plan", out.Table.Lead.Mode)
+	}
+}
+
 func TestRolesPut_GlobalSavesAndAnswersLikeGet(t *testing.T) {
 	s, _ := newRolesServer(t)
 	w := doRoles(s, http.MethodPut, "?scope=global", `{"coordinator":{"model":"sonnet","effort":"low"}}`)
 	out := decodeRoles(t, w)
-	if out.Table.Coordinator == nil || *out.Table.Coordinator != (roles.Setting{Model: "sonnet", Effort: "low"}) || out.Sources["coordinator"] != "global" {
+	if out.Table.Coordinator == nil || *out.Table.Coordinator != (roles.Setting{Model: "sonnet", Effort: "low", Mode: "auto"}) || out.Sources["coordinator"] != "global" {
 		t.Errorf("answer = %+v / %v, want the saved global coordinator", out.Table.Coordinator, out.Sources)
 	}
 	saved, err := roles.LoadGlobal(roles.GlobalPath())

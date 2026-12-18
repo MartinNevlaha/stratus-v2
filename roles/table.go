@@ -62,11 +62,16 @@ func RoleForAgent(subagentType string) (Role, bool) {
 	return "", false
 }
 
-// Setting is the model alias and effort level one cell runs with.
+// Setting is the model alias and effort level one cell runs with. Mode is the
+// permission mode a session starts in; only the lead and the coordinator have one.
 type Setting struct {
 	Model  string `json:"model"`
 	Effort string `json:"effort"`
+	Mode   string `json:"mode,omitempty"`
 }
+
+// Modes are the permission modes a session may start in.
+var Modes = []string{"default", "acceptEdits", "plan", "auto", "bypassPermissions"}
 
 // Table holds a setting for each role and difficulty, and one each for the
 // lead and the coordinator. A layer may fill only some of the cells.
@@ -96,8 +101,8 @@ func Default() Table {
 			Implement: cell("sonnet", "low", "medium", "high"),
 			Review:    cell("opus", "low", "medium", "high"),
 		},
-		Lead:        &Setting{Model: "opus", Effort: "high"},
-		Coordinator: &Setting{Model: "opus", Effort: "medium"},
+		Lead:        &Setting{Model: "opus", Effort: "high", Mode: "default"},
+		Coordinator: &Setting{Model: "opus", Effort: "medium", Mode: "auto"},
 	}
 }
 
@@ -222,15 +227,22 @@ func Effective(global, project Table) (Table, map[string]Source) {
 			}
 		}
 	}
+	// The mode is layered too: a layer that sets the model but not the mode leaves the
+	// mode of the layer below.
 	single := func(key string, dst **Setting, g, p *Setting) {
 		sources[key] = SourceDefault
-		if g != nil && g.Model != "" {
-			s := *g
-			*dst, sources[key] = &s, SourceGlobal
-		}
-		if p != nil && p.Model != "" {
-			s := *p
-			*dst, sources[key] = &s, SourceProject
+		for _, layer := range []struct {
+			s   *Setting
+			src Source
+		}{{g, SourceGlobal}, {p, SourceProject}} {
+			if layer.s == nil || layer.s.Model == "" {
+				continue
+			}
+			s := *layer.s
+			if s.Mode == "" {
+				s.Mode = (*dst).Mode
+			}
+			*dst, sources[key] = &s, layer.src
 		}
 	}
 	single("lead", &eff.Lead, global.Lead, project.Lead)

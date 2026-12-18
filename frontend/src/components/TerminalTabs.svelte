@@ -6,6 +6,7 @@
   import { appState, setActiveTab } from '$lib/store'
   import { wsClient } from '$lib/ws'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
+  import { getRoles } from '$lib/api'
   import {
     listTerminals,
     createTerminal,
@@ -35,6 +36,8 @@
   let selected = $state<string | null>(loadSelected())
   let menuOpen = $state(false)
   let menuMode = $state<PermissionMode>('default')
+  // Whether the user pressed a mode chip since the menu opened; until then the lead's mode of the roles table is preselected.
+  let modePicked = false
   let preflight = $state<{ warnings: string[]; next_lead_name: string }>({ warnings: [], next_lead_name: '' })
   let launching = $state(false)
   let error = $state<string | null>(null)
@@ -158,10 +161,22 @@
     pending = { ...pending, [t.id]: { expected: target, from: pending[t.id]?.from ?? from } }
   }
 
+  async function preselectLeadMode() {
+    try {
+      const mode = (await getRoles()).table?.lead?.mode
+      const known = CHIP_MODES.find((m) => m === mode)
+      if (known && !modePicked) menuMode = known
+    } catch (e) {
+      console.error('roles load failed:', e)
+    }
+  }
+
   async function toggleMenu() {
     menuOpen = !menuOpen
     if (!menuOpen) return
     menuMode = 'default'
+    modePicked = false
+    preselectLeadMode()
     error = null
     preflightError = null
     preflight = { warnings: [], next_lead_name: '' }
@@ -277,7 +292,7 @@
                 class="chip"
                 class:bypass={m === 'bypassPermissions'}
                 aria-pressed={menuMode === m}
-                onclick={() => (menuMode = m)}
+                onclick={() => { menuMode = m; modePicked = true }}
               >{modeLabel(m)}</button>
             {/each}
           </div>
@@ -330,7 +345,7 @@
       <div class="empty">
         <p>Žiadny terminál.</p>
         <div class="empty-actions">
-          <button class="primary" disabled={launching} onclick={() => launch('lead', 'default')}>Nové Vedenie</button>
+          <button class="primary" disabled={launching} onclick={() => launch('lead')}>Nové Vedenie</button>
           <button class="secondary" disabled={launching} onclick={() => launch('shell')}>Nový terminál</button>
         </div>
       </div>

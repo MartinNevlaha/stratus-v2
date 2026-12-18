@@ -13,36 +13,36 @@ import (
 func TestDefault_MatchesSpecTable(t *testing.T) {
 	want := map[Role]map[flow.Difficulty]Setting{
 		Plan: {
-			flow.Simple: {"fable", "low"}, flow.Normal: {"fable", "medium"}, flow.Hard: {"fable", "high"},
+			flow.Simple: {Model: "fable", Effort: "low"}, flow.Normal: {Model: "fable", Effort: "medium"}, flow.Hard: {Model: "fable", Effort: "high"},
 		},
 		Diagnose: {
-			flow.Simple: {"opus", "low"}, flow.Normal: {"opus", "medium"}, flow.Hard: {"fable", "high"},
+			flow.Simple: {Model: "opus", Effort: "low"}, flow.Normal: {Model: "opus", Effort: "medium"}, flow.Hard: {Model: "fable", Effort: "high"},
 		},
 		Implement: {
-			flow.Simple: {"sonnet", "low"}, flow.Normal: {"sonnet", "medium"}, flow.Hard: {"sonnet", "high"},
+			flow.Simple: {Model: "sonnet", Effort: "low"}, flow.Normal: {Model: "sonnet", Effort: "medium"}, flow.Hard: {Model: "sonnet", Effort: "high"},
 		},
 		Review: {
-			flow.Simple: {"opus", "low"}, flow.Normal: {"opus", "medium"}, flow.Hard: {"opus", "high"},
+			flow.Simple: {Model: "opus", Effort: "low"}, flow.Normal: {Model: "opus", Effort: "medium"}, flow.Hard: {Model: "opus", Effort: "high"},
 		},
 	}
 	got := Default()
 	if !reflect.DeepEqual(got.Agents, want) {
 		t.Errorf("default agents = %+v, want %+v", got.Agents, want)
 	}
-	if got.Lead == nil || *got.Lead != (Setting{"opus", "high"}) {
-		t.Errorf("default lead = %+v, want opus high", got.Lead)
+	if got.Lead == nil || *got.Lead != (Setting{Model: "opus", Effort: "high", Mode: "default"}) {
+		t.Errorf("default lead = %+v, want opus high default", got.Lead)
 	}
-	if got.Coordinator == nil || *got.Coordinator != (Setting{"opus", "medium"}) {
-		t.Errorf("default coordinator = %+v, want opus medium", got.Coordinator)
+	if got.Coordinator == nil || *got.Coordinator != (Setting{Model: "opus", Effort: "medium", Mode: "auto"}) {
+		t.Errorf("default coordinator = %+v, want opus medium auto", got.Coordinator)
 	}
 }
 
 func TestDefault_ReturnsIndependentCopies(t *testing.T) {
 	a := Default()
-	a.Agents[Implement][flow.Hard] = Setting{"haiku", "low"}
+	a.Agents[Implement][flow.Hard] = Setting{Model: "haiku", Effort: "low"}
 	a.Lead.Model = "haiku"
 	b := Default()
-	if b.For(Implement, flow.Hard) != (Setting{"sonnet", "high"}) || b.Lead.Model != "opus" {
+	if b.For(Implement, flow.Hard) != (Setting{Model: "sonnet", Effort: "high"}) || b.Lead.Model != "opus" {
 		t.Errorf("Default shares state between calls: %+v", b)
 	}
 }
@@ -80,26 +80,26 @@ func TestRoleForAgent(t *testing.T) {
 
 func TestEffective_ProjectOverGlobalOverDefault(t *testing.T) {
 	global := Table{Agents: map[Role]map[flow.Difficulty]Setting{
-		Implement: {flow.Hard: {"opus", "high"}},
+		Implement: {flow.Hard: {Model: "opus", Effort: "high"}},
 	}}
 	project := Table{
 		Agents: map[Role]map[flow.Difficulty]Setting{
-			Implement: {flow.Hard: {"sonnet", "max"}},
+			Implement: {flow.Hard: {Model: "sonnet", Effort: "max"}},
 		},
-		Lead: &Setting{"fable", "high"},
+		Lead: &Setting{Model: "fable", Effort: "high"},
 	}
 	eff, src := Effective(global, project)
 
-	if got := eff.For(Implement, flow.Hard); got != (Setting{"sonnet", "max"}) || src["implement.hard"] != "project" {
+	if got := eff.For(Implement, flow.Hard); got != (Setting{Model: "sonnet", Effort: "max"}) || src["implement.hard"] != "project" {
 		t.Errorf("implement.hard = %+v from %q, want sonnet max from project", got, src["implement.hard"])
 	}
-	if got := eff.For(Implement, flow.Normal); got != (Setting{"sonnet", "medium"}) || src["implement.normal"] != "default" {
+	if got := eff.For(Implement, flow.Normal); got != (Setting{Model: "sonnet", Effort: "medium"}) || src["implement.normal"] != "default" {
 		t.Errorf("implement.normal = %+v from %q, want sonnet medium from default", got, src["implement.normal"])
 	}
-	if eff.Lead == nil || *eff.Lead != (Setting{"fable", "high"}) || src["lead"] != "project" {
+	if eff.Lead == nil || *eff.Lead != (Setting{Model: "fable", Effort: "high", Mode: "default"}) || src["lead"] != "project" {
 		t.Errorf("lead = %+v from %q, want fable high from project", eff.Lead, src["lead"])
 	}
-	if eff.Coordinator == nil || *eff.Coordinator != (Setting{"opus", "medium"}) || src["coordinator"] != "default" {
+	if eff.Coordinator == nil || *eff.Coordinator != (Setting{Model: "opus", Effort: "medium", Mode: "auto"}) || src["coordinator"] != "default" {
 		t.Errorf("coordinator = %+v from %q, want opus medium from default", eff.Coordinator, src["coordinator"])
 	}
 	if len(src) != 14 {
@@ -108,15 +108,15 @@ func TestEffective_ProjectOverGlobalOverDefault(t *testing.T) {
 }
 
 func TestEffective_GlobalOverDefault(t *testing.T) {
-	global := Table{Coordinator: &Setting{"sonnet", "low"}}
+	global := Table{Coordinator: &Setting{Model: "sonnet", Effort: "low"}}
 	eff, src := Effective(global, Table{})
-	if *eff.Coordinator != (Setting{"sonnet", "low"}) || src["coordinator"] != "global" {
+	if *eff.Coordinator != (Setting{Model: "sonnet", Effort: "low", Mode: "auto"}) || src["coordinator"] != "global" {
 		t.Errorf("coordinator = %+v from %q, want sonnet low from global", eff.Coordinator, src["coordinator"])
 	}
 }
 
 func TestEffective_DoesNotModifyInputs(t *testing.T) {
-	global := Table{Agents: map[Role]map[flow.Difficulty]Setting{Plan: {flow.Simple: {"opus", "low"}}}}
+	global := Table{Agents: map[Role]map[flow.Difficulty]Setting{Plan: {flow.Simple: {Model: "opus", Effort: "low"}}}}
 	Effective(global, Table{})
 	if len(global.Agents) != 1 || len(global.Agents[Plan]) != 1 {
 		t.Errorf("Effective changed its input: %+v", global.Agents)
@@ -172,8 +172,8 @@ func TestSaveGlobal_RoundTrip(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	path := GlobalPath()
 	want := Table{
-		Agents: map[Role]map[flow.Difficulty]Setting{Review: {flow.Hard: {"fable", "xhigh"}}},
-		Lead:   &Setting{"sonnet", "low"},
+		Agents: map[Role]map[flow.Difficulty]Setting{Review: {flow.Hard: {Model: "fable", Effort: "xhigh"}}},
+		Lead:   &Setting{Model: "sonnet", Effort: "low"},
 	}
 	if err := SaveGlobal(path, want); err != nil {
 		t.Fatalf("SaveGlobal: %v", err)
@@ -196,7 +196,7 @@ func TestSaveProject_KeepsOtherKeys(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"port": 41799, "stt": {"x": 1}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want := Table{Agents: map[Role]map[flow.Difficulty]Setting{Plan: {flow.Normal: {"opus", "max"}}}}
+	want := Table{Agents: map[Role]map[flow.Difficulty]Setting{Plan: {flow.Normal: {Model: "opus", Effort: "max"}}}}
 	if err := SaveProject(path, want); err != nil {
 		t.Fatalf("SaveProject: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestSaveProject_EmptyTableRemovesKey(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"port": 1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveProject(path, Table{Lead: &Setting{"opus", "low"}}); err != nil {
+	if err := SaveProject(path, Table{Lead: &Setting{Model: "opus", Effort: "low"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := SaveProject(path, Table{}); err != nil {
@@ -256,13 +256,51 @@ func TestEffective_EmptyModelCellFallsThrough(t *testing.T) {
 		Coordinator: &Setting{Model: "", Effort: "low"},
 	}
 	eff, sources := Effective(global, project)
-	if got := eff.For(Implement, flow.Hard); got != (Setting{"opus", "max"}) || sources["implement.hard"] != SourceGlobal {
+	if got := eff.For(Implement, flow.Hard); got != (Setting{Model: "opus", Effort: "max"}) || sources["implement.hard"] != SourceGlobal {
 		t.Errorf("implement.hard = %+v from %s, want the global cell opus max", got, sources["implement.hard"])
 	}
-	if *eff.Lead != (Setting{"opus", "high"}) || sources["lead"] != SourceDefault {
+	if *eff.Lead != (Setting{Model: "opus", Effort: "high", Mode: "default"}) || sources["lead"] != SourceDefault {
 		t.Errorf("lead = %+v from %s, want the default", *eff.Lead, sources["lead"])
 	}
-	if *eff.Coordinator != (Setting{"opus", "medium"}) || sources["coordinator"] != SourceDefault {
+	if *eff.Coordinator != (Setting{Model: "opus", Effort: "medium", Mode: "auto"}) || sources["coordinator"] != SourceDefault {
 		t.Errorf("coordinator = %+v from %s, want the default", *eff.Coordinator, sources["coordinator"])
+	}
+}
+
+func TestDefault_SessionModes(t *testing.T) {
+	got := Default()
+	if got.Lead.Mode != "default" || got.Coordinator.Mode != "auto" {
+		t.Errorf("modes = lead %q, coordinator %q, want default and auto", got.Lead.Mode, got.Coordinator.Mode)
+	}
+	for r, row := range got.Agents {
+		for d, cell := range row {
+			if cell.Mode != "" {
+				t.Errorf("%s.%s has mode %q, want none", r, d, cell.Mode)
+			}
+		}
+	}
+}
+
+func TestEffective_ModeLayered(t *testing.T) {
+	global := Table{Coordinator: &Setting{Model: "sonnet", Effort: "low", Mode: "auto"}}
+	project := Table{Coordinator: &Setting{Model: "opus", Effort: "high", Mode: "bypassPermissions"}}
+	eff, src := Effective(global, project)
+	if eff.Coordinator.Mode != "bypassPermissions" || src["coordinator"] != SourceProject {
+		t.Errorf("coordinator = %+v from %q, want bypassPermissions from project", eff.Coordinator, src["coordinator"])
+	}
+	if eff.Lead.Mode != "default" {
+		t.Errorf("lead mode = %q, want the default", eff.Lead.Mode)
+	}
+
+	// A layer that sets the model but not the mode keeps the mode of the layer below.
+	global = Table{Lead: &Setting{Model: "sonnet", Effort: "low", Mode: "plan"}}
+	project = Table{Lead: &Setting{Model: "opus", Effort: "high"}}
+	eff, _ = Effective(global, project)
+	if eff.Lead.Model != "opus" || eff.Lead.Mode != "plan" {
+		t.Errorf("lead = %+v, want opus with the global mode plan", eff.Lead)
+	}
+	eff, _ = Effective(Table{}, Table{Lead: &Setting{Model: "opus"}})
+	if eff.Lead.Mode != "default" {
+		t.Errorf("lead mode = %q, want the default when no layer sets one", eff.Lead.Mode)
 	}
 }

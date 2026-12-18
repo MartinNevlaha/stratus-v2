@@ -19,6 +19,8 @@ interface StubOptions {
   preflightStatus?: number
   postStatus?: number
   postBody?: unknown
+  rolesLeadMode?: string
+  rolesDelayMs?: number
 }
 
 function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
@@ -28,6 +30,10 @@ function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
     const method = init?.method ?? 'GET'
     calls.push({ url, method, body: init?.body as string | undefined })
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+    if (url.endsWith('/api/roles')) {
+      if (opts.rolesDelayMs) await new Promise((r) => setTimeout(r, opts.rolesDelayMs))
+      return json({ table: { lead: { model: 'opus', effort: 'high', mode: opts.rolesLeadMode ?? 'default' } } })
+    }
     if (url.endsWith('/api/terminals/preflight')) {
       if (opts.preflightStatus) return json({ error: 'preflight exploded' }, opts.preflightStatus)
       return json({ warnings: [], next_lead_name: 'Vedenie 2' })
@@ -107,6 +113,55 @@ it('should post kind lead with the chosen mode when Spustiť Vedenie is clicked'
     await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
     const post = calls.find((c) => c.method === 'POST')!
     expect(JSON.parse(post.body!)).toEqual({ kind: 'lead', permission_mode: 'plan' })
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should preselect the lead mode of the roles table when the menu opens', async () => {
+  stubFetch([lead()], { rolesLeadMode: 'acceptEdits' })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    const menu = target.querySelector('.menu') as HTMLElement
+    await vi.waitFor(() => expect(button(menu, 'prijímať úpravy').getAttribute('aria-pressed')).toBe('true'))
+    expect(button(menu, 'predvolený').getAttribute('aria-pressed')).toBe('false')
+    button(target, 'Spustiť Vedenie').click()
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(JSON.parse(calls.find((c) => c.method === 'POST')!.body!)).toEqual({ kind: 'lead', permission_mode: 'acceptEdits' })
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should keep the mode the user picked when the roles table answers later', async () => {
+  stubFetch([lead()], { rolesLeadMode: 'acceptEdits', rolesDelayMs: 300 })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    // Picked before the roles answer arrives.
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    const menu = target.querySelector('.menu') as HTMLElement
+    button(menu, 'plán').click()
+    await new Promise((r) => setTimeout(r, 450))
+    expect(button(menu, 'plán').getAttribute('aria-pressed')).toBe('true')
+    expect(button(menu, 'prijímať úpravy').getAttribute('aria-pressed')).toBe('false')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should post no mode from the empty-state button so that the server uses the table', async () => {
+  stubFetch([])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Žiadny terminál.'))
+    button(target, 'Nové Vedenie').click()
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(JSON.parse(calls.find((c) => c.method === 'POST')!.body!)).toEqual({ kind: 'lead' })
   } finally {
     await unmount(app)
   }

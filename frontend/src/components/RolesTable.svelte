@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { getRoles, saveRoles, getRoleBlocks } from '$lib/api'
   import { messageOf } from '$lib/apiMessage'
+  import { MODE_LABELS, type PermissionMode } from '$lib/terminals'
   import type { Difficulty, RoleBlocks, RoleSetting, RolesResponse, RolesTable } from '$lib/types'
 
   const roleKeys = ['plan', 'diagnose', 'implement', 'review']
@@ -14,6 +15,9 @@
     { key: 'lead', label: 'Vedenie' },
     { key: 'coordinator', label: 'Koordinátor' },
   ]
+
+  // Order of the mode choices, as in the launcher of a new Vedenie.
+  const modes: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']
 
   let data = $state<RolesResponse | null>(null)
   let blocks = $state<RoleBlocks | null>(null)
@@ -59,13 +63,17 @@
     const pick = (t: RolesTable) => (d === undefined ? t[role as 'lead' | 'coordinator'] : t.agents?.[role]?.[d])
     if (scope === 'project') return pick(data!.table) ?? empty
     const own = pick(data!.global)
-    return own && own.model !== '' ? own : (pick(data!.default) ?? empty)
+    const dflt = pick(data!.default) ?? empty
+    // A global cell without a mode runs with the default mode.
+    return own && own.model !== '' ? { ...own, mode: own.mode ?? dflt.mode } : dflt
   }
 
   // What the cell shows: the edited value, else the base one.
   function cellOf(role: string, d?: Difficulty): RoleSetting {
     const edited = d === undefined ? draft[role as 'lead' | 'coordinator'] : draft.agents?.[role]?.[d]
-    return edited ?? baseOf(role, d)
+    const shown = edited ?? baseOf(role, d)
+    // A cell saved without a mode runs with the mode of the layer below.
+    return d === undefined && shown.mode === undefined ? { ...shown, mode: baseOf(role).mode } : shown
   }
 
   function setCell(role: string, d: Difficulty | undefined, s: RoleSetting) {
@@ -91,11 +99,15 @@
   function setModel(role: string, d: Difficulty | undefined, model: string) {
     const kept = cellOf(role, d).effort
     const list = efforts(model)
-    setCell(role, d, { model, effort: list.includes(kept) ? kept : (list[0] ?? '') })
+    setCell(role, d, { ...cellOf(role, d), model, effort: list.includes(kept) ? kept : (list[0] ?? '') })
   }
 
   function setEffort(role: string, d: Difficulty | undefined, effort: string) {
-    setCell(role, d, { model: cellOf(role, d).model, effort })
+    setCell(role, d, { ...cellOf(role, d), effort })
+  }
+
+  function setMode(role: string, mode: string) {
+    setCell(role, undefined, { ...cellOf(role, undefined), mode })
   }
 
   function sourceOf(key: string): string {
@@ -127,6 +139,11 @@
     {#if list.length > 0}
       <select class="effort" aria-label={`${key} stupeň`} value={c.effort} onchange={(e) => setEffort(role, d, e.currentTarget.value)}>
         {#each list as eff (eff)}<option value={eff}>{eff}</option>{/each}
+      </select>
+    {/if}
+    {#if d === undefined}
+      <select class="mode" aria-label={`${key} režim`} value={c.mode ?? ''} onchange={(e) => setMode(role, e.currentTarget.value)}>
+        {#each modes as m (m)}<option value={m}>{MODE_LABELS[m]}</option>{/each}
       </select>
     {/if}
     {#if sourceOf(key) === 'project'}<span class="badge">projekt</span>{/if}

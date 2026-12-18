@@ -574,3 +574,48 @@ func TestOnTerminalExit_ClosesItsWaits(t *testing.T) {
 		t.Fatalf("waits after terminal exit = %+v, want only the other terminal's", list)
 	}
 }
+
+func TestHandleCreateTerminal_LeadModeFromTheRolesTable(t *testing.T) {
+	root := t.TempDir()
+	s, fake := newTerminalsServer(t, root)
+	table := roles.Table{Lead: &roles.Setting{Model: "opus", Effort: "high", Mode: "acceptEdits"}}
+	if err := roles.SaveProject(filepath.Join(root, ".stratus.json"), table); err != nil {
+		t.Fatal(err)
+	}
+	if w := doCreateTerminal(s, `{"kind":"lead"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	opts := fake.created[0]
+	if opts.PermissionMode != "acceptEdits" {
+		t.Errorf("PermissionMode = %q, want the table's acceptEdits", opts.PermissionMode)
+	}
+	if i := slices.Index(opts.Command, "--permission-mode"); i < 0 || opts.Command[i+1] != "acceptEdits" {
+		t.Errorf("Command = %q, want --permission-mode acceptEdits", opts.Command)
+	}
+}
+
+func TestHandleCreateTerminal_ExplicitModeBeatsTheTable(t *testing.T) {
+	root := t.TempDir()
+	s, fake := newTerminalsServer(t, root)
+	table := roles.Table{Lead: &roles.Setting{Model: "opus", Effort: "high", Mode: "acceptEdits"}}
+	if err := roles.SaveProject(filepath.Join(root, ".stratus.json"), table); err != nil {
+		t.Fatal(err)
+	}
+	if w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"plan"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	opts := fake.created[0]
+	if i := slices.Index(opts.Command, "--permission-mode"); opts.PermissionMode != "plan" || i < 0 || opts.Command[i+1] != "plan" {
+		t.Errorf("PermissionMode = %q, Command = %q, want plan", opts.PermissionMode, opts.Command)
+	}
+}
+
+func TestHandleCreateTerminal_LeadWithoutModeUsesTheDefaultTable(t *testing.T) {
+	s, fake := newTerminalsServer(t, t.TempDir())
+	if w := doCreateTerminal(s, `{"kind":"lead"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	if got := fake.created[0].PermissionMode; got != "default" {
+		t.Errorf("PermissionMode = %q, want default", got)
+	}
+}

@@ -35,7 +35,7 @@ const (
 )
 
 // leadModes are the permission modes a lead terminal may start in.
-var leadModes = []string{"default", "acceptEdits", "plan", "auto", "bypassPermissions"}
+var leadModes = roles.Modes
 
 // rcBlockers are the environment variables that stop Remote Control from working.
 // ANTHROPIC_BASE_URL blocks it too unless it points at api.anthropic.com; see blocksRemoteControl.
@@ -255,7 +255,8 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	var opts terminal.CreateOptions
 	var warnings []string
-	if in.Kind == terminal.KindLead && !slices.Contains(leadModes, in.PermissionMode) {
+	// A lead request without a mode starts in the mode of the roles table; one that names a mode keeps it.
+	if in.Kind == terminal.KindLead && in.PermissionMode != "" && !slices.Contains(leadModes, in.PermissionMode) {
 		jsonErr(w, http.StatusBadRequest, "permission_mode must be one of "+strings.Join(leadModes, ", "))
 		return
 	}
@@ -285,8 +286,12 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 		} else {
 			lead = *table.Lead
 		}
-		opts = terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: in.PermissionMode,
-			Command: leadCommand(claude, rcName, in.PermissionMode, lead), Unset: unset}
+		mode := in.PermissionMode
+		if mode == "" {
+			mode = lead.Mode
+		}
+		opts = terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: mode,
+			Command: leadCommand(claude, rcName, mode, lead), Unset: unset}
 	} else {
 		opts = terminal.CreateOptions{Kind: terminal.KindShell, Label: nextLabel(shellLabel, liveOfKind(live, terminal.KindShell))}
 	}

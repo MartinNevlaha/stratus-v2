@@ -10,8 +10,8 @@ const row = (model: string) => ({ simple: cell(model, 'low'), normal: cell(model
 function response(over: Partial<RolesResponse> = {}): RolesResponse {
   const agents = { plan: row('opus'), diagnose: row('opus'), implement: row('sonnet'), review: row('opus') }
   return {
-    table: { agents, lead: cell('opus', 'high'), coordinator: cell('opus', 'medium') },
-    default: { agents, lead: cell('opus', 'high'), coordinator: cell('opus', 'medium') },
+    table: { agents, lead: { ...cell('opus', 'high'), mode: 'default' }, coordinator: { ...cell('opus', 'medium'), mode: 'auto' } },
+    default: { agents, lead: { ...cell('opus', 'high'), mode: 'default' }, coordinator: { ...cell('opus', 'medium'), mode: 'auto' } },
     global: {},
     project: {},
     sources: { 'implement.hard': 'default' },
@@ -115,7 +115,7 @@ it('should send scope=project in project scope and offer to clear the project la
     expect(put.url).toBe('/api/roles?scope=project')
     expect(put.body).toEqual({
       agents: { review: { simple: { model: 'opus', effort: 'low' } } },
-      lead: { model: 'opus', effort: 'low' },
+      lead: { model: 'opus', effort: 'low', mode: 'default' },
     })
     button(target, 'Zrušiť nastavenie projektu')!.click()
     await settle()
@@ -236,4 +236,56 @@ it('should say the block counts could not be loaded and log the error', async ()
     expect(target.textContent).not.toContain('Pravidlo 2')
     expect(log).toHaveBeenCalled()
   } finally { log.mockRestore(); await cleanup() }
+})
+
+const modeSelect = (target: Element, key: string) => cellEl(target, key).querySelector<HTMLSelectElement>('.mode')
+
+it('should show a mode select with the Slovak labels for Vedenie and Koordinátor only', async () => {
+  stubFetch(response())
+  const { target, cleanup } = await render()
+  try {
+    expect(modeSelect(target, 'lead')!.value).toBe('default')
+    expect(modeSelect(target, 'coordinator')!.value).toBe('auto')
+    expect([...modeSelect(target, 'lead')!.options].map(o => o.textContent)).toEqual(
+      ['predvolený', 'prijímať úpravy', 'plán', 'auto', 'bez povolení'],
+    )
+    expect(target.querySelectorAll('.mode')).toHaveLength(2)
+    expect(modeSelect(target, 'implement.hard')).toBeNull()
+  } finally { await cleanup() }
+})
+
+it('should send the chosen mode together with model and effort', async () => {
+  const calls = stubFetch(response())
+  const { target, cleanup } = await render()
+  try {
+    choose(modeSelect(target, 'coordinator')!, 'bypassPermissions')
+    button(target, 'Uložiť')!.click()
+    await settle()
+    expect(calls.find(c => c.method === 'PUT')!.body).toEqual({
+      coordinator: { model: 'opus', effort: 'medium', mode: 'bypassPermissions' },
+    })
+  } finally { await cleanup() }
+})
+
+it('should keep the mode when the model or effort of Vedenie changes', async () => {
+  const calls = stubFetch(response())
+  const { target, cleanup } = await render()
+  try {
+    choose(modeSelect(target, 'lead')!, 'plan')
+    choose(cellEl(target, 'lead').querySelector<HTMLSelectElement>('.effort')!, 'low')
+    choose(cellEl(target, 'lead').querySelector<HTMLSelectElement>('.model')!, 'sonnet')
+    button(target, 'Uložiť')!.click()
+    await settle()
+    expect(calls.find(c => c.method === 'PUT')!.body).toEqual({ lead: { model: 'sonnet', effort: 'low', mode: 'plan' } })
+  } finally { await cleanup() }
+})
+
+it('should show the default mode for a global cell that sets none', async () => {
+  const res = response()
+  res.global = { coordinator: cell('sonnet', 'low') }
+  stubFetch(res)
+  const { target, cleanup } = await render()
+  try {
+    expect(modeSelect(target, 'coordinator')!.value).toBe('auto')
+  } finally { await cleanup() }
 })
