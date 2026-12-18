@@ -61,9 +61,8 @@ describe('startListener', () => {
     frames(msToFrames(900), 0.001, t.feedFrame)
     expect(t.wavs).toHaveLength(1)
     expect(t.wavs[0].type).toBe('audio/wav')
-    const samples = await wavSamples(t.wavs[0])
-    const speechMs = msToFrames(1000) * FRAME_MS
-    expect((samples / RATE) * 1000).toBeGreaterThanOrEqual(speechMs + 250)
+    // 3 pre-roll frames (384 ms) + 8 speech frames + 7 quiet frames that make up 800 ms of silence.
+    expect(await wavSamples(t.wavs[0])).toBe((3 + 8 + 7) * FRAME)
   })
 
   it('should not emit before the silence is long enough', () => {
@@ -113,6 +112,35 @@ describe('startListener', () => {
     frames(msToFrames(1000), 0.2, t.feedFrame)
     frames(msToFrames(900), 0.02, t.feedFrame)
     expect(t.wavs).toHaveLength(1)
+  })
+
+  it('should hear speech soon after a loud first frame', () => {
+    const t = setup()
+    startListener(t.stream, { silenceMs: 800, onUtterance: (w) => t.wavs.push(w) })
+    t.feedFrame(0.2) // mic warm-up pop or the toggle click
+    frames(4, 0.001, t.feedFrame) // 512 ms
+    frames(msToFrames(1000), 0.2, t.feedFrame)
+    frames(msToFrames(900), 0.001, t.feedFrame)
+    expect(t.wavs).toHaveLength(1)
+  })
+
+  it('should emit at most one capped utterance when the noise steps up and stays', () => {
+    const t = setup()
+    startListener(t.stream, { silenceMs: 800, onUtterance: (w) => t.wavs.push(w) })
+    frames(10, 0.001, t.feedFrame)
+    frames(msToFrames(70000), 0.05, t.feedFrame)
+    expect(t.wavs).toHaveLength(1)
+  })
+
+  it('should still hear speech over a noise step after the capped utterance', () => {
+    const t = setup()
+    startListener(t.stream, { silenceMs: 800, onUtterance: (w) => t.wavs.push(w) })
+    frames(10, 0.001, t.feedFrame)
+    frames(msToFrames(31000), 0.05, t.feedFrame)
+    expect(t.wavs).toHaveLength(1)
+    frames(msToFrames(1000), 0.5, t.feedFrame)
+    frames(msToFrames(900), 0.05, t.feedFrame)
+    expect(t.wavs).toHaveLength(2)
   })
 
   it('should discard frames while muted', () => {
