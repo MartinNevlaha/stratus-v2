@@ -42,8 +42,9 @@ export function matchOptions(sentence: string, labels: string[], multi: boolean)
   })
   const words = spoken.split(' ')
   const labelWords = picked.reduce((n, label) => n + normalize(label).split(' ').length, 0)
-  if (picked.length > 0 && words.length <= labelWords + EXTRA_WORDS) {
-    return multi || picked.length === 1 ? picked : []
+  // A label was named: too long a sentence is a free-form answer, not a number pick.
+  if (picked.length > 0) {
+    return words.length <= labelWords + EXTRA_WORDS && (multi || picked.length === 1) ? picked : []
   }
 
   if (words.length > MAX_NUMBER_WORDS) return []

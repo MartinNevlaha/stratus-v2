@@ -104,6 +104,15 @@ describe('routeSentence', () => {
     })
   })
 
+  it('should answer with the sentence itself when a long sentence names a label and a number', () => {
+    const waits = [wait({ questions: [q('Pokračovať?', ['Áno', 'Nie'])] })]
+    expect(routeSentence({ ...base, text: 'Áno, asi to druhé', waits })).toEqual({
+      kind: 'answer',
+      waitId: 'w1',
+      answers: { 'Pokračovať?': 'Áno, asi to druhé' },
+    })
+  })
+
   it('should answer a multi-select question with the named labels joined by ", "', () => {
     const waits = [wait({ questions: [q('Čo spustiť?', ['Testy', 'Lint', 'Build'], true)] })]
     expect(routeSentence({ ...base, text: 'build a testy', waits })).toEqual({

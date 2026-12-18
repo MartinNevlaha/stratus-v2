@@ -22,7 +22,11 @@ describe('matchOptions', () => {
     expect(matchOptions('no tak asi nie, vďaka', yesNo, false)).toEqual([])
   })
 
-  it('should allow two extra words per label in a multi-select', () => {
+  it('should not fall back to a number word when a named label made the sentence too long', () => {
+    expect(matchOptions('áno, asi to druhé', yesNo, false)).toEqual([])
+  })
+
+  it('should allow the words of the matched labels summed plus two in a multi-select', () => {
     expect(matchOptions('chcem testy a lint', ['Testy', 'Lint'], true)).toEqual(['Testy', 'Lint'])
     expect(matchOptions('chcem testy a lint a ešte niečo', ['Testy', 'Lint'], true)).toEqual([])
   })
