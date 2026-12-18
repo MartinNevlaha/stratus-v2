@@ -475,59 +475,14 @@ func TestAgentActivity_PermissionRequestOpensWait(t *testing.T) {
 	}
 	b := got[0].body
 	if b["session_id"] != "s1" || b["agent_id"] != "a1" || b["terminal_id"] != "lead-1" ||
-		b["tool_name"] != "Bash" || b["detail"] != "rm -rf build" || b["command"] != "rm -rf build" {
+		b["tool_name"] != "Bash" || b["detail"] != "rm -rf build" {
 		t.Errorf("body = %v", b)
 	}
-	if b["cwd"] != "/p/shop/.stratus/worktrees/f1" {
-		t.Errorf("cwd = %v, want the session's cwd, where the server judges the command's branches", b["cwd"])
-	}
-}
-
-// permissionBody runs AgentActivity on a Bash PermissionRequest and returns what it posted
-// to /api/waits/permissions.
-func permissionBody(t *testing.T, command string) map[string]any {
-	t.Helper()
-	var body map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/waits/permissions" {
-			raw, _ := io.ReadAll(r.Body)
-			_ = json.Unmarshal(raw, &body)
+	// The card shows the detail; nothing on the server reads the whole command or where it runs.
+	for _, key := range []string{"command", "cwd"} {
+		if _, ok := b[key]; ok {
+			t.Errorf("body carries %q: %v", key, b)
 		}
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	t.Cleanup(srv.Close)
-	u, _ := url.Parse(srv.URL)
-	_, port, _ := net.SplitHostPort(u.Host)
-	t.Setenv("STRATUS_PORT", port)
-	AgentActivity(HookEvent{HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "Bash",
-		ToolInput: map[string]any{"command": command}})
-	return body
-}
-
-func TestAgentActivity_PermissionRequestLeavesOutAnOversizedCommand(t *testing.T) {
-	limit := strings.Repeat("a", maxPermissionCommand)
-	if b := permissionBody(t, limit); b["command"] != limit {
-		t.Errorf("a command of exactly %d bytes was not sent", maxPermissionCommand)
-	}
-	b := permissionBody(t, limit+"b")
-	if _, ok := b["command"]; ok {
-		t.Errorf("a command of %d bytes was sent, want none", maxPermissionCommand+1)
-	}
-	if d, _ := b["detail"].(string); len(d) != maxToolSummary || b["tool_name"] != "Bash" {
-		t.Errorf("body = detail %d characters, tool %v; want the card's summary", len(d), b["tool_name"])
-	}
-}
-
-func TestAgentActivity_PermissionRequestSendsTheFullCommand(t *testing.T) {
-	command := strings.Repeat("echo krok; ", 26) + "git push origin feature"
-	body := permissionBody(t, command)
-
-	if body["command"] != command {
-		t.Errorf("command = %v, want the full command", body["command"])
-	}
-	if d, _ := body["detail"].(string); len(d) != maxToolSummary {
-		t.Errorf("detail has %d characters, want the %d-character summary", len(d), maxToolSummary)
 	}
 }
 

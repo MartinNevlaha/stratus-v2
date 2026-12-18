@@ -1,9 +1,8 @@
 // Package waits keeps the things Claude is waiting on the user for: open
-// questions (the AskUserQuestion tool), permission requests and release commands
-// (rule 3). A hook holds a question or a release command while the user answers
-// it in the dashboard; the store is the
+// questions (the AskUserQuestion tool) and permission requests. A hook holds a
+// question while the user answers it in the dashboard; the store is the
 // in-memory meeting point between the hook (Await) and the dashboard (List,
-// Answer, Decide, Release). Nothing is persisted.
+// Answer, Release). Nothing is persisted.
 package waits
 
 import (
@@ -18,14 +17,11 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
-
-	"github.com/MartinNevlaha/stratus-v2/release"
 )
 
 const (
 	KindQuestion   = "question"
 	KindPermission = "permission"
-	KindRelease    = "release"
 
 	StateHeld     = "held"
 	StateTerminal = "terminal"
@@ -37,11 +33,6 @@ const (
 	maxDetailRunes  = 300
 	idRandomBytes   = 2
 	idCollisionTrys = 100
-
-	// maxReleaseCommand is the most of a release command a wait keeps, the cap of the
-	// permission path; a longer one keeps that much and truncatedMarker.
-	maxReleaseCommand = 64 << 10
-	truncatedMarker   = "… (skrátené)"
 )
 
 var (
@@ -50,8 +41,7 @@ var (
 	// ErrNotHeld means the wait is not held by a hook any more (it is shown in
 	// the terminal, or already answered).
 	ErrNotHeld = errors.New("wait is not held")
-	// ErrInvalid means the questions, answers or decision do not have the required
-	// shape, or do not fit the kind of the wait.
+	// ErrInvalid means the questions or answers do not have the required shape.
 	ErrInvalid = errors.New("invalid wait")
 )
 
@@ -84,25 +74,13 @@ type Wait struct {
 	State      string     `json:"state"`
 	CreatedAt  string     `json:"created_at"`
 	Questions  []Question `json:"questions,omitempty"`
-	// ReleaseKind is the release.Kind of a permission request whose Bash command
-	// releases, or the kind a "flow" decision on a release wait grants.
-	ReleaseKind string `json:"release_kind,omitempty"`
-	// ReleaseKinds are all release kinds of a release wait's command, in order.
-	ReleaseKinds []string `json:"release_kinds,omitempty"`
-	// Command is the shell command a release wait holds, cut at 64 KiB.
-	Command string `json:"command,omitempty"`
-	// CommandTruncated marks a Command that was cut; it ends with the marker „… (skrátené)“.
-	CommandTruncated bool `json:"command_truncated,omitempty"`
-	// ReleaseSegments are the parts of a release wait's command that release, in order.
-	ReleaseSegments []string `json:"release_segments,omitempty"`
 }
 
-// Result is what Await hands to the hook: the answers, the decision on a
-// release command, or a release meaning the question is shown in the terminal
-// after all. TimedOut marks a release because the wait time ran out.
+// Result is what Await hands to the hook: the answers, or a release meaning the
+// question is shown in the terminal after all. TimedOut marks a release because
+// the wait time ran out.
 type Result struct {
 	Answers  map[string]string `json:"answers,omitempty"`
-	Decision string            `json:"decision,omitempty"`
 	Released bool              `json:"released"`
 	TimedOut bool              `json:"timed_out,omitempty"`
 }
@@ -113,7 +91,6 @@ type entry struct {
 	ch       chan Result // buffered 1; receives the one transition out of "held and unanswered"
 	answered bool
 	answers  map[string]string // set with answered
-	decision string            // set with answered (release waits)
 }
 
 // Store is the set of open waits. It is safe for concurrent use.
@@ -192,43 +169,6 @@ func (s *Store) OpenPermission(sessionID, agentID, terminalID, toolName, detail 
 	})
 }
 
-// OpenRelease registers a release command held for the user's decision in the
-// window: once, flow (until the flow ends) or deny. kinds are the release kinds of
-// the command; kind is the one a "flow" decision grants; segments are the parts of the
-// command that release. The command and each segment are kept up to 64 KiB.
-func (s *Store) OpenRelease(sessionID, agentID, terminalID string, kind release.Kind, kinds []release.Kind, command string, segments []string) Wait {
-	cmd, cut := capCommand(command)
-	segs := make([]string, len(segments))
-	for i, seg := range segments {
-		segs[i], _ = capCommand(seg)
-	}
-	return s.add(Wait{
-		Kind:             KindRelease,
-		SessionID:        sessionID,
-		AgentID:          agentID,
-		TerminalID:       terminalID,
-		ReleaseKind:      string(kind),
-		ReleaseKinds:     kindNames(kinds),
-		Command:          cmd,
-		CommandTruncated: cut,
-		ReleaseSegments:  segs,
-		State:            StateHeld,
-	})
-}
-
-// capCommand keeps the first maxReleaseCommand bytes of a longer command, cut between
-// characters, and adds truncatedMarker; it reports whether it cut.
-func capCommand(command string) (string, bool) {
-	if len(command) <= maxReleaseCommand {
-		return command, false
-	}
-	n := maxReleaseCommand
-	for n > 0 && !utf8.RuneStart(command[n]) {
-		n--
-	}
-	return command[:n] + truncatedMarker, true
-}
-
 func (s *Store) add(w Wait) Wait {
 	s.mu.Lock()
 	now := s.now().UTC()
@@ -274,33 +214,6 @@ func (s *Store) Annotate(id, flowID, flowTitle string) {
 	}
 }
 
-// kindNames turns release kinds into the strings a Wait carries.
-func kindNames(kinds []release.Kind) []string {
-	names := make([]string, len(kinds))
-	for i, k := range kinds {
-		names[i] = string(k)
-	}
-	return names
-}
-
-// AnnotateRelease records that a wait (a permission request) is about a release command
-// of the given kinds; kind is the one a flow grant from the wait would cover, empty when
-// the flow has granted them all.
-func (s *Store) AnnotateRelease(id string, kind release.Kind, kinds []release.Kind) {
-	s.mu.Lock()
-	e, ok := s.entries[id]
-	if ok {
-		e.wait.ReleaseKind = string(kind)
-		e.wait.ReleaseKinds = kindNames(kinds)
-	}
-	fn := s.onChange
-	visible := ok && !e.answered
-	s.mu.Unlock()
-	if visible {
-		notify(fn)
-	}
-}
-
 // Get returns the open wait with the given id; answered waits are not open.
 func (s *Store) Get(id string) (Wait, bool) {
 	s.mu.Lock()
@@ -321,10 +234,6 @@ func (s *Store) Answer(id string, answers map[string]string) error {
 		s.mu.Unlock()
 		return fmt.Errorf("answer wait %s: %w", id, ErrNotFound)
 	}
-	if e.wait.Kind == KindRelease {
-		s.mu.Unlock()
-		return fmt.Errorf("answer wait %s: a release wait takes a decision, not answers: %w", id, ErrInvalid)
-	}
 	if e.wait.State != StateHeld || e.answered {
 		s.mu.Unlock()
 		return fmt.Errorf("answer wait %s: %w", id, ErrNotHeld)
@@ -340,35 +249,6 @@ func (s *Store) Answer(id string, answers map[string]string) error {
 	e.answered = true
 	e.answers = copied
 	e.ch <- Result{Answers: copied}
-	fn := s.onChange
-	s.mu.Unlock()
-	notify(fn)
-	return nil
-}
-
-// Decide delivers the user's decision on a held release wait: once, flow or deny.
-func (s *Store) Decide(id, decision string) error {
-	s.mu.Lock()
-	e, ok := s.entries[id]
-	if !ok {
-		s.mu.Unlock()
-		return fmt.Errorf("decide wait %s: %w", id, ErrNotFound)
-	}
-	if e.wait.Kind != KindRelease {
-		s.mu.Unlock()
-		return fmt.Errorf("decide wait %s: a %s wait takes no decision: %w", id, e.wait.Kind, ErrInvalid)
-	}
-	if e.wait.State != StateHeld || e.answered {
-		s.mu.Unlock()
-		return fmt.Errorf("decide wait %s: %w", id, ErrNotHeld)
-	}
-	if decision != "once" && decision != "flow" && decision != "deny" {
-		s.mu.Unlock()
-		return fmt.Errorf("decide wait %s: unknown decision %q (known: once, flow, deny): %w", id, decision, ErrInvalid)
-	}
-	e.answered = true
-	e.decision = decision
-	e.ch <- Result{Decision: decision}
 	fn := s.onChange
 	s.mu.Unlock()
 	notify(fn)
@@ -464,10 +344,10 @@ func (s *Store) finish(e *entry, res Result) Result {
 	return res
 }
 
-// takeAnswers reads an answered entry's answers or decision and removes it. Caller holds s.mu.
+// takeAnswers reads an answered entry's answers and removes it. Caller holds s.mu.
 func (s *Store) takeAnswers(e *entry) Result {
 	delete(s.entries, e.wait.ID)
-	return Result{Answers: e.answers, Decision: e.decision}
+	return Result{Answers: e.answers}
 }
 
 // giveUp ends an Await that timed out (cause nil) or lost its caller (cause
@@ -597,7 +477,5 @@ func cloneQuestions(qs []Question) []Question {
 
 func cloneWait(w Wait) Wait {
 	w.Questions = cloneQuestions(w.Questions)
-	w.ReleaseKinds = append([]string(nil), w.ReleaseKinds...)
-	w.ReleaseSegments = append([]string(nil), w.ReleaseSegments...)
 	return w
 }

@@ -56,6 +56,13 @@ var removedRoutes = []struct{ method, path string }{
 	{"GET", "/api/integrations/github/ci/failure"},
 	// Asset proposals of onboarding.
 	{"POST", "/api/onboarding/propose-assets"},
+	// Rule 3: release checks, window decisions, flow grants and deploy commands.
+	{"POST", "/api/release/check"},
+	{"POST", "/api/release/record"},
+	{"POST", "/api/flows/f1/release-grant"},
+	{"POST", "/api/waits/w1/decide"},
+	{"GET", "/api/config/release"},
+	{"PUT", "/api/config/release"},
 }
 
 const testIndexHTML = "<!doctype html><title>stratus</title>"

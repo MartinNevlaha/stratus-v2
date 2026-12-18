@@ -1,7 +1,9 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -139,5 +141,30 @@ func TestValidateQuestionsConfig_Bounds(t *testing.T) {
 		if err := ValidateQuestionsConfig(QuestionsConfig{WaitSeconds: n}); err == nil {
 			t.Errorf("wait_seconds %d: want an error", n)
 		}
+	}
+}
+
+// TestSave_KeepsTheReleaseKeyOfAnOlderVersion: the "release" section of a build that had rule 3
+// loads, and saving the config leaves it as it was, so a .stratus.json kept in git does not change.
+func TestSave_KeepsTheReleaseKeyOfAnOlderVersion(t *testing.T) {
+	cfg := loadWithJSON(t, `{"release":{"deploy_commands":["make release"]}}`)
+	if err := cfg.Save(".stratus.json"); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	data, err := os.ReadFile(".stratus.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sections map[string]json.RawMessage
+	if err := json.Unmarshal(data, &sections); err != nil {
+		t.Fatalf("saved config: %v", err)
+	}
+	var release any
+	if err := json.Unmarshal(sections["release"], &release); err != nil {
+		t.Fatalf("release section %q: %v", sections["release"], err)
+	}
+	want := map[string]any{"deploy_commands": []any{"make release"}}
+	if !reflect.DeepEqual(release, want) {
+		t.Errorf("release section = %v, want %v", release, want)
 	}
 }
