@@ -295,6 +295,44 @@ func TestDetectAll_ProjectRootVariableCd(t *testing.T) {
 	}
 }
 
+// A directory the command computes itself (a command substitution, or a variable the command
+// assigns) cannot be followed: a merge there counts as merge-main, so it is asked about. This
+// is how superpowers:finishing-a-development-branch merges from a worktree.
+func TestDetectAll_MergeInAComputedDirectory(t *testing.T) {
+	hasMergeMain := func(cmd string, branchOf BranchOf) bool {
+		for _, k := range DetectAll(cmd, branchOf, nil) {
+			if k == MergeMain {
+				return true
+			}
+		}
+		return false
+	}
+	// The coordinator runs in its worktree on flow/f1; /src/shop is the main checkout.
+	inWorktree := at(map[string]string{".": "flow/f1", "/src/shop": "main", "/src/wt": "flow/f1"})
+	const mainRoot = `MAIN_ROOT=$(git -C "$(git rev-parse --git-common-dir)/.." rev-parse --show-toplevel); `
+	for cmd, want := range map[string]bool{
+		mainRoot + `cd "$MAIN_ROOT" && git merge flow/f1`:                                                      true,
+		mainRoot + `git -C "$MAIN_ROOT" merge flow/f1`:                                                         true,
+		mainRoot + `cd "$MAIN_ROOT" && git checkout main && git merge flow/f1`:                                 true,
+		"MAIN_ROOT=`git rev-parse --show-toplevel`; cd \"$MAIN_ROOT\" && git merge flow/f1":                    true,
+		"export MAIN_ROOT=/src/x; cd ${MAIN_ROOT}/web && git merge flow/f1":                                    true,
+		`cd "$(git -C "$(git rev-parse --git-common-dir)/.." rev-parse --show-toplevel)" && git merge flow/f1`: true,
+		"cd `git rev-parse --show-toplevel` && git merge flow/f1":                                              true,
+		// back on a directory the guard can follow
+		mainRoot + `cd "$MAIN_ROOT" && cd /src/wt && git merge x`: false,
+		mainRoot + `git -C /src/wt merge x`:                       false,
+		// a computed directory inside a substitution does not leak out of it
+		`X=$(cd "$(dirname "$0")" && pwd); git merge x`: false,
+		// a variable the command does not assign keeps the unsure rule
+		`cd "$OTHER" && git merge x`:   false,
+		mainRoot + `git merge --abort`: false,
+	} {
+		if got := hasMergeMain(cmd, inWorktree); got != want {
+			t.Errorf("in a worktree: DetectAll(%q) has merge-main = %v, want %v", cmd, got, want)
+		}
+	}
+}
+
 func TestDetect_TimeWithOptions(t *testing.T) {
 	for _, cmd := range []string{"time -p git push", "time -p -- git push"} {
 		if kind, _ := Detect(cmd, on("feature"), nil); kind != Push {

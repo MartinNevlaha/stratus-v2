@@ -93,12 +93,22 @@ func Segments(command string, branchOf BranchOf, deploy []string) []string {
 // directory the shell computes, a subshell, a pipeline or a background job), a later
 // merge counts as merge-main when the command's cwd or any directory it named so far is on
 // main, by a checkout of the command or on disk.
+//
+// A merge in a directory the command computes itself (a cd or git -C target with a command
+// substitution, or with a variable the command assigns) counts as merge-main: that directory
+// may be any checkout, the main one included, and asking once too often is the safe side.
 func eachRelease(command string, branchOf BranchOf, deploy []string, fn func(Kind, string) bool) {
+	type place struct {
+		dir      string
+		computed bool
+	}
 	dir := "."                        // where the next segment runs, as cd named it
-	var outer []string                // the directory to return to at the ) of each open subshell
+	computed := false                 // dir is a directory the command computed (see above)
+	var outer []place                 // where to return at the ) of each open subshell
 	unsure := false                   // the command may run somewhere dir does not name
 	named := []string{"."}            // every directory the command named so far
 	checkedOut := map[string]string{} // branches the command checked out, by resolved directory
+	assigned := map[string]bool{}     // variables the command assigns
 	isMain := func(b string) bool { return b == "main" || b == "master" }
 	onDisk := func(d string) string {
 		if branchOf == nil {
@@ -124,11 +134,11 @@ func eachRelease(command string, branchOf BranchOf, deploy []string, fn func(Kin
 	for _, seg := range splitSegments(command) {
 		switch seg {
 		case "(":
-			outer, unsure = append(outer, dir), true
+			outer, unsure = append(outer, place{dir, computed}), true
 			continue
 		case ")":
 			if n := len(outer); n > 0 {
-				dir, outer = outer[n-1], outer[:n-1]
+				dir, computed, outer = outer[n-1].dir, outer[n-1].computed, outer[:n-1]
 			}
 			unsure = true
 			continue
@@ -137,6 +147,7 @@ func eachRelease(command string, branchOf BranchOf, deploy []string, fn func(Kin
 			continue
 		}
 		words := tokenize(seg)
+		noteAssignments(words, assigned)
 		words = skipLeading(words)
 		if len(words) == 0 {
 			continue
@@ -146,24 +157,32 @@ func eachRelease(command string, branchOf BranchOf, deploy []string, fn func(Kin
 		case "cd", "pushd", "popd":
 			target, ok := firstPositional(words[1:])
 			next, known := resolveDir(dir, target)
-			if !ok || !known || name == "popd" || strings.HasPrefix(target, "+") {
+			if ok && name != "popd" && isComputed(target, assigned) {
+				computed, unsure = true, true
+			} else if !ok || !known || name == "popd" || strings.HasPrefix(target, "+") {
 				unsure = true
 			} else {
 				dir, named = next, append(named, next)
+				computed = computed && !isRooted(next)
 			}
 		case "git":
 			dirs, sub, args := gitSubcommand(words[1:])
-			gitDir := dir
+			gitDir, gitComputed := dir, computed
 			for _, d := range dirs {
 				next, known := resolveDir(gitDir, d)
 				gitDir, unsure = next, unsure || !known
+				if isComputed(d, assigned) {
+					gitComputed = true
+				} else if known && isRooted(next) {
+					gitComputed = false
+				}
 			}
 			named = append(named, gitDir)
 			switch sub {
 			case "push":
 				kind = Push
 			case "merge":
-				if !hasAny(args, "--abort", "--continue") && onMain(gitDir) {
+				if !hasAny(args, "--abort", "--continue") && (gitComputed || onMain(gitDir)) {
 					kind = MergeMain
 				}
 			case "checkout", "switch":
@@ -188,6 +207,52 @@ func eachRelease(command string, branchOf BranchOf, deploy []string, fn func(Kin
 			return
 		}
 	}
+}
+
+// declarers assign the NAME=value words after them (and their options).
+var declarers = map[string]bool{"export": true, "local": true, "declare": true, "typeset": true, "readonly": true}
+
+// noteAssignments adds the variables a segment assigns to assigned: its leading NAME=value
+// words, and those after export, local, declare, typeset or readonly.
+func noteAssignments(words []string, assigned map[string]bool) {
+	i := 0
+	for ; i < len(words); i++ {
+		m := assignRe.FindStringSubmatch(words[i])
+		if m == nil {
+			break
+		}
+		assigned[m[1]] = true
+	}
+	if i < len(words) && declarers[words[i]] {
+		for _, w := range words[i+1:] {
+			if m := assignRe.FindStringSubmatch(w); m != nil {
+				assigned[m[1]] = true
+			}
+		}
+	}
+}
+
+// varRefRe matches a $NAME or ${NAME reference and captures NAME.
+var varRefRe = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
+
+// isComputed reports whether a cd or git -C target is a directory the command computes
+// itself: it holds a command substitution ($( or a backtick) or a variable the command assigns.
+func isComputed(target string, assigned map[string]bool) bool {
+	if strings.Contains(target, "$(") || strings.Contains(target, "`") {
+		return true
+	}
+	for _, m := range varRefRe.FindAllStringSubmatch(target, -1) {
+		if assigned[m[1]] {
+			return true
+		}
+	}
+	return false
+}
+
+// isRooted reports whether a resolved directory stands on its own (absolute or ~), rather than
+// relative to the directory before it.
+func isRooted(dir string) bool {
+	return path.IsAbs(dir) || dir == "~" || strings.HasPrefix(dir, "~/")
 }
 
 // joinDir is the directory target names from base: an absolute or ~ path itself, else
@@ -328,8 +393,8 @@ func CallsDecisionEndpoint(command string) bool {
 	return false
 }
 
-// assignRe matches a leading VAR=value assignment.
-var assignRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+// assignRe matches a leading VAR=value assignment and captures VAR.
+var assignRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)=`)
 
 // keywords start a command without being it (`if x; then git push`, `{ git push; }`).
 var keywords = map[string]bool{

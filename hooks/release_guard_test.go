@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sync"
@@ -533,6 +534,49 @@ func TestReleaseGuard_MergeIntoMainFromAnotherCheckout(t *testing.T) {
 	releaseGuard(bashEvent("PreToolUse", "git -C "+feature+" merge x", main), srv.URL, "t1", &http.Client{})
 	if n := atomic.LoadInt32(&calls.n); n != before {
 		t.Errorf("git -C <feature worktree> merge from the main checkout: %d requests, want none", n-before)
+	}
+}
+
+// The final review's probe: the Koordinátor, in its linked worktree on flow/flow-a, merges into
+// the main checkout named in every way the finishing skill or a model writes it.
+func TestReleaseGuard_MergeIntoMainFromTheCoordinatorWorktree(t *testing.T) {
+	releaseEnv(t)
+	root := t.TempDir()
+	git := func(dir string, args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git(root, "init", "-q", "-b", "main")
+	git(root, "config", "user.email", "t@example.com")
+	git(root, "config", "user.name", "Test")
+	git(root, "config", "commit.gpgsign", "false")
+	git(root, "commit", "-q", "--allow-empty", "-m", "init")
+	wt := filepath.Join(root, ".stratus", "worktrees", "flow-a")
+	git(root, "worktree", "add", "-q", "-b", "flow/flow-a", wt)
+	t.Setenv("STRATUS_PROJECT_ROOT", root)
+	srv, calls := releaseServer(t, `{"decision":"ask","reason":"r"}`, "")
+
+	const mainRoot = `MAIN_ROOT=$(git -C "$(git rev-parse --git-common-dir)/.." rev-parse --show-toplevel); `
+	for _, command := range []string{
+		`cd "$STRATUS_PROJECT_ROOT" && git merge flow/flow-a`,
+		"git -C " + root + " merge flow/flow-a",
+		"cd ../../.. && git merge flow/flow-a",
+		`cd "$MAIN_ROOT" && git checkout main && git merge flow/flow-a`,
+		mainRoot + `cd "$MAIN_ROOT" && git merge flow/flow-a`,
+		mainRoot + `git -C "$MAIN_ROOT" merge flow/flow-a`,
+	} {
+		calls.checked = nil
+		releaseGuard(bashEvent("PreToolUse", command, wt), srv.URL, "t1", &http.Client{})
+		if got := calls.checkedKinds(); !reflect.DeepEqual(got, []string{"merge-main"}) {
+			t.Errorf("%q from the coordinator's worktree: checked kinds = %v, want merge-main", command, got)
+		}
+	}
+	before := atomic.LoadInt32(&calls.n)
+	releaseGuard(bashEvent("PreToolUse", "git merge feature/x", wt), srv.URL, "t1", &http.Client{})
+	if n := atomic.LoadInt32(&calls.n); n != before {
+		t.Errorf("a merge into the worktree's own branch: %d requests, want none", n-before)
 	}
 }
 
