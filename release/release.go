@@ -506,7 +506,8 @@ func hasWordPrefix(words, prefix []string) bool {
 // splitSegments splits a shell command at &&, ||, ;, |, a lone &, parentheses and newlines
 // outside quotes. Heredoc bodies and comments are dropped: they are data, not commands.
 // Each parenthesis, pipe and lone & is also a segment of its own ("(", ")", "|", "&"): the
-// commands they enclose or join run in a subshell.
+// commands they enclose or join run in a subshell. The commands of a substitution inside
+// double quotes or between backticks come first, between "(" and ")", as a subshell does.
 func splitSegments(cmd string) []string {
 	var segs []string
 	var cur strings.Builder
@@ -528,15 +529,22 @@ func splitSegments(cmd string) []string {
 		case c == '\'' || c == '"':
 			end := closingQuote(rs, i)
 			cur.WriteString(string(rs[i : end+1]))
+			if c == '"' {
+				segs = append(segs, substitutionSegments(inside(rs, i, end, '"'))...)
+			}
+			i = end
+		case c == '`':
+			end := closingBacktick(rs, i)
+			cur.WriteString(string(rs[i : end+1]))
+			segs = append(segs, subshell(inside(rs, i, end, '`'))...)
 			i = end
 		case c == '#' && (cur.Len() == 0 || strings.HasSuffix(cur.String(), " ") || strings.HasSuffix(cur.String(), "\t")):
 			for i+1 < len(rs) && rs[i+1] != '\n' {
 				i++
 			}
-		case c == '<' && i+1 < len(rs) && rs[i+1] == '<' && (i == 0 || rs[i-1] != '<') && (i+2 >= len(rs) || rs[i+2] != '<'):
+		case heredocAt(rs, i):
 			delim, next := heredocDelimiter(rs, i+2)
-			// A numeric word is a shift (`$((1<<3))`), not a delimiter; `<<<` is a here-string.
-			if delim != "" && strings.Trim(delim, "0123456789") != "" {
+			if delim != "" {
 				heredocs = append(heredocs, delim)
 			}
 			cur.WriteString("<<")
@@ -574,19 +582,121 @@ func splitSegments(cmd string) []string {
 }
 
 // closingQuote returns the index of the quote that closes the one at rs[i], or the last
-// index when it is never closed. Backslash escapes inside double quotes.
+// index when it is never closed. Inside double quotes a backslash escapes the next rune and a
+// substitution ($(…) or `…`) runs to its own end: its quotes and heredoc bodies do not close
+// the string.
 func closingQuote(rs []rune, i int) int {
 	q := rs[i]
 	for j := i + 1; j < len(rs); j++ {
-		if q == '"' && rs[j] == '\\' {
+		switch {
+		case q == '"' && rs[j] == '\\':
 			j++
-			continue
-		}
-		if rs[j] == q {
+		case q == '"' && rs[j] == '$' && j+1 < len(rs) && rs[j+1] == '(':
+			j = closingParen(rs, j+1)
+		case q == '"' && rs[j] == '`':
+			j = closingBacktick(rs, j)
+		case rs[j] == q:
 			return j
 		}
 	}
 	return len(rs) - 1
+}
+
+// closingParen returns the index of the ) that closes the ( at rs[i], or the last index when
+// it is never closed. Quotes, substitutions, comments and heredoc bodies inside are skipped.
+func closingParen(rs []rune, i int) int {
+	depth := 0
+	var heredocs []string
+	for j := i; j < len(rs); j++ {
+		c := rs[j]
+		switch {
+		case c == '\\':
+			j++
+		case c == '\'' || c == '"':
+			j = closingQuote(rs, j)
+		case c == '`':
+			j = closingBacktick(rs, j)
+		case c == '#' && j > i && strings.ContainsRune(" \t\n", rs[j-1]):
+			for j+1 < len(rs) && rs[j+1] != '\n' {
+				j++
+			}
+		case heredocAt(rs, j):
+			delim, next := heredocDelimiter(rs, j+2)
+			if delim != "" {
+				heredocs = append(heredocs, delim)
+			}
+			j = next - 1
+		case c == '\n':
+			j = skipHeredocBodies(rs, j+1, heredocs) - 1
+			heredocs = nil
+		case c == '(':
+			depth++
+		case c == ')':
+			if depth--; depth == 0 {
+				return j
+			}
+		}
+	}
+	return len(rs) - 1
+}
+
+// closingBacktick returns the index of the backtick that closes the one at rs[i], or the last
+// index when it is never closed.
+func closingBacktick(rs []rune, i int) int {
+	for j := i + 1; j < len(rs); j++ {
+		if rs[j] == '\\' {
+			j++
+		} else if rs[j] == '`' {
+			return j
+		}
+	}
+	return len(rs) - 1
+}
+
+// substitutionSegments returns the segments of every substitution ($(…) or `…`) in the text
+// of a double-quoted string, each between "(" and ")".
+func substitutionSegments(rs []rune) []string {
+	var segs []string
+	for j := 0; j < len(rs); j++ {
+		switch {
+		case rs[j] == '\\':
+			j++
+		case rs[j] == '$' && j+1 < len(rs) && rs[j+1] == '(':
+			end := closingParen(rs, j+1)
+			segs = append(segs, subshell(inside(rs, j+1, end, ')'))...)
+			j = end
+		case rs[j] == '`':
+			end := closingBacktick(rs, j)
+			segs = append(segs, subshell(inside(rs, j, end, '`'))...)
+			j = end
+		}
+	}
+	return segs
+}
+
+// inside returns the text between the opener at rs[open] and its closer at rs[end], as the
+// closing* functions found it; an unterminated one (rs[end] is not its closer, or the opener
+// is the last rune) runs to the end of rs.
+func inside(rs []rune, open, end int, closer rune) []rune {
+	if end > open && rs[end] == closer {
+		return rs[open+1 : end]
+	}
+	return rs[open+1:]
+}
+
+// subshell returns the segments of a command that runs in a subshell, between "(" and ")".
+func subshell(cmd []rune) []string {
+	return append(append([]string{"("}, splitSegments(string(cmd))...), ")")
+}
+
+// heredocAt reports whether rs[i] starts a heredoc: `<<` that is neither `<<<` (a
+// here-string) nor followed by a number (a shift, as in `$((1<<3))`).
+func heredocAt(rs []rune, i int) bool {
+	if rs[i] != '<' || i+1 >= len(rs) || rs[i+1] != '<' || (i > 0 && rs[i-1] == '<') || (i+2 < len(rs) && rs[i+2] == '<') {
+		return false
+	}
+	delim, _ := heredocDelimiter(rs, i+2)
+	return delim == "" || strings.Trim(delim, "0123456789") != ""
 }
 
 // heredocDelimiter reads the delimiter after `<<` starting at rs[i] (`<<-'EOF'`, `<< EOF`)
@@ -647,11 +757,7 @@ func tokenize(seg string) []string {
 			inWord = true
 		case c == '\'' || c == '"':
 			end := closingQuote(rs, i)
-			inner := rs[i+1 : end]
-			if end == len(rs)-1 && rs[end] != c {
-				inner = rs[i+1:]
-			}
-			cur.WriteString(string(inner))
+			cur.WriteString(string(inside(rs, i, end, c)))
 			inWord = true
 			i = end
 		case c == ' ' || c == '\t' || c == '\n':

@@ -322,6 +322,7 @@
       <h3>Hlas</h3>
       <p class="section-desc">
         Prepis reči a hlas, ktorý číta odpovede nahlas. Kľúč zostane na serveri; okno ho už neukáže.
+        Prázdna adresa prepis alebo hlas vypne a zmaže jeho uložený kľúč.
       </p>
 
       <div class="form-group">

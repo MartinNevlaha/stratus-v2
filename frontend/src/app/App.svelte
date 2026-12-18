@@ -43,6 +43,10 @@
   const epochs = new Map<string, number>()
   const epochOf = (root: string) => epochs.get(root) ?? 0
   let restartingRoot = '' // the project restartAll is working on
+  // The port and version each project's server last answered with while running. A dashboard
+  // does not reload itself: when its server comes back on another port or version (restarted
+  // outside the window, or moved), the open iframe is recreated from a fresh open.
+  const served = new Map<string, { port: number; version: string }>()
 
   function message(e: unknown): string {
     return e instanceof Error ? e.message : String(e)
@@ -81,6 +85,9 @@
         const { url } = await openProject(root)
         if (epoch !== epochOf(root)) return
         opened[root] = { url, key: `${root}#${++generation}` }
+        // The new iframe shows the server on the port it answered, at a version its next
+        // report tells; only a change after that reloads it.
+        served.set(root, { port: Number(new URL(url).port), version: '' })
       } catch (e) {
         if (epoch === epochOf(root)) openErrors[root] = message(e)
       } finally {
@@ -107,7 +114,21 @@
     delete openErrors[root]
     delete pending[root]
     pendingFocus.delete(root)
+    served.delete(root)
     if (selectedRoot === root) selectedRoot = null
+  }
+
+  function noteServed(s: AppState) {
+    for (const p of s.projects) {
+      if (!p.running || !p.port || !p.version) continue
+      const before = served.get(p.root)
+      served.set(p.root, { port: p.port, version: p.version })
+      if (!before) continue
+      const moved = before.port !== p.port
+      const updated = before.version !== '' && before.version !== p.version
+      if (!moved && !updated) continue
+      if (opened[p.root] && restartingRoot !== p.root) void open(p.root)
+    }
   }
 
   function onState(s: AppState) {
@@ -116,6 +137,7 @@
     const known = new Set([...Object.keys(opened), ...Object.keys(pending), ...Object.keys(openErrors), ...inflight.keys()])
     for (const root of known) if (!roots.has(root)) dropProject(root)
     if (selectedRoot !== null && !roots.has(selectedRoot)) selectedRoot = null
+    noteServed(s)
   }
 
   function onFocus(root: string, terminalId: string) {

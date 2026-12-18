@@ -20,7 +20,10 @@ const (
 	// BriefInstruction is added to the context of a prompt that was spoken.
 	BriefInstruction = "Táto správa prišla hlasom. Odpovedz krátko, v celých vetách, bez kódu, tabuliek, zoznamov a ciest k súborom, aby sa to dalo počúvať. Keď sa pýta, čo robia agenti, použi nástroj agents_status."
 
-	sentenceTTL     = 10 * time.Minute
+	sentenceTTL = 10 * time.Minute
+	// replyTTL bounds the answer being read while its turn runs (a long task answers late);
+	// it only matters when the session dies without a Stop or SessionEnd.
+	replyTTL        = 2 * time.Hour
 	maxPerSession   = 50
 	sentenceIDBytes = 8
 )

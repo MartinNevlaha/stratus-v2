@@ -386,3 +386,66 @@ func TestDirect_GitGhOrDeployItself(t *testing.T) {
 		}
 	}
 }
+
+func TestDetect_SubstitutionInsideDoubleQuotes(t *testing.T) {
+	// Claude Code's commit form: a heredoc inside "$(…)". Its body may hold any quote or
+	// parenthesis; none of them closes the string, so the push after it is seen.
+	commit := "git commit -m \"$(cat <<'EOF'\nfix: 5\" screen (and a ` too)\n\nCo-Authored-By: x\nEOF\n)\""
+	for cmd, want := range map[string]Kind{
+		commit + " && git push":                               Push,
+		commit + "\ngit push origin HEAD":                     Push,
+		`git commit -m "it's (really) done" && git push`:      Push,
+		`OUT="$(git push 2>&1)"`:                              Push,
+		"echo \"`git push`\"":                                 Push,
+		"x=`git push`":                                        Push,
+		`echo "$(echo "a" && gh pr merge 3)"`:                 PRMerge,
+		`git -C "$(dirname "$(pwd)")" merge feature`:          MergeMain,
+		`echo "$(echo git push)"`:                             "",
+		`echo "cost \$(5) and \"quoted\" text" && git status`: "",
+		commit + " && git status":                             "",
+	} {
+		if kind, _ := Detect(cmd, on("feature"), nil); kind != want {
+			t.Errorf("Detect(%q) = %q, want %q", cmd, kind, want)
+		}
+	}
+}
+
+func TestDetect_UnterminatedInputDoesNotPanic(t *testing.T) {
+	for cmd, want := range map[string]Kind{
+		"echo `":               "",
+		`echo "`:               "",
+		`echo '`:               "",
+		"echo \"$(echo `)\"":   "",
+		`echo "$(`:             "",
+		"git push `":           Push,
+		`git push "`:           Push,
+		"x=`git push":          Push,
+		`OUT="$(git push 2>&1`: Push,
+		"gh pr merge 3 '":      PRMerge,
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("Detect(%q) panicked: %v", cmd, r)
+				}
+			}()
+			if kind, _ := Detect(cmd, on("feature"), nil); kind != want {
+				t.Errorf("Detect(%q) = %q, want %q", cmd, kind, want)
+			}
+			_ = CallsDecisionEndpoint(cmd)
+		}()
+	}
+}
+
+func FuzzDetect_NoPanic(f *testing.F) {
+	for _, seed := range []string{
+		"git commit -m \"$(cat <<'EOF'\nx\" (y)\nEOF\n)\" && git push",
+		"echo `", `echo "$(`, "x=$((1<<3)) <<< \"a\"", `cd "$(dirname "$0")" && git merge x`, "a\\",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, cmd string) {
+		Detect(cmd, on("main"), []string{"make release"})
+		CallsDecisionEndpoint(cmd)
+	})
+}

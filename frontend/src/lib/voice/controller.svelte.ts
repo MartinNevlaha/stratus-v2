@@ -3,7 +3,7 @@
 // Replies to spoken sentences and Stratus's own announcements are read aloud.
 
 import { appChannel } from '../embed'
-import { answerWait, getVoiceConfig, listWaits, recordVoiceSentence, transcribeAudio } from '../api'
+import { answerWait, getVoiceConfig, listWaits, recordVoiceSentence, SttOffError, transcribeAudio } from '../api'
 import { appState } from '../store.svelte'
 import { listTerminals, terminalShowsDialog, type SessionInfo } from '../terminals'
 import type { Flow, FlowStatus, Wait } from '../types'
@@ -24,12 +24,14 @@ const WAITING_WITH_WAIT = ['permission_prompt', 'ask_user_question']
 
 const SENT = 'Odoslané'
 const HELD = 'Podržané, kým je otvorená žiadosť o povolenie'
+const NO_SESSION = 'Podržané, kým sa nezačne nová relácia'
 const MULTI = 'Otázka má viac častí, odpovedz na karte.'
 const NOT_CONNECTED = 'Neodoslané: terminál nie je pripojený.'
 const CUSTOM_ANSWER = 'Vlastná odpoveď na otázku'
 const ANSWER_FAILED = 'Neodoslané: odpoveď sa nepodarilo poslať.'
 const MIC_ERROR = 'Mikrofón sa nepodarilo zapnúť.'
 const STT_ERROR = 'Prepis zlyhal.'
+const STT_OFF = 'Prepis je vypnutý: nastav jeho adresu v Nastaveniach → Hlas.'
 const PLAYBACK_ERROR = 'Hlas sa nepodarilo prehrať.'
 
 // The mounted terminal voice mode types into.
@@ -55,7 +57,7 @@ interface VoiceReply {
   text: string
 }
 
-type Outcome = 'sent' | 'not_connected' | 'held' | 'enter_held' | 'stopped'
+type Outcome = 'sent' | 'not_connected' | 'held' | 'enter_held' | 'no_session' | 'stopped'
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -86,6 +88,11 @@ class VoiceMode {
   #flows = new Map<string, FlowStatus>()
   // Held entries whose text is already in the terminal; only Enter is outstanding.
   #typed = new Set<number>()
+  // Sessions of the terminal that ended (/clear): never followed again, though the terminal
+  // list names one until the next session starts. Between the two a sentence is held, so it
+  // is recorded in the next session and its answer read there.
+  #ended = new Set<string>()
+  #betweenSessions = false
   // Sentences are handled one at a time, so keys of two sentences never interleave.
   #chain: Promise<void> = Promise.resolve()
   #nextId = 0
@@ -182,6 +189,8 @@ class VoiceMode {
     this.#announced = null
     this.#flows.clear()
     this.#typed.clear()
+    this.#ended.clear()
+    this.#betweenSessions = false
     this.#chain = Promise.resolve()
     return Promise.all([
       listener?.stop().catch((e: unknown) => console.warn('voice: stop listening failed', e)),
@@ -210,12 +219,24 @@ class VoiceMode {
 
   #add(text: string, state: string, held: boolean): number {
     const id = ++this.#nextId
-    this.entries = [...this.entries, { id, text, state, held }].slice(-MAX_ENTRIES)
+    this.entries = this.#trim([...this.entries, { id, text, state, held }])
     return id
   }
 
   #update(id: number, state: string, held: boolean): void {
-    this.entries = this.entries.map((e) => (e.id === id ? { ...e, state, held } : e))
+    this.entries = this.#trim(this.entries.map((e) => (e.id === id ? { ...e, state, held } : e)))
+  }
+
+  // Keeps at most MAX_ENTRIES sentences by dropping the oldest that are not held: a held one
+  // still has to be sent or its Enter pressed, so it is never pushed out.
+  #trim(entries: VoiceEntry[]): VoiceEntry[] {
+    const out = [...entries]
+    while (out.length > MAX_ENTRIES) {
+      const i = out.findIndex((e) => !e.held)
+      if (i < 0) break
+      out.splice(i, 1)
+    }
+    return out
   }
 
   #route(text: string) {
@@ -234,7 +255,7 @@ class VoiceMode {
       text = (await transcribeAudio(wav)).text.trim()
     } catch (e) {
       console.warn('voice: transcription failed', e)
-      if (gen === this.#generation) this.error = STT_ERROR
+      if (gen === this.#generation) this.error = e instanceof SttOffError ? STT_OFF : STT_ERROR
       return
     }
     if (gen !== this.#generation) return
@@ -261,7 +282,7 @@ class VoiceMode {
         // Sentences reach the terminal in order: a new one waits behind a held one, so its text
         // is never typed before the held sentence or onto one whose Enter is outstanding.
         if (this.entries.some((e) => e.held)) {
-          this.#add(text, HELD, true)
+          this.#add(text, this.#betweenSessions ? NO_SESSION : HELD, true)
           this.#releaseHeld()
           return
         }
@@ -278,6 +299,7 @@ class VoiceMode {
   #entryState(outcome: Exclude<Outcome, 'stopped'>): [string, boolean] {
     if (outcome === 'sent') return [SENT, false]
     if (outcome === 'not_connected') return [NOT_CONNECTED, false]
+    if (outcome === 'no_session') return [NO_SESSION, true]
     return [HELD, true]
   }
 
@@ -290,6 +312,7 @@ class VoiceMode {
     if (!terminalId) return 'stopped'
     if (!t?.canSend()) return 'not_connected'
     if (!typed) {
+      if (this.#betweenSessions) return 'no_session'
       // Best effort: an unrecorded sentence is still typed, only without the short-answer instruction.
       const sessionId = this.#session?.session_id
       if (sessionId) {
@@ -345,7 +368,13 @@ class VoiceMode {
       void this.stop()
       return
     }
+    if (!t.session || this.#ended.has(t.session.session_id)) return
     this.#session ??= t.session
+    // A session that started while its own report was missed (a reconnect) ends the wait too.
+    if (this.#betweenSessions) {
+      this.#betweenSessions = false
+      this.#releaseHeld()
+    }
   }
 
   // Announces each new wait of the session once, then retries the held sentences.
@@ -385,9 +414,15 @@ class VoiceMode {
     // /clear ends the session while the terminal stays; the next session on it is followed.
     // Voice mode turns off only when the terminal is gone.
     if (s.state === 'ended') {
-      if (s.session_id === this.#session?.session_id) this.#session = null
+      if (s.session_id === this.#session?.session_id) {
+        this.#session = null
+        this.#ended.add(s.session_id)
+        this.#betweenSessions = true
+      }
       return
     }
+    if (this.#ended.has(s.session_id)) return
+    this.#betweenSessions = false
     const was = this.#session
     this.#session = s
     const waiting =

@@ -106,6 +106,8 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
     case '/api/stt/transcribe': {
       await world.transcribing
       const text = world.transcripts.shift()
+      if (text === OFF) return json({ error: 'STT not configured' }, 503)
+      if (text === BUSY) return json({ error: 'model is loading' }, 503)
       return text == null ? json({ error: 'stt down' }, 502) : json({ text })
     }
     case '/api/voice/sentences':
@@ -177,6 +179,11 @@ afterEach(async () => {
 })
 
 const startVoice = () => voiceMode.start('lead-1', () => term)
+
+// OFF as a transcript: the server has no transcription endpoint (503).
+const OFF = '\u0000off'
+// BUSY: a configured transcription endpoint answers 503 itself (a model still loading).
+const BUSY = '\u0000busy'
 
 function utter(text: string | null) {
   world.transcripts.push(text)
@@ -540,6 +547,35 @@ describe('a spoken sentence', () => {
     expect(term.sent).toEqual([])
   })
 
+  it('should say the transcription is off when no endpoint is set', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await startVoice()
+    utter(OFF)
+    await vi.waitFor(() => expect(voiceMode.error).toBe('Prepis je vypnutý: nastav jeho adresu v Nastaveniach → Hlas.'))
+  })
+
+  it('should not call a busy transcription endpoint off', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await startVoice()
+    utter(BUSY)
+    await vi.waitFor(() => expect(voiceMode.error).toBe('Prepis zlyhal.'))
+  })
+
+  it('should send a held sentence in the next session even when its start event was missed', async () => {
+    await startVoice()
+    emit('session_state', { session_id: 's1', state: 'ended' })
+    utter('Pridaj aj test.')
+    await vi.waitFor(() => expect(voiceMode.entries[0]?.state).toBe('Podržané, kým sa nezačne nová relácia'))
+
+    // The socket reconnected while s2 started: only the terminal list tells about s2.
+    world.terminals = [lead('lead-1', session({ session_id: 's2', state: 'idle' }))]
+    emit('terminals_changed', { id: 'lead-1' })
+    await vi.waitFor(() => expect(voiceMode.entries[0]?.state).toBe('Odoslané'))
+    expect(posted('/api/voice/sentences').map((c) => c.body)).toEqual([
+      { session_id: 's2', terminal_id: 'lead-1', text: 'Pridaj aj test.' },
+    ])
+  })
+
   it('should say the transcription failed', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     await startVoice()
@@ -550,11 +586,25 @@ describe('a spoken sentence', () => {
   })
 
   it('should keep the last five sentences', async () => {
-    world.waits = [permissionWait()]
     await startVoice()
     for (const n of [1, 2, 3, 4, 5, 6]) utter(`Veta číslo ${n}.`)
     await vi.waitFor(() => expect(posted('/api/stt/transcribe')).toHaveLength(6))
     await vi.waitFor(() => expect(voiceMode.entries.map((e) => e.text)).toEqual([2, 3, 4, 5, 6].map((n) => `Veta číslo ${n}.`)))
+  })
+
+  it('should never push a held sentence out of the panel', async () => {
+    world.waits = [permissionWait()]
+    await startVoice()
+    const texts = [1, 2, 3, 4, 5, 6, 7].map((n) => `Veta číslo ${n}.`)
+    for (const t of texts) utter(t)
+    await vi.waitFor(() => expect(posted('/api/stt/transcribe')).toHaveLength(7))
+    await vi.waitFor(() => expect(voiceMode.entries.map((e) => e.text)).toEqual(texts))
+    expect(voiceMode.entries.every((e) => e.held)).toBe(true)
+
+    world.waits = []
+    emit('waits_changed', { count: 0 })
+    await vi.waitFor(() => expect(term.sent.filter((s) => s !== '\r')).toEqual(texts))
+    await vi.waitFor(() => expect(voiceMode.entries.map((e) => e.text)).toEqual(texts.slice(2)))
   })
 })
 
@@ -650,13 +700,25 @@ describe('turning voice mode off', () => {
     ])
   })
 
-  it('should not record a sentence for a session that ended', async () => {
+  it('should hold a sentence spoken between /clear and the next session and send it there', async () => {
     await startVoice()
     emit('session_state', { session_id: 's1', state: 'ended' })
     utter('Pridaj aj test.')
+    await vi.waitFor(() => expect(voiceMode.entries).toHaveLength(1))
+    expect(voiceMode.entries[0]).toMatchObject({ state: 'Podržané, kým sa nezačne nová relácia', held: true })
+    expect(term.sent).toEqual([])
+
+    // The terminal list still names the ended session until the next one starts.
+    emit('terminals_changed', { id: 'lead-1' })
+    await settle()
+    expect(term.sent).toEqual([])
+
+    emit('session_state', session({ session_id: 's2', state: 'idle' }))
     await vi.waitFor(() => expect(voiceMode.entries[0]?.state).toBe('Odoslané'))
     expect(term.sent).toEqual(['Pridaj aj test.', '\r'])
-    expect(posted('/api/voice/sentences')).toEqual([])
+    expect(posted('/api/voice/sentences').map((c) => c.body)).toEqual([
+      { session_id: 's2', terminal_id: 'lead-1', text: 'Pridaj aj test.' },
+    ])
   })
 
   it('should turn off when the terminal is gone after its session ended', async () => {

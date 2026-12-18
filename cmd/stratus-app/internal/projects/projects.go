@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,7 +42,8 @@ type Registry struct {
 	lastOpen string
 }
 
-// Load reads the registry at path. A missing file yields an empty registry.
+// Load reads the registry at path. A missing file yields an empty registry; so does one that
+// cannot be parsed, after it is moved to path+".corrupt" (".corrupt.1", ... when taken).
 func Load(path string) (*Registry, error) {
 	r := &Registry{path: path}
 	data, err := os.ReadFile(path)
@@ -53,7 +55,14 @@ func Load(path string) (*Registry, error) {
 	}
 	var f registryFile
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("parse project registry %s: %w", path, err)
+		// A registry that cannot be read must not keep the window from opening: it is kept
+		// beside as .corrupt for a manual repair, and the window starts with no projects.
+		aside := freeName(path + ".corrupt")
+		if rerr := os.Rename(path, aside); rerr != nil {
+			return nil, fmt.Errorf("parse project registry %s: %w (moving it aside: %v)", path, err, rerr)
+		}
+		log.Printf("project registry %s could not be read (%v); moved to %s, starting with no projects", path, err, aside)
+		return r, nil
 	}
 	for _, p := range f.Projects {
 		if p.Root != "" && !r.has(p.Root) {
@@ -62,6 +71,18 @@ func Load(path string) (*Registry, error) {
 	}
 	r.lastOpen = f.LastOpen
 	return r, nil
+}
+
+// freeName returns name, or name.1, name.2, ... the first that is not there (or cannot be
+// checked: the rename then reports why).
+func freeName(name string) string {
+	candidate := name
+	for n := 1; ; n++ {
+		if _, err := os.Lstat(candidate); err != nil {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s.%d", name, n)
+	}
 }
 
 // List returns the projects in the order they were added.

@@ -50,6 +50,13 @@ func Resolve(ctx context.Context, shell string, env []string) ([]string, error) 
 
 	var result []string
 	hasPath := false
+	// Every entry env -0 prints ends with NUL; text after the last one (a logout script's
+	// output, say) is not an entry.
+	if i := bytes.LastIndexByte(after, 0); i >= 0 {
+		after = after[:i]
+	} else {
+		after = nil
+	}
 	for _, entry := range strings.Split(string(after), "\x00") {
 		name, _, ok := strings.Cut(entry, "=")
 		if entry == "" || !ok {

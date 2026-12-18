@@ -39,6 +39,47 @@ func TestLoad_MissingFileIsEmpty(t *testing.T) {
 	}
 }
 
+func TestLoad_CorruptFileIsMovedAsideAndEmpty(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "projects.json")
+	if err := os.WriteFile(path, []byte(`{"projects": [`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load of a corrupt file: %v, want an empty registry", err)
+	}
+	if got := reg.List(); len(got) != 0 {
+		t.Errorf("List = %v, want empty", got)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the corrupt file is still at %s (%v)", path, err)
+	}
+	kept, err := os.ReadFile(path + ".corrupt")
+	if err != nil || string(kept) != `{"projects": [` {
+		t.Errorf("moved file = %q, %v; want the corrupt bytes kept", kept, err)
+	}
+	// A second corrupt file does not overwrite the first copy.
+	if err := os.WriteFile(path, []byte(`second`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("Load of a second corrupt file: %v", err)
+	}
+	if first, _ := os.ReadFile(path + ".corrupt"); string(first) != `{"projects": [` {
+		t.Errorf("first copy = %q, want it kept", first)
+	}
+	if second, _ := os.ReadFile(path + ".corrupt.1"); string(second) != `second` {
+		t.Errorf("second copy = %q, want it in %s.corrupt.1", second, path)
+	}
+	if _, err := reg.Add(makeProject(t, dir, "shop")); err != nil {
+		t.Fatalf("Add after a corrupt file: %v", err)
+	}
+	if again, err := Load(path); err != nil || len(again.List()) != 1 {
+		t.Errorf("reload after Add = %v, %v; want one project", again, err)
+	}
+}
+
 func TestAdd_RequiresStratusJSON(t *testing.T) {
 	reg, err := Load(filepath.Join(t.TempDir(), "projects.json"))
 	if err != nil {

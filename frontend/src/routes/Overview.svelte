@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { continuationText } from '$lib/runtime'
   import { appState, dismissUpdate } from '$lib/store'
   import { listWorkflows, deleteWorkflow, listPastItems, listFlows } from '$lib/api'
   import PhaseTimeline from '../components/PhaseTimeline.svelte'
@@ -322,15 +321,8 @@
           <div class="cs-pending">Analyzing changes…</div>
         {/if}
 
-        <!-- Resume buttons -->
+        <!-- Resume button: the /resume skill is gone, the conversation can still be resumed -->
         <div class="resume-row">
-          <button
-            class="btn-resume skill"
-            onclick={() => copyToClipboard(continuationText(wf), `skill-${wf.id}`)}
-            title="Copy workflow continuation"
-          >
-            {copiedId === `skill-${wf.id}` ? 'Copied!' : continuationText(wf)}
-          </button>
           {#if wf.session_id}
             <button
               class="btn-resume session"
@@ -340,7 +332,7 @@
               {copiedId === `sess-${wf.id}` ? 'Copied!' : 'claude --resume'}
             </button>
           {:else}
-            <span class="btn-resume disabled" title="Run /spec or /bug first to capture session ID">claude --resume</span>
+            <span class="btn-resume disabled" title="No session ID was recorded for this workflow">claude --resume</span>
           {/if}
         </div>
 
@@ -432,8 +424,6 @@
 
   .resume-row { display: flex; gap: 6px; align-items: center; }
   .btn-resume { font-size: 11px; padding: 3px 10px; border-radius: 4px; cursor: pointer; border: 1px solid #30363d; font-family: monospace; white-space: nowrap; transition: background 0.1s; }
-  .btn-resume.skill { background: #1f2d1f; color: #3fb950; border-color: #238636; }
-  .btn-resume.skill:hover { background: #2d3f2d; }
   .btn-resume.session { background: #1a2433; color: #58a6ff; border-color: #1f6feb; }
   .btn-resume.session:hover { background: #1f3056; }
   .btn-resume.disabled { background: #161b22; color: #484f58; border-color: #21262d; cursor: default; }
