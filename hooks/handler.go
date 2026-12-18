@@ -36,8 +36,16 @@ type HookEvent struct {
 	// free-text error of a PostToolUseFailure event.
 	Error string `json:"error,omitempty"`
 	// AgentTranscriptPath is the subagent's own JSONL transcript (SubagentStop).
-	AgentTranscriptPath string         `json:"agent_transcript_path,omitempty"`
-	Extra               map[string]any `json:"-"`
+	AgentTranscriptPath string `json:"agent_transcript_path,omitempty"`
+	// Model is the model id of the session (SessionStart; absent when Claude Code does not say).
+	Model string `json:"model,omitempty"`
+	// FromModel and ToModel are the models of a PostModelSwitch.
+	FromModel string `json:"from_model,omitempty"`
+	ToModel   string `json:"to_model,omitempty"`
+	// Source is why a SessionStart (startup, resume, clear, compact, fork) or a
+	// PostModelSwitch (command, picker, sdk, auto, resume) happened.
+	Source string         `json:"source,omitempty"`
+	Extra  map[string]any `json:"-"`
 }
 
 // Decision is the output written back to Claude Code.

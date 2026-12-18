@@ -174,13 +174,13 @@ func (s *Server) startCoordinator(f *flow.Flow) (terminal.Info, error) {
 	env := append(s.sessionEnv("coordinator"), "STRATUS_FLOW_ID="+f.ID,
 		"CLAUDE_CODE_DISABLE_WORKFLOWS=1", "CLAUDE_CODE_DISABLE_FAST_MODE=1")
 	opts := terminal.CreateOptions{Kind: terminal.KindCoordinator, Label: label, PermissionMode: c.Mode,
-		Command: command, Unset: leadUnset(os.Environ()), Env: env, FlowID: f.ID}
+		Command: command, Unset: leadUnset(os.Environ()), Env: env, FlowID: f.ID, Model: c.Model, Effort: c.Effort}
 	id := newTerminalID(opts.Kind)
 	if _, err := s.terminals.CreateWith(id, opts); err != nil {
 		return terminal.Info{}, fmt.Errorf("start coordinator: %w", err)
 	}
 	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
-	return terminal.Info{ID: id, Kind: opts.Kind, Label: label, PermissionMode: c.Mode, FlowID: f.ID}, nil
+	return terminal.Info{ID: id, Kind: opts.Kind, Label: label, PermissionMode: c.Mode, FlowID: f.ID, Model: c.Model, Effort: c.Effort}, nil
 }
 
 // launchCoordinator starts the coordinator of f and records on the flow the start or why it

@@ -375,7 +375,12 @@ CREATE TABLE IF NOT EXISTS claude_sessions (
     error           TEXT NOT NULL DEFAULT '',
     permission_mode TEXT NOT NULL DEFAULT '',
     started_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
+    updated_at      TEXT NOT NULL,
+    model           TEXT NOT NULL DEFAULT '',
+    role            TEXT NOT NULL DEFAULT '',
+    overrides       TEXT NOT NULL DEFAULT '',
+    tokens_in       INTEGER NOT NULL DEFAULT 0,
+    tokens_out      INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_claude_sessions_terminal ON claude_sessions(terminal_id);
 

@@ -64,6 +64,10 @@ type Server struct {
 	roleLaunchesMu sync.Mutex
 	roleLaunches   []RoleLaunch
 
+	// usageReads are, by session id, when each session's transcript was last read for its usage.
+	usageReadsMu sync.Mutex
+	usageReads   map[string]usageReadState
+
 	sttEndpoint   string
 	sttModel      string
 	sttStart      func()     // starts the shared STT container; nil disables recovery
@@ -312,6 +316,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/workflow-agents/events", s.handleWorkflowAgentEvent)
 	mux.HandleFunc("POST /api/claude-sessions/events", s.handleSessionEvent)
 	mux.HandleFunc("GET /api/claude-sessions", s.handleListClaudeSessions)
+	s.registerSessionCheckRoutes(mux)
 	mux.HandleFunc("PUT /api/workflow-agents/{id}/status", s.handleSetWorkflowAgentStatus)
 
 	// Flows

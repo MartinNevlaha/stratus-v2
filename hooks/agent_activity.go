@@ -64,6 +64,15 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 	switch event.HookEventName {
 	case "SessionStart":
 		p["event"] = "session_start"
+		if event.Model != "" {
+			p["model"] = event.Model
+		}
+	case "PostModelSwitch":
+		if event.ToModel == "" {
+			return nil, false
+		}
+		p["event"] = "model_switch"
+		p["model"] = event.ToModel
 	case "UserPromptSubmit":
 		p["event"] = "prompt"
 	case "PreToolUse":
@@ -112,7 +121,41 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 	if flowID := os.Getenv("STRATUS_FLOW_ID"); flowID != "" {
 		p["flow_id"] = flowID
 	}
+	// The session's transcript is where the server reads its usage on stop and at the end.
+	if event.TranscriptPath != "" {
+		p["transcript_path"] = event.TranscriptPath
+	}
+	// The hook runs with the session's environment, so it sees what overrides the model or effort.
+	if overrides := sessionOverrides(); len(overrides) > 0 {
+		p["overrides"] = overrides
+	}
 	return p, true
+}
+
+// overridingVars change the model or effort a session or its agents run with, whatever the
+// command line or the roles table asked for.
+var overridingVars = []string{
+	"CLAUDE_CODE_SUBAGENT_MODEL",
+	"CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+	"CLAUDE_CODE_EFFORT_LEVEL",
+	"CLAUDE_CODE_SUBAGENT_EFFORT",
+	"ANTHROPIC_MODEL",
+	"ANTHROPIC_DEFAULT_OPUS_MODEL",
+	"ANTHROPIC_DEFAULT_SONNET_MODEL",
+	"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+	"ANTHROPIC_DEFAULT_FABLE_MODEL",
+}
+
+// sessionOverrides returns NAME=value for each overriding variable set to a non-empty value,
+// in overridingVars order.
+func sessionOverrides() []string {
+	var out []string
+	for _, name := range overridingVars {
+		if value := os.Getenv(name); value != "" {
+			out = append(out, name+"="+value)
+		}
+	}
+	return out
 }
 
 // buildAgentEvent maps a hook event to the API payload; ok is false for events that

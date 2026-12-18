@@ -1,7 +1,11 @@
 package api
 
 import (
+	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/db"
@@ -11,6 +15,8 @@ const (
 	sessionEventBodyLimit = 64 << 10
 	sessionIDMaxBytes     = 200
 	sessionListWindow     = 24 * time.Hour
+	// sessionUsageInterval is how often a stop may read the session transcript for its usage.
+	sessionUsageInterval = time.Minute
 
 	// eventSubagentStop is a session event only for the waits: it never reaches the session row.
 	eventSubagentStop = "subagent_stop"
@@ -31,6 +37,19 @@ type sessionEventInput struct {
 	// and, for a coordinator, the flow it carries out.
 	Role   string `json:"role"`
 	FlowID string `json:"flow_id"`
+	// Model is the model id the session reports (session_start, model_switch). Overrides are
+	// the NAME=value pairs of the variables that override its model or effort.
+	Model     string   `json:"model"`
+	Overrides []string `json:"overrides"`
+	// TranscriptPath is the session's transcript, read for its usage on stop and session_end.
+	TranscriptPath string `json:"transcript_path"`
+}
+
+// usageReadState is when a session's transcript was last read for its usage, and whether a
+// transcript path of the session was refused and logged.
+type usageReadState struct {
+	readAt time.Time
+	warned bool
 }
 
 // handleSessionEvent folds a hook event into the session's state and broadcasts the new
@@ -64,6 +83,7 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 		Event: in.Event, SessionID: in.SessionID, TerminalID: in.TerminalID,
 		PermissionMode: in.PermissionMode, WaitingType: in.WaitingType,
 		Message: in.Message, Error: in.Error,
+		Model: in.Model, Role: in.Role, Overrides: in.Overrides, Usage: s.readSessionUsage(in),
 	}, time.Now())
 	// The event is valid, so what it ended is over whether or not the session row was updated.
 	s.closeWaitsForEvent(in.Event, in.SessionID, in.AgentID, in.ToolName)
@@ -78,6 +98,71 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 		s.attachCoordinatorSession(in)
 	}
 	json200(w, map[string]any{"changed": changed})
+}
+
+// readSessionUsage reads the token totals of the session's transcript on stop, at most once
+// per sessionUsageInterval per session, and always on session_end. It returns nil when it
+// read nothing: another event, a read too soon, a refused path or an unreadable transcript.
+func (s *Server) readSessionUsage(in sessionEventInput) *db.SessionUsage {
+	end := in.Event == db.SessionEventEnd
+	if in.TranscriptPath == "" || (!end && in.Event != db.SessionEventStop) {
+		return nil
+	}
+	allowed := s.sessionTranscriptAllowed(in.TranscriptPath)
+
+	s.usageReadsMu.Lock()
+	st := s.usageReads[in.SessionID]
+	due := allowed && (end || time.Since(st.readAt) >= sessionUsageInterval)
+	warn := !allowed && !st.warned
+	if end {
+		delete(s.usageReads, in.SessionID)
+	} else {
+		if due {
+			st.readAt = time.Now()
+		}
+		st.warned = st.warned || warn
+		if s.usageReads == nil {
+			s.usageReads = map[string]usageReadState{}
+		}
+		s.usageReads[in.SessionID] = st
+	}
+	s.usageReadsMu.Unlock()
+
+	if warn {
+		log.Printf("sessions: session %s: not reading %q for usage: only .jsonl files under %s are read",
+			in.SessionID, in.TranscriptPath, s.claudeProjectsDir())
+	}
+	if !due {
+		return nil
+	}
+	_, u, err := readAgentTranscript(in.TranscriptPath, 0)
+	if err != nil {
+		log.Printf("sessions: usage of session %s: %v", in.SessionID, err)
+		return nil
+	}
+	return &db.SessionUsage{TokensIn: u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens, TokensOut: u.OutputTokens}
+}
+
+// claudeProjectsDir is where Claude Code keeps session transcripts: ~/.claude/projects.
+// It is "" when the home directory is unknown.
+func (s *Server) claudeProjectsDir() string {
+	if s.userHome == "" {
+		return ""
+	}
+	return filepath.Join(s.userHome, ".claude", "projects")
+}
+
+// sessionTranscriptAllowed reports whether path may be read as a session transcript: an
+// absolute, clean path of a regular .jsonl file under ~/.claude/projects. The path comes
+// from a request, so anything else is refused.
+func (s *Server) sessionTranscriptAllowed(path string) bool {
+	projects := s.claudeProjectsDir()
+	if projects == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Ext(path) != ".jsonl" ||
+		!strings.HasPrefix(path, projects+string(filepath.Separator)) {
+		return false
+	}
+	st, err := os.Lstat(path)
+	return err == nil && st.Mode().IsRegular()
 }
 
 // handleListClaudeSessions returns the sessions bound to a terminal and recently active unbound ones.

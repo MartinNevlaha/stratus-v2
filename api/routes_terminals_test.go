@@ -35,7 +35,8 @@ type fakeTerminals struct {
 func (f *fakeTerminals) CreateWith(id string, opts terminal.CreateOptions) (*terminal.Session, error) {
 	f.createdID = append(f.createdID, id)
 	f.created = append(f.created, opts)
-	f.infos = append(f.infos, terminal.Info{ID: id, Kind: opts.Kind, Label: opts.Label, PermissionMode: opts.PermissionMode, FlowID: opts.FlowID})
+	f.infos = append(f.infos, terminal.Info{ID: id, Kind: opts.Kind, Label: opts.Label, PermissionMode: opts.PermissionMode,
+		FlowID: opts.FlowID, Model: opts.Model, Effort: opts.Effort})
 	return nil, nil
 }
 
@@ -140,6 +141,10 @@ func TestHandleCreateTerminal_LeadReadsTheRolesTable(t *testing.T) {
 	}
 	if i := slices.Index(cmd, "--effort"); i < 0 || cmd[i+1] != "max" {
 		t.Errorf("Command = %q, want --effort max", cmd)
+	}
+	// The terminal keeps what it asked for, so the session check can show the launched effort.
+	if o := fake.created[0]; o.Model != "fable" || o.Effort != "max" {
+		t.Errorf("options model/effort = %q/%q, want fable/max", o.Model, o.Effort)
 	}
 }
 

@@ -246,6 +246,8 @@ func (m *Manager) CreateWith(id string, opts CreateOptions) (*Session, error) {
 		Label:          cmp.Or(opts.Label, defaultLabel),
 		PermissionMode: opts.PermissionMode,
 		FlowID:         opts.FlowID,
+		Model:          opts.Model,
+		Effort:         opts.Effort,
 		CreatedAt:      time.Now().UTC(),
 	}
 	if err := writeSidecar(sock, info); err != nil {

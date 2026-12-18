@@ -308,7 +308,8 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 			mode = lead.Mode
 		}
 		opts = terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: mode,
-			Command: leadCommand(claude, rcName, mode, lead), Unset: unset, Env: s.sessionEnv("lead")}
+			Command: leadCommand(claude, rcName, mode, lead), Unset: unset, Env: s.sessionEnv("lead"),
+			Model: lead.Model, Effort: lead.Effort}
 	} else {
 		opts = terminal.CreateOptions{Kind: terminal.KindShell, Label: nextLabel(shellLabel, liveOfKind(live, terminal.KindShell))}
 	}

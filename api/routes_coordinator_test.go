@@ -88,6 +88,9 @@ func TestApprove_StartsCoordinator(t *testing.T) {
 	if opts.Kind != terminal.KindCoordinator || opts.Label != "Koordinátor" || opts.FlowID != f.ID || opts.PermissionMode != "auto" {
 		t.Errorf("options = %+v", opts)
 	}
+	if opts.Model != "opus" || opts.Effort != "medium" {
+		t.Errorf("options model/effort = %q/%q, want the coordinator's opus/medium", opts.Model, opts.Effort)
+	}
 	name := "Koordinátor · Add search"
 	prompt := "Zrealizuj schválený plán " + f.PlanPath + " skillom superpowers:subagent-driven-development. Flow: " + f.ID +
 		". Keď Realizácia skončí, pošli výsledok relácii Vedenia tohto projektu; nájdeš ju cez ListAgents."

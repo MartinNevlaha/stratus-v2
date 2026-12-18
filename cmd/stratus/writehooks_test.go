@@ -442,3 +442,30 @@ func TestHooksJSON_CoordinatorStop(t *testing.T) {
 		t.Error("Stop does not run stratus hook coordinator_stop")
 	}
 }
+
+// A model switch inside a session (/model, the picker) reaches agent_activity, which
+// records the session's new model.
+func TestHooksJSON_PostModelSwitch(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	for _, g := range file.Hooks["PostModelSwitch"] {
+		for _, h := range g.Hooks {
+			if h.Command == "stratus hook agent_activity" {
+				return
+			}
+		}
+	}
+	t.Fatalf("PostModelSwitch = %+v, want stratus hook agent_activity", file.Hooks["PostModelSwitch"])
+}

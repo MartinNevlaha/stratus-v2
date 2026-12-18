@@ -48,6 +48,9 @@
     ],
     "StopFailure": [
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
+    ],
+    "PostModelSwitch": [
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ]
   }
 }

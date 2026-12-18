@@ -1,6 +1,9 @@
 package db
 
 import (
+	"database/sql"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -82,7 +85,7 @@ func TestApplySessionEvent_ToolClearsWaiting(t *testing.T) {
 	if s.State != "working" || s.WaitingType != "" || s.Message != "" {
 		t.Fatalf("got %+v", s)
 	}
-	if got := storedSession(t, d, "s1"); got != s {
+	if got := storedSession(t, d, "s1"); !reflect.DeepEqual(got, s) {
 		t.Fatalf("stored %+v differs from returned %+v", got, s)
 	}
 }
@@ -98,7 +101,7 @@ func TestApplySessionEvent_ModeAndTerminalOnlyWhenPresent(t *testing.T) {
 	if s.PermissionMode != "auto" || s.TerminalID != "lead-1" {
 		t.Fatalf("got %+v", s)
 	}
-	if got := storedSession(t, d, "s1"); got != s {
+	if got := storedSession(t, d, "s1"); !reflect.DeepEqual(got, s) {
 		t.Fatalf("stored %+v differs from returned %+v", got, s)
 	}
 }
@@ -249,5 +252,84 @@ func TestGetClaudeSession_FindsStoredSession(t *testing.T) {
 	}
 	if _, ok, err := d.GetClaudeSession("nope"); ok || err != nil {
 		t.Errorf("unknown session ok=%v err=%v, want false and no error", ok, err)
+	}
+}
+
+func TestApplySessionEvent_StoresModelRoleAndOverrides(t *testing.T) {
+	d := openTestDB(t)
+	overrides := []string{"CLAUDE_CODE_EFFORT_LEVEL=max", "ANTHROPIC_MODEL=claude-sonnet-5"}
+	mustApply(t, d, SessionEvent{Event: SessionEventStart, SessionID: "s1", Model: "claude-opus-5-5",
+		Role: "lead", Overrides: overrides}, sessionT0)
+	// Events that carry none of them keep what is stored.
+	s, _ := mustApply(t, d, SessionEvent{Event: SessionEventPrompt, SessionID: "s1"}, sessionT0.Add(time.Second))
+	if s.Model != "claude-opus-5-5" || s.Role != "lead" || !reflect.DeepEqual(s.Overrides, overrides) {
+		t.Fatalf("session = %+v, want the model, role and overrides of the start", s)
+	}
+	if got := storedSession(t, d, "s1"); !reflect.DeepEqual(got, s) {
+		t.Fatalf("stored %+v differs from returned %+v", got, s)
+	}
+}
+
+func TestModelSwitch_UpdatesModel(t *testing.T) {
+	d := openTestDB(t)
+	mustApply(t, d, SessionEvent{Event: SessionEventStart, SessionID: "s1", Model: "claude-opus-5-5", Role: "lead"}, sessionT0)
+	mustApply(t, d, SessionEvent{Event: SessionEventPrompt, SessionID: "s1"}, sessionT0.Add(time.Second))
+
+	s, changed := mustApply(t, d, SessionEvent{Event: SessionEventModelSwitch, SessionID: "s1", Model: "claude-sonnet-5"},
+		sessionT0.Add(2*time.Second))
+	if !changed || s.Model != "claude-sonnet-5" {
+		t.Fatalf("model=%q changed=%v, want claude-sonnet-5/true", s.Model, changed)
+	}
+	if s.State != "working" || s.Role != "lead" {
+		t.Errorf("session = %+v, want the state and role untouched by the switch", s)
+	}
+	if got := storedSession(t, d, "s1"); got.Model != "claude-sonnet-5" {
+		t.Errorf("stored model = %q, want claude-sonnet-5", got.Model)
+	}
+	if _, changed := mustApply(t, d, SessionEvent{Event: SessionEventModelSwitch, SessionID: "s1", Model: "claude-sonnet-5"},
+		sessionT0.Add(3*time.Second)); changed {
+		t.Error("a switch to the model the session already has changes nothing")
+	}
+}
+
+func TestApplySessionEvent_UsageOnlyWhenRead(t *testing.T) {
+	d := openTestDB(t)
+	mustApply(t, d, SessionEvent{Event: SessionEventStop, SessionID: "s1", Usage: &SessionUsage{TokensIn: 1200, TokensOut: 300}}, sessionT0)
+	s, _ := mustApply(t, d, SessionEvent{Event: SessionEventPrompt, SessionID: "s1"}, sessionT0.Add(time.Second))
+	if s.TokensIn != 1200 || s.TokensOut != 300 {
+		t.Fatalf("tokens = %d/%d, want 1200/300 kept by an event without usage", s.TokensIn, s.TokensOut)
+	}
+	// The end deletes the row; the ended copy carries the last totals.
+	s, _ = mustApply(t, d, SessionEvent{Event: SessionEventEnd, SessionID: "s1", Usage: &SessionUsage{TokensIn: 2000, TokensOut: 500}},
+		sessionT0.Add(2*time.Second))
+	if s.State != "ended" || s.TokensIn != 2000 || s.TokensOut != 500 {
+		t.Fatalf("ended copy = %+v, want ended with 2000/500", s)
+	}
+}
+
+// A database from before the model, role, overrides and token columns gets them on open.
+func TestMigrate_AddsClaudeSessionColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`CREATE TABLE claude_sessions (
+		session_id TEXT PRIMARY KEY, terminal_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'idle',
+		waiting_type TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+		permission_mode TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+		INSERT INTO claude_sessions (session_id, terminal_id, started_at, updated_at) VALUES ('s1', 'lead-1', 'a', 'b');`); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("open the old database: %v", err)
+	}
+	defer d.Close()
+	s, changed := mustApply(t, d, SessionEvent{Event: SessionEventModelSwitch, SessionID: "s1", Model: "claude-opus-5-5"}, sessionT0)
+	if !changed || s.Model != "claude-opus-5-5" || s.TerminalID != "lead-1" {
+		t.Fatalf("session = %+v changed=%v, want the old row with the new model", s, changed)
 	}
 }

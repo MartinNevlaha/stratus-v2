@@ -435,3 +435,24 @@ func TestLiveForFlow(t *testing.T) {
 		t.Errorf("LiveForFlow(flow-8) = %+v, %v, want coordinator-2", got, ok)
 	}
 }
+
+func TestSidecar_KeepsModelAndEffort(t *testing.T) {
+	m1 := newTestManager(t)
+	if _, err := m1.CreateWith("lead-1", CreateOptions{Kind: KindLead, Label: "Vedenie", Model: "opus", Effort: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	if list := m1.List(); len(list) != 1 || list[0].Model != "opus" || list[0].Effort != "high" {
+		t.Fatalf("List() = %+v, want the lead with opus at high effort", list)
+	}
+	m1.Disconnect()
+
+	m2, err := NewManager(m1.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Disconnect()
+	list := m2.List()
+	if len(list) != 1 || list[0].Model != "opus" || list[0].Effort != "high" {
+		t.Fatalf("after the restart List() = %+v, want the lead with opus at high effort", list)
+	}
+}

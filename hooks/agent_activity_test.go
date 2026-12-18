@@ -519,3 +519,75 @@ func TestAgentActivity_PermissionRequestForAskUserQuestionOpensNoWait(t *testing
 		t.Errorf("posts = %v, want none: the question has its own wait", paths)
 	}
 }
+
+// overridingVarsInOrder are the variables whose values the session events report, in the
+// order of the Global Constraints list.
+var overridingVarsInOrder = []string{
+	"CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_EFFORT_LEVEL",
+	"CLAUDE_CODE_SUBAGENT_EFFORT", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+	"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+}
+
+func TestSessionEvent_ModelRoleOverrides(t *testing.T) {
+	for _, name := range overridingVarsInOrder {
+		t.Setenv(name, "") // the test runs inside whatever environment; only two are set below
+	}
+	t.Setenv("ANTHROPIC_MODEL", "claude-sonnet-5")
+	t.Setenv("CLAUDE_CODE_EFFORT_LEVEL", "max")
+	t.Setenv("STRATUS_ROLE", "lead")
+
+	var event HookEvent
+	raw := `{"hook_event_name":"SessionStart","session_id":"s1","source":"startup","model":"claude-opus-5-5",
+		"transcript_path":"/home/u/.claude/projects/p/s1.jsonl"}`
+	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Source != "startup" {
+		t.Errorf("Source = %q, want startup", event.Source)
+	}
+	got, ok := sessionEvent(event, "lead-1")
+	if !ok || got["event"] != "session_start" {
+		t.Fatalf("payload = %v, ok %v, want session_start", got, ok)
+	}
+	if got["model"] != "claude-opus-5-5" || got["role"] != "lead" || got["transcript_path"] != "/home/u/.claude/projects/p/s1.jsonl" {
+		t.Errorf("payload = %v, want model claude-opus-5-5, role lead and the transcript path", got)
+	}
+	// List order, not the order they were set in.
+	want := []string{"CLAUDE_CODE_EFFORT_LEVEL=max", "ANTHROPIC_MODEL=claude-sonnet-5"}
+	if !reflect.DeepEqual(got["overrides"], want) {
+		t.Errorf("overrides = %#v, want %#v", got["overrides"], want)
+	}
+
+	// A SessionStart without a model sends none.
+	got, _ = sessionEvent(HookEvent{HookEventName: "SessionStart", SessionID: "s1"}, "")
+	if _, has := got["model"]; has {
+		t.Errorf("payload = %v, want no model when Claude Code reports none", got)
+	}
+
+	// Without any overriding variable set, the payload has no overrides.
+	t.Setenv("ANTHROPIC_MODEL", "")
+	t.Setenv("CLAUDE_CODE_EFFORT_LEVEL", "")
+	got, _ = sessionEvent(HookEvent{HookEventName: "Stop", SessionID: "s1"}, "")
+	if _, has := got["overrides"]; has {
+		t.Errorf("payload = %v, want no overrides when none is set", got)
+	}
+}
+
+func TestSessionEvent_PostModelSwitch(t *testing.T) {
+	var event HookEvent
+	raw := `{"hook_event_name":"PostModelSwitch","session_id":"s1","from_model":"claude-opus-5-5",
+		"to_model":"claude-sonnet-5","requested_model":"sonnet","source":"command"}`
+	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.FromModel != "claude-opus-5-5" || event.Source != "command" {
+		t.Errorf("event = %+v, want from_model and source decoded", event)
+	}
+	got, ok := sessionEvent(event, "")
+	if !ok || got["event"] != "model_switch" || got["model"] != "claude-sonnet-5" {
+		t.Errorf("payload = %v, ok %v, want model_switch to claude-sonnet-5", got, ok)
+	}
+	if _, ok := sessionEvent(HookEvent{HookEventName: "PostModelSwitch", SessionID: "s1"}, ""); ok {
+		t.Error("a switch without a target model has nothing to record")
+	}
+}
