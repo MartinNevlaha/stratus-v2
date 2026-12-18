@@ -604,6 +604,7 @@ var hookHandlers = map[string]hooks.Handler{
 	"session_end":    hooks.SessionEnd,
 
 	"coordinator_stop": hooks.CoordinatorStop,
+	"voice_prompt":     hooks.VoicePrompt,
 }
 
 func parseInitFlags() (force bool, target string) {
@@ -764,6 +765,7 @@ Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`
   PostToolUse watcher         — queues modified files for vexor reindexing
   SessionStart session_start  — registers the session and tells it how Stratus flows work
   UserPromptSubmit, PostToolUse inbox — delivers messages from other agent sessions
+  UserPromptSubmit voice_prompt — asks for a short answer when the prompt was spoken into the window
   SessionEnd  session_end     — marks the session as ended for messaging
   AskUserQuestion ask_question — holds a question for the dashboard window and answers it from there
   most events agent_activity  — reports activity to the dashboard; the flow follows Superpowers skills and files

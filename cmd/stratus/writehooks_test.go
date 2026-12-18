@@ -469,3 +469,44 @@ func TestHooksJSON_PostModelSwitch(t *testing.T) {
 	}
 	t.Fatalf("PostModelSwitch = %+v, want stratus hook agent_activity", file.Hooks["PostModelSwitch"])
 }
+
+// A sentence the user spoke is answered briefly: the plugin registers voice_prompt on
+// UserPromptSubmit with a 5 s timeout, as a plain hook (it fails open).
+func TestHooksJSON_VoicePrompt(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command   string `json:"command"`
+				Timeout   int    `json:"timeout"`
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	found := false
+	for _, g := range file.Hooks["UserPromptSubmit"] {
+		for _, h := range g.Hooks {
+			if h.Command == "stratus hook voice_prompt" {
+				found = true
+				if h.Timeout != 5 {
+					t.Errorf("voice_prompt timeout = %d, want 5", h.Timeout)
+				}
+				if h.OnFailure != "" {
+					t.Errorf("voice_prompt onFailure = %q, want none", h.OnFailure)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("UserPromptSubmit does not run stratus hook voice_prompt")
+	}
+	if _, ok := hookHandlers["voice_prompt"]; !ok {
+		t.Error("voice_prompt has no handler in hookHandlers")
+	}
+}

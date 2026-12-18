@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { speak, uploadTerminalFile } from './api'
+import { recordVoiceSentence, speak, uploadTerminalFile } from './api'
 
 describe('uploadTerminalFile', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -49,5 +49,24 @@ describe('speak', () => {
   it('should reject with an Error when the response is not OK', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 502 }))
     await expect(speak('Ahoj')).rejects.toThrow('Speech error: 502')
+  })
+})
+
+describe('recordVoiceSentence', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('should post the sentence and resolve its id', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 201, json: async () => ({ id: 'v1' }) })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(recordVoiceSentence('s1', 't1', 'Ahoj')).resolves.toBe('v1')
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/voice/sentences')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body)).toEqual({ session_id: 's1', terminal_id: 't1', text: 'Ahoj' })
+  })
+
+  it('should reject with an Error when the response is not OK', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400 }))
+    await expect(recordVoiceSentence('s1', 't1', 'Ahoj')).rejects.toThrow('Voice sentence error: 400')
   })
 })

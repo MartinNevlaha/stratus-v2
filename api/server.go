@@ -25,6 +25,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
+	"github.com/MartinNevlaha/stratus-v2/voice"
 	"github.com/MartinNevlaha/stratus-v2/waits"
 )
 
@@ -41,6 +42,7 @@ type Server struct {
 	hub         *Hub
 	flows       *flow.Tracker
 	waits       *waits.Store // open questions and permission requests
+	voice       *voice.Store // sentences the user spoke into the window
 	clientCount func() int   // dashboards connected; nil means hub.ClientCount (a test seam)
 	// awaitCheck is how often a held await looks for a dashboard; 0 means awaitClientCheck (a test seam).
 	awaitCheck  time.Duration
@@ -148,6 +150,7 @@ func NewServer(
 	}
 	s.initFlows()
 	s.initWaits()
+	s.voice = voice.NewStore(time.Now)
 	if termMgr != nil {
 		s.terminals = termMgr
 		// First the callback, then the cleanup: exits while no server ran are never reported.
@@ -345,6 +348,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)
 	mux.HandleFunc("GET /api/stt/status", s.handleSTTStatus)
 	mux.HandleFunc("POST /api/voice/speech", s.handleVoiceSpeech)
+	mux.HandleFunc("POST /api/voice/sentences", s.handleVoiceSentence)
+	mux.HandleFunc("POST /api/voice/prompt", s.handleVoicePrompt)
 
 	// Agents
 	mux.HandleFunc("GET /api/agents", s.handleListAgents)

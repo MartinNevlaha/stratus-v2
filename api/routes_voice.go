@@ -119,3 +119,53 @@ func (s *Server) postSpeech(ctx context.Context, voice config.VoiceConfig, text 
 	}
 	return audio, resp.Header.Get("Content-Type"), resp.StatusCode, nil
 }
+
+// POST /api/voice/sentences — records a sentence the user spoke, so the hook can tell the
+// prompt it becomes. Body: {"session_id","terminal_id","text"}. Answers 201 {"id"}.
+func (s *Server) handleVoiceSentence(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SessionID  string `json:"session_id"`
+		TerminalID string `json:"terminal_id"`
+		Text       string `json:"text"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSpeechReqBody)
+	if err := decodeBody(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	if in.SessionID == "" {
+		jsonErr(w, http.StatusBadRequest, "session_id is required")
+		return
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		jsonErr(w, http.StatusBadRequest, "text is required")
+		return
+	}
+	if utf8.RuneCountInString(in.Text) > maxSpeechRunes {
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("text is longer than %d characters", maxSpeechRunes))
+		return
+	}
+	sentence := s.voice.Add(in.SessionID, in.TerminalID, in.Text)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]string{"id": sentence.ID})
+}
+
+// POST /api/voice/prompt — tells the UserPromptSubmit hook whether a prompt is a sentence the
+// user spoke; a sentence matches one prompt. Body: {"session_id","prompt"}. Answers {"voice"}.
+func (s *Server) handleVoicePrompt(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SessionID string `json:"session_id"`
+		Prompt    string `json:"prompt"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSpeechReqBody)
+	if err := decodeBody(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	if in.SessionID == "" {
+		jsonErr(w, http.StatusBadRequest, "session_id is required")
+		return
+	}
+	json200(w, map[string]bool{"voice": s.voice.MatchPrompt(in.SessionID, in.Prompt)})
+}

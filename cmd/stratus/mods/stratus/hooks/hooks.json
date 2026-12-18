@@ -17,7 +17,8 @@
     ],
     "UserPromptSubmit": [
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook inbox"}]},
-      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]},
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook voice_prompt", "timeout": 5}]}
     ],
     "PostToolUse": [
       {"matcher": "Write|Edit|NotebookEdit", "hooks": [{"type": "command", "command": "stratus hook watcher"}]},

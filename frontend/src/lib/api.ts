@@ -232,6 +232,17 @@ export async function speak(text: string): Promise<ArrayBuffer> {
   return res.arrayBuffer()
 }
 
+// A sentence the user spoke into a terminal: the server remembers it, so the hook can ask for a short answer.
+export async function recordVoiceSentence(sessionId: string, terminalId: string, text: string): Promise<string> {
+  const res = await fetch(BASE + '/voice/sentences', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, terminal_id: terminalId, text }),
+  })
+  if (!res.ok) throw new Error(`Voice sentence error: ${res.status}`)
+  return (await res.json()).id
+}
+
 // Terminal file upload (any type; the server answers the stored absolute path)
 export async function uploadTerminalFile(file: Blob, filename: string): Promise<{ path: string; filename: string }> {
   // The server refuses it too, but only after reading 100 MiB, and then closes the connection.
