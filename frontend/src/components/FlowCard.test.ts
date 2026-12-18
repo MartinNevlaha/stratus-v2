@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
-import { it, expect, vi, afterEach } from 'vitest'
+import { it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { mount, unmount } from 'svelte'
 import FlowCard from './FlowCard.svelte'
 import type { Flow } from '$lib/types'
 import { terminalFocus } from '$lib/terminalFocus.svelte'
 
-const { closeFlow, setTaskDifficulty, startCoordinator } = vi.hoisted(() => ({
-  closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(),
+const { closeFlow, setTaskDifficulty, startCoordinator, listTerminals } = vi.hoisted(() => ({
+  closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(), listTerminals: vi.fn(),
 }))
 vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator }))
+vi.mock('$lib/terminals', () => ({ listTerminals }))
 
 const flow = {
   id: 'f1', title: 'Nový flow', reason: 'Väčšia zmena', status: 'running',
@@ -35,8 +36,14 @@ async function render(f: Flow) {
   return { target, cleanup: async () => { await unmount(app); target.remove() } }
 }
 
+beforeEach(() => {
+  // By default the coordinator's terminal (when a test records one) is live.
+  listTerminals.mockResolvedValue([{ id: 'coordinator-1', kind: 'coordinator' }])
+})
+
 afterEach(() => {
   vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset(); startCoordinator.mockReset()
+  listTerminals.mockReset()
   terminalFocus.id = null
 })
 
@@ -254,6 +261,29 @@ it('should show the coordinator line and open its terminal', async () => {
     expect(buttonByText(target, 'Spustiť Koordinátora')).toBeUndefined()
     buttonByText(target, 'Otvoriť terminál')!.click()
     expect(terminalFocus.id).toBe('coordinator-1')
+  } finally { await cleanup() }
+})
+
+it('should offer the start again when the recorded coordinator terminal is not live', async () => {
+  listTerminals.mockResolvedValue([{ id: 'lead-1', kind: 'lead' }])
+  const coordinator = { terminal_id: 'coordinator-1', label: 'Koordinátor 2', started_at: '2026-12-17T10:06:00Z' }
+  const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)
+  try {
+    await vi.waitFor(() => expect(buttonByText(target, 'Spustiť Koordinátora')).toBeDefined())
+    expect(target.textContent).not.toContain('Koordinátor: Koordinátor 2')
+    expect(buttonByText(target, 'Otvoriť terminál')).toBeUndefined()
+  } finally { await cleanup() }
+})
+
+it('should keep the coordinator line while the terminal list cannot be read', async () => {
+  listTerminals.mockRejectedValue(new Error('list terminals: 500'))
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const coordinator = { terminal_id: 'coordinator-1', label: 'Koordinátor 2', started_at: '2026-12-17T10:06:00Z' }
+  const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)
+  try {
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[flow-card] list terminals failed', expect.any(Error)))
+    expect(target.textContent).toContain('Koordinátor: Koordinátor 2')
+    expect(buttonByText(target, 'Spustiť Koordinátora')).toBeUndefined()
   } finally { await cleanup() }
 })
 

@@ -3,6 +3,8 @@
   import { messageOf } from '$lib/apiMessage'
   import { DIFFICULTY_LABELS, STEP_LABELS, grantedLabels, stepClass, taskProgress } from '$lib/flow'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
+  import { listTerminals } from '$lib/terminals'
+  import { wsClient } from '$lib/ws'
   import type { Difficulty, Flow, FlowTask } from '$lib/types'
 
   let { flow, collapsed = false }: { flow: Flow; collapsed?: boolean } = $props()
@@ -28,9 +30,29 @@
   let editable = $derived(flow.status === 'running' && !approved)
   let waiting = $derived(!!flow.plan_rel && !approved)
   let granted = $derived(grantedLabels(flow))
-  // An approved plan with no coordinator running (none started, or the last start failed) can start one.
+  // The ids of the live terminals, null until known. The recorded coordinator terminal may have
+  // ended while no server watched it (the window before its tab was recorded).
+  let liveTerminals = $state<string[] | null>(null)
+  let coordinatorTerminal = $derived(flow.status === 'running' ? (flow.coordinator?.terminal_id ?? '') : '')
+
+  $effect(() => {
+    if (!coordinatorTerminal) return
+    const load = () => {
+      listTerminals()
+        .then((ts) => { liveTerminals = ts.map((t) => t.id) })
+        .catch((e: unknown) => { console.warn('[flow-card] list terminals failed', e) }) // the card stays as recorded
+    }
+    load()
+    const offs = [wsClient.on('terminals_changed', load), wsClient.on('connected', load)]
+    return () => offs.forEach((off) => off())
+  })
+
+  let coordinatorGone = $derived(!!coordinatorTerminal && liveTerminals !== null && !liveTerminals.includes(coordinatorTerminal))
+  let coordinatorShown = $derived(!!flow.coordinator?.label && !coordinatorGone)
+  // An approved plan with no coordinator running (none started, the last start failed, or its
+  // terminal is gone) can start one.
   let canStartCoordinator = $derived(
-    flow.status === 'running' && approved && (!flow.coordinator?.label || !!flow.coordinator?.error),
+    flow.status === 'running' && approved && (!coordinatorShown || !!flow.coordinator?.error),
   )
 
   function levelOf(t: FlowTask): Difficulty {
@@ -144,7 +166,7 @@
       <div class="approval waiting">Čaká na schválenie: Vedenie zavolá flow_approve a Claude Code sa ťa opýta v termináli.</div>
     {/if}
 
-    {#if flow.coordinator?.label}
+    {#if coordinatorShown && flow.coordinator}
       <div class="coordinator">
         Koordinátor: {flow.coordinator.label}
         <button class="link" onclick={() => { terminalFocus.id = flow.coordinator?.terminal_id ?? null }}>Otvoriť terminál</button>

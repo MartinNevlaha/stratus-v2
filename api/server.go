@@ -160,6 +160,7 @@ func NewServer(
 		if _, err := database.DeleteSessionsNotInTerminals(ids); err != nil {
 			log.Printf("terminals: drop sessions of gone terminals: %v", err)
 		}
+		s.forgetGoneCoordinators(live)
 	}
 	s.indexSched = newIndexScheduler(
 		cfg.Vexor.IndexInterval(),

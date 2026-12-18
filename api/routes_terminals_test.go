@@ -17,6 +17,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
@@ -581,6 +582,58 @@ func TestNewServer_ReconcilesSessionsWithLiveTerminals(t *testing.T) {
 	}
 	if len(left) != 1 || left[0].SessionID != "free" {
 		t.Fatalf("sessions = %+v, want only the unbound one", left)
+	}
+}
+
+// A coordinator whose terminal ended while no server ran (a reboot, a restart for an update)
+// is forgotten at startup, so its flow card offers a new start.
+func TestNewServer_ForgetsCoordinatorsOfGoneTerminals(t *testing.T) {
+	database := setupTestDB(t)
+	tracker := flow.NewTracker(database)
+	f, err := tracker.Start(flow.StartInput{Title: "Po reštarte", Reason: "test", SessionID: "s1", Steps: []string{"plan", "implement"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tracker.SetCoordinator(f.ID, flow.CoordinatorInfo{TerminalID: "dead", Label: "Koordinátor", SessionID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newTestServerWithTerminals(t, database, newTestTerminal(t))
+
+	got, err := s.flows.Get(f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Coordinator == nil || got.Coordinator.TerminalID != "" || got.Coordinator.Label != "" || got.Coordinator.SessionID != "c1" {
+		t.Fatalf("coordinator = %+v, want the tab forgotten and the rest kept", got.Coordinator)
+	}
+	if last := got.History[len(got.History)-1]; last.Change != "Koordinátor skončil: záložka „Koordinátor“ sa zavrela." {
+		t.Errorf("last history = %+v", last)
+	}
+}
+
+func TestForgetGoneCoordinators_KeepsLiveOnes(t *testing.T) {
+	s, _ := newTerminalsServer(t, t.TempDir())
+	s.initFlows()
+	start := func(title, terminalID string) string {
+		f, err := s.flows.Start(flow.StartInput{Title: title, Reason: "test", SessionID: "s-" + terminalID, Steps: []string{"plan", "implement"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.flows.SetCoordinator(f.ID, flow.CoordinatorInfo{TerminalID: terminalID, Label: "Koordinátor " + terminalID}); err != nil {
+			t.Fatal(err)
+		}
+		return f.ID
+	}
+	live, gone := start("Beží", "t-live"), start("Skončil", "t-gone")
+
+	s.forgetGoneCoordinators([]terminal.Info{{ID: "t-live"}, {ID: "shell-1"}})
+
+	if f, _ := s.flows.Get(live); f.Coordinator.TerminalID != "t-live" {
+		t.Errorf("live coordinator = %+v, want it kept", f.Coordinator)
+	}
+	if f, _ := s.flows.Get(gone); f.Coordinator.TerminalID != "" || f.Coordinator.Label != "" {
+		t.Errorf("gone coordinator = %+v, want the tab forgotten", f.Coordinator)
 	}
 }
 

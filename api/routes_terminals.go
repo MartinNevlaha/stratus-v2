@@ -380,3 +380,32 @@ func (s *Server) onTerminalExit(id string) {
 	}
 	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
 }
+
+// maxRunningFlows bounds how many running flows forgetGoneCoordinators looks through.
+const maxRunningFlows = 1000
+
+// forgetGoneCoordinators forgets the coordinator tab of every running flow whose terminal is
+// not in live. Such a terminal ended while no server watched (a reboot, a restart for an
+// update, an exit before the tab was recorded), so the flow's card offers a new start.
+func (s *Server) forgetGoneCoordinators(live []terminal.Info) {
+	if s.flows == nil {
+		return
+	}
+	alive := make(map[string]bool, len(live))
+	for _, in := range live {
+		alive[in.ID] = true
+	}
+	running, err := s.flows.List("running", maxRunningFlows)
+	if err != nil {
+		log.Printf("terminals: forget coordinators of gone terminals: %v", err)
+		return
+	}
+	for _, f := range running {
+		if f.Coordinator == nil || f.Coordinator.TerminalID == "" || alive[f.Coordinator.TerminalID] {
+			continue
+		}
+		if _, err := s.flows.CoordinatorExited(f.Coordinator.TerminalID); err != nil {
+			log.Printf("terminals: forget the coordinator of %s: %v", f.Coordinator.TerminalID, err)
+		}
+	}
+}
