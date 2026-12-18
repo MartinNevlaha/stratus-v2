@@ -621,12 +621,40 @@ describe('turning voice mode off', () => {
     expect(tracks[0].stop).toHaveBeenCalled()
   })
 
-  it('should turn off when the session of the terminal ends', async () => {
+  it('should stay on when the session ends and follow the next session of the terminal', async () => {
+    await startVoice()
+    // /clear ends the session; the terminal and its claude stay.
+    emit('session_state', { session_id: 's1', state: 'ended' })
+    expect(voiceMode.active).toBe('lead-1')
+    expect(listener.stop).not.toHaveBeenCalled()
+    expect(player.stop).not.toHaveBeenCalled()
+    expect(tracks[0].stop).not.toHaveBeenCalled()
+
+    emit('session_state', session({ session_id: 's2', state: 'working' }))
+    utter('Pridaj aj test.')
+    await vi.waitFor(() => expect(voiceMode.entries[0]?.state).toBe('Odoslané'))
+    expect(posted('/api/voice/sentences').map((c) => c.body)).toEqual([
+      { session_id: 's2', terminal_id: 'lead-1', text: 'Pridaj aj test.' },
+    ])
+  })
+
+  it('should not record a sentence for a session that ended', async () => {
     await startVoice()
     emit('session_state', { session_id: 's1', state: 'ended' })
-    expect(voiceMode.active).toBeNull()
+    utter('Pridaj aj test.')
+    await vi.waitFor(() => expect(voiceMode.entries[0]?.state).toBe('Odoslané'))
+    expect(term.sent).toEqual(['Pridaj aj test.', '\r'])
+    expect(posted('/api/voice/sentences')).toEqual([])
+  })
+
+  it('should turn off when the terminal is gone after its session ended', async () => {
+    await startVoice()
+    emit('session_state', { session_id: 's1', state: 'ended' })
+    world.terminals = []
+    emit('terminals_changed', { id: 'lead-1' })
+    await vi.waitFor(() => expect(voiceMode.active).toBeNull())
     expect(listener.stop).toHaveBeenCalled()
-    expect(player.stop).toHaveBeenCalled()
+    expect(tracks[0].stop).toHaveBeenCalled()
   })
 
   it('should release the microphone and the playback context on stop', async () => {

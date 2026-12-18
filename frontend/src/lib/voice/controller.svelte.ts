@@ -377,8 +377,10 @@ class VoiceMode {
   #onSessionState(s: SessionInfo): void {
     const mine = s.terminal_id === this.active || (!!this.#session && s.session_id === this.#session.session_id)
     if (!mine) return
+    // /clear ends the session while the terminal stays; the next session on it is followed.
+    // Voice mode turns off only when the terminal is gone.
     if (s.state === 'ended') {
-      void this.stop()
+      if (s.session_id === this.#session?.session_id) this.#session = null
       return
     }
     const was = this.#session
