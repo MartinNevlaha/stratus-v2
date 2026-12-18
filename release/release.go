@@ -38,13 +38,18 @@ func (k Kind) Label() string {
 	return string(k)
 }
 
+// BranchOf returns the branch checked out in the repository that holds dir, "" when there is
+// none or it is unknown. Detection asks it about "." (where the command runs), about paths
+// relative to that, and about absolute and ~ paths, as cd and git -C name them.
+type BranchOf func(dir string) string
+
 // Detect reports which release command the shell command holds, and the segment of it that
-// does: "" when there is none. branch is the branch checked out where the command runs;
+// does: "" when there is none. branchOf tells the branch of a directory (nil: unknown);
 // deploy lists the command prefixes (for example "make release") that deploy.
-func Detect(command, branch string, deploy []string) (Kind, string) {
+func Detect(command string, branchOf BranchOf, deploy []string) (Kind, string) {
 	var kind Kind
 	var segment string
-	eachRelease(command, branch, deploy, func(k Kind, seg string) bool {
+	eachRelease(command, branchOf, deploy, func(k Kind, seg string) bool {
 		kind, segment = k, seg
 		return false
 	})
@@ -53,9 +58,9 @@ func Detect(command, branch string, deploy []string) (Kind, string) {
 
 // DetectAll reports every kind of release command the shell command holds, in order and
 // without duplicates; nil when there is none. Its arguments are those of Detect.
-func DetectAll(command, branch string, deploy []string) []Kind {
+func DetectAll(command string, branchOf BranchOf, deploy []string) []Kind {
 	var kinds []Kind
-	eachRelease(command, branch, deploy, func(k Kind, _ string) bool {
+	eachRelease(command, branchOf, deploy, func(k Kind, _ string) bool {
 		for _, seen := range kinds {
 			if seen == k {
 				return true
@@ -67,11 +72,31 @@ func DetectAll(command, branch string, deploy []string) []Kind {
 	return kinds
 }
 
+// Segments returns the text of every segment of the shell command that is a release
+// command, in order; nil when there is none. Its arguments are those of Detect.
+func Segments(command string, branchOf BranchOf, deploy []string) []string {
+	var segs []string
+	eachRelease(command, branchOf, deploy, func(_ Kind, seg string) bool {
+		segs = append(segs, seg)
+		return true
+	})
+	return segs
+}
+
 // eachRelease calls fn with the kind and text of every release segment of command, in
-// order, until fn returns false. A checkout or switch carries the branch to the segments
-// after it.
-func eachRelease(command, branch string, deploy []string, fn func(Kind, string) bool) {
-	onMain := branch == "main" || branch == "master"
+// order, until fn returns false. A cd carries its directory to the segments after it, and
+// a checkout or switch carries the branch of its directory; git -C names the directory of
+// one git call.
+func eachRelease(command string, branchOf BranchOf, deploy []string, fn func(Kind, string) bool) {
+	dir := "."                        // where the next segment runs, as cd named it
+	checkedOut := map[string]string{} // branches the command checked out, by directory
+	onMain := func(d string) bool {
+		b, ok := checkedOut[d]
+		if !ok && branchOf != nil {
+			b = branchOf(d)
+		}
+		return b == "main" || b == "master"
+	}
 	for _, seg := range splitSegments(command) {
 		words := tokenize(seg)
 		words = skipLeading(words)
@@ -80,18 +105,27 @@ func eachRelease(command, branch string, deploy []string, fn func(Kind, string) 
 		}
 		var kind Kind
 		switch path.Base(words[0]) {
+		case "cd":
+			// cd alone, cd - and a directory the shell computes leave the command where it was.
+			if target, ok := firstPositional(words[1:]); ok && !strings.ContainsAny(target, "$`") {
+				dir = joinDir(dir, target)
+			}
 		case "git":
-			sub, args := gitSubcommand(words[1:])
+			dirs, sub, args := gitSubcommand(words[1:])
+			gitDir := dir
+			for _, d := range dirs {
+				gitDir = joinDir(gitDir, d)
+			}
 			switch sub {
 			case "push":
 				kind = Push
 			case "merge":
-				if onMain && !hasAny(args, "--abort", "--continue") {
+				if !hasAny(args, "--abort", "--continue") && onMain(gitDir) {
 					kind = MergeMain
 				}
 			case "checkout", "switch":
 				if target, ok := firstPositional(args); ok {
-					onMain = target == "main" || target == "master"
+					checkedOut[gitDir] = target
 				}
 			}
 		case "gh":
@@ -111,6 +145,61 @@ func eachRelease(command, branch string, deploy []string, fn func(Kind, string) 
 			return
 		}
 	}
+}
+
+// joinDir is the directory target names from base: an absolute or ~ path itself, else
+// target taken from base.
+func joinDir(base, target string) string {
+	if path.IsAbs(target) || target == "~" || strings.HasPrefix(target, "~/") {
+		return path.Clean(target)
+	}
+	return path.Join(base, target)
+}
+
+// commandOptions are git options that make git run a command the caller chooses.
+var commandOptions = []string{"--config-env", "--exec-path", "--receive-pack", "--upload-pack", "--exec"}
+
+// Direct reports whether a release segment runs git, gh or a deploy entry itself: no
+// wrapper, keyword or assignment before it, and no git option that runs another command
+// (-c, --config-env, --exec-path, --receive-pack, --upload-pack, --exec, or a shortened
+// form of one of the long ones).
+func Direct(segment string, deploy []string) bool {
+	words := tokenize(segment)
+	if len(words) == 0 {
+		return false
+	}
+	switch words[0] {
+	case "git":
+		for _, w := range words[1:] {
+			if w == "-c" || carriesCommand(w) {
+				return false
+			}
+		}
+		return true
+	case "gh":
+		return true
+	}
+	for _, entry := range deploy {
+		if hasWordPrefix(words, strings.Fields(entry)) {
+			return true
+		}
+	}
+	return false
+}
+
+// carriesCommand reports whether w is one of the commandOptions, whole or shortened, with or
+// without its =value.
+func carriesCommand(w string) bool {
+	name, _, _ := strings.Cut(w, "=")
+	if len(name) < 3 || !strings.HasPrefix(name, "--") {
+		return false
+	}
+	for _, o := range commandOptions {
+		if strings.HasPrefix(o, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // decisionPathRe matches a Stratus endpoint through which the user approves a plan, grants
@@ -141,13 +230,13 @@ var assignRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // keywords start a command without being it (`if x; then git push`, `{ git push; }`).
 var keywords = map[string]bool{
-	"then": true, "do": true, "else": true, "{": true, "!": true, "time": true, "exec": true,
+	"then": true, "do": true, "else": true, "{": true, "!": true, "exec": true,
 	"if": true, "elif": true, "while": true, "until": true,
 }
 
 // wrappers run the rest of their line as a command. The value is the short options that
 // take a separate argument (`sudo -u me`, `env -u VAR`, `timeout -s KILL`).
-var wrappers = map[string]string{"sudo": "ugChprtUT", "env": "uCS", "timeout": "ks", "nohup": "", "command": ""}
+var wrappers = map[string]string{"sudo": "ugChprtUT", "env": "uCS", "timeout": "ks", "nohup": "", "command": "", "time": ""}
 
 // skipLeading drops what comes before the command: VAR=value assignments, shell keywords
 // and wrappers with their options (and timeout's duration).
@@ -180,18 +269,22 @@ func skipOptions(words []string, valued string) []string {
 	return words
 }
 
-// gitSubcommand reads git's global options and returns the subcommand and its arguments.
-func gitSubcommand(words []string) (string, []string) {
+// gitSubcommand reads git's global options and returns the directories of its -C options,
+// the subcommand and its arguments.
+func gitSubcommand(words []string) (dirs []string, sub string, args []string) {
 	for i := 0; i < len(words); i++ {
 		switch w := words[i]; {
+		case w == "-C" && i+1 < len(words):
+			dirs = append(dirs, words[i+1])
+			i++
 		case w == "-C" || w == "-c" || w == "--git-dir" || w == "--work-tree" || w == "--namespace":
 			i++
 		case strings.HasPrefix(w, "-"):
 		default:
-			return w, words[i+1:]
+			return dirs, w, words[i+1:]
 		}
 	}
-	return "", nil
+	return dirs, "", nil
 }
 
 // ghSubcommand reads gh's global options (-R/--repo takes a value) and returns the command

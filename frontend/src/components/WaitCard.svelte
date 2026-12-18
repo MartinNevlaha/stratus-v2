@@ -147,7 +147,14 @@
       <div class="note">Povoľuje sa v termináli.</div>
     {/if}
   {:else if wait.kind === 'release'}
-    {#if wait.command}<code>{wait.command}</code>{/if}
+    {#if wait.release_segments?.length}
+      <div class="segments">
+        <span>Na schválenie:</span>
+        {#each wait.release_segments as segment, i (i)}<code>{segment}</code>{/each}
+      </div>
+    {/if}
+    {#if wait.command}<pre class="command"><code>{wait.command}</code></pre>{/if}
+    {#if wait.command_truncated}<div class="note">Príkaz je skrátený.</div>{/if}
     {#if releaseEnded}
       <div class="note">Žiadosť už skončila.</div>
     {:else}
@@ -248,5 +255,8 @@
   .link:hover:not(:disabled) { text-decoration: underline; }
   .note { font-size: 12px; color: #d29922; }
   code { background: #21262d; padding: 2px 6px; border-radius: 4px; font-size: 12px; color: #c9d1d9; word-break: break-all; }
+  .segments { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 12px; color: #c9d1d9; }
+  .command { margin: 0; max-height: 240px; overflow: auto; background: #21262d; border-radius: 4px; padding: 6px 8px; white-space: pre-wrap; word-break: break-all; }
+  .command code { padding: 0; }
   .error { font-size: 12px; color: #f85149; }
 </style>

@@ -19,10 +19,10 @@ func TestDetectAll_EveryKindInOrder(t *testing.T) {
 		{"git checkout feature && git merge main", "main", nil},
 		{"ls -la && git status", "main", nil},
 	} {
-		if got := DetectAll(c.command, c.branch, deploy); !reflect.DeepEqual(got, c.want) {
+		if got := DetectAll(c.command, on(c.branch), deploy); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("DetectAll(%q, %q) = %v, want %v", c.command, c.branch, got, c.want)
 		}
-		if first, _ := Detect(c.command, c.branch, deploy); len(c.want) > 0 && first != c.want[0] {
+		if first, _ := Detect(c.command, on(c.branch), deploy); len(c.want) > 0 && first != c.want[0] {
 			t.Errorf("Detect(%q) = %q, want the first of DetectAll, %q", c.command, first, c.want[0])
 		}
 	}

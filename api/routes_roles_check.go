@@ -55,7 +55,7 @@ func (s *Server) handleRolesCheck(w http.ResponseWriter, r *http.Request) {
 	table, err := s.effectiveRoles()
 	if err != nil {
 		log.Printf("roles: check: %v", err)
-		jsonErr(w, http.StatusInternalServerError, "load roles failed")
+		rolesLoadFailed(w, err)
 		return
 	}
 	var f *flow.Flow

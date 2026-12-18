@@ -254,6 +254,30 @@ it('should show a held release command with its decisions', async () => {
   } finally { await cleanup() }
 })
 
+it('should list the release segments above the whole command', async () => {
+  const message = 'Popis zmeny, ktorý je dlhý. '.repeat(40)
+  const command = `git add -A && git commit -m "$(cat <<'EOF'\nfeat: x\n\n${message}\nEOF\n)" && git push origin HEAD:main --force`
+  const { target, cleanup } = render(releaseWaitOf({ command, release_segments: ['git push origin HEAD:main --force'] }))
+  try {
+    const segments = target.querySelector('.segments')
+    expect(segments?.textContent).toContain('Na schválenie:')
+    expect([...segments!.querySelectorAll('code')].map(c => c.textContent)).toEqual(['git push origin HEAD:main --force'])
+    const box = target.querySelector('pre.command')
+    expect(box?.textContent).toBe(command)
+    expect(segments!.compareDocumentPosition(box!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(target.textContent).not.toContain('Príkaz je skrátený.')
+  } finally { await cleanup() }
+})
+
+it('should say so when the held command is truncated', async () => {
+  const { target, cleanup } = render(releaseWaitOf({ command: 'git commit -m x… (skrátené)', command_truncated: true }))
+  try {
+    expect(target.querySelector('pre.command')?.textContent).toBe('git commit -m x… (skrátené)')
+    expect(target.textContent).toContain('Príkaz je skrátený.')
+    expect(target.querySelector('.segments')).toBeNull()
+  } finally { await cleanup() }
+})
+
 it('should send once, flow or deny for the matching release button', async () => {
   decideWait.mockResolvedValue({ ok: true })
   for (const [label, decision] of [['Povoliť raz', 'once'], ['Povoliť do konca flow', 'flow'], ['Zamietnuť', 'deny']]) {

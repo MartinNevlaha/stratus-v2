@@ -42,6 +42,8 @@ type Server struct {
 	flows       *flow.Tracker
 	waits       *waits.Store // open questions and permission requests
 	clientCount func() int   // dashboards connected; nil means hub.ClientCount (a test seam)
+	// awaitCheck is how often a held await looks for a dashboard; 0 means awaitClientCheck (a test seam).
+	awaitCheck  time.Duration
 	terminal    *terminal.Manager
 	terminals   terminalControl        // termMgr, or a fake in tests; nil without a manager
 	terminalsMu sync.Mutex             // one terminal create at a time, so labels stay unique

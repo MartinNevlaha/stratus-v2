@@ -420,3 +420,134 @@ func TestReleaseGuard_ExpansionIsNotTheWholeCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseGuard_GrantAllowsOnlyAPlainCommand(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, calls := releaseServer(t, `{"decision":"allow","reason":"","wait_id":""}`, "")
+
+	for _, command := range []string{
+		"env GIT_SSH_COMMAND=x git push",
+		"git -c core.sshCommand=x push",
+		"git --config-env=core.sshCommand=E push",
+		"git push --receive-pack=x origin",
+		"git push --exec=x origin",
+		"sudo git push",
+		"time -p git push",
+	} {
+		got := releaseGuard(bashEvent("PreToolUse", command, dir), srv.URL, "t1", &http.Client{})
+		if !got.Continue || got.PreToolUse != nil {
+			t.Errorf("%q with a push grant: decision = %+v (%+v), want a plain continue", command, got, got.PreToolUse)
+		}
+		if kinds := calls.checkedKinds(); !reflect.DeepEqual(kinds, []string{"push"}) {
+			t.Errorf("%q: checked kinds = %v, want the push checked", command, kinds)
+		}
+	}
+	got := releaseGuard(bashEvent("PreToolUse", "git push origin main", dir), srv.URL, "t1", &http.Client{})
+	if got.PreToolUse == nil || got.PreToolUse.PermissionDecision != "allow" {
+		t.Errorf("git push origin main: decision = %+v (%+v), want allow", got, got.PreToolUse)
+	}
+}
+
+func TestReleaseGuard_DefersToRuleTwo(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, calls := releaseServer(t, holdW1, `{"decision":"once","released":false}`)
+
+	for _, agent := range []string{"kontrola", "diagnostika", "navrh-a-plan"} {
+		ev := bashEvent("PreToolUse", "git push origin main", dir)
+		ev.AgentType = agent
+		if denied := PhaseGuard(ev); denied.Continue {
+			t.Fatalf("%s: phase_guard lets git push through, so release_guard may not defer", agent)
+		}
+		if got := releaseGuard(ev, srv.URL, "t1", &http.Client{}); !got.Continue || got.PreToolUse != nil {
+			t.Errorf("%s git push: decision = %+v (%+v), want a plain continue (phase_guard denies it)", agent, got, got.PreToolUse)
+		}
+	}
+	if n := atomic.LoadInt32(&calls.n); n != 0 {
+		t.Fatalf("%d requests to the Stratus API, want none", n)
+	}
+
+	// Rule 2 lets a pull request merge through, so rule 3 still holds it.
+	ev := bashEvent("PreToolUse", "gh pr merge 3", dir)
+	ev.AgentType = "kontrola"
+	if got := releaseGuard(ev, srv.URL, "t1", &http.Client{}); got.PreToolUse == nil || got.PreToolUse.PermissionDecision != "allow" {
+		t.Errorf("kontrola gh pr merge: decision = %+v (%+v), want the hold's once", got, got.PreToolUse)
+	}
+	if calls.awaited != "/api/waits/w1/await" {
+		t.Errorf("kontrola gh pr merge was not held for the window")
+	}
+}
+
+// featureRepo returns a repository whose feature branch is checked out.
+func featureRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".git", "HEAD"), []byte("ref: refs/heads/feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+func TestReleaseGuard_MergeIntoMainFromAnotherCheckout(t *testing.T) {
+	releaseEnv(t)
+	main, feature := mainRepo(t), featureRepo(t)
+	home := t.TempDir()
+	if err := os.Symlink(main, filepath.Join(home, "main")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	rel, err := filepath.Rel(feature, main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, calls := releaseServer(t, `{"decision":"ask","reason":"r"}`, "")
+
+	for _, command := range []string{
+		"cd " + main + " && git merge feature",
+		"git -C " + main + " merge feature",
+		"cd " + rel + " && git merge feature",
+		"cd ~/main && git merge feature",
+	} {
+		calls.checked = nil
+		releaseGuard(bashEvent("PreToolUse", command, feature), srv.URL, "t1", &http.Client{})
+		if got := calls.checkedKinds(); !reflect.DeepEqual(got, []string{"merge-main"}) {
+			t.Errorf("%q from a feature worktree: checked kinds = %v, want merge-main", command, got)
+		}
+	}
+	before := atomic.LoadInt32(&calls.n)
+	releaseGuard(bashEvent("PreToolUse", "git -C "+feature+" merge x", main), srv.URL, "t1", &http.Client{})
+	if n := atomic.LoadInt32(&calls.n); n != before {
+		t.Errorf("git -C <feature worktree> merge from the main checkout: %d requests, want none", n-before)
+	}
+}
+
+func TestReleaseGuard_SendsTheReleaseSegments(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, calls := releaseServer(t, `{"decision":"ask","reason":"r"}`, "")
+
+	releaseGuard(bashEvent("PreToolUse", "git add -A && git commit -m x && git push origin HEAD:main --force", dir), srv.URL, "t1", &http.Client{})
+
+	calls.mu.Lock()
+	defer calls.mu.Unlock()
+	if got, _ := calls.checked["release_segments"].([]any); len(got) != 1 || got[0] != "git push origin HEAD:main --force" {
+		t.Fatalf("release_segments = %v, want the push segment", calls.checked["release_segments"])
+	}
+}
+
+func TestReleaseGuard_ErrorStatusNamesServerError(t *testing.T) {
+	dir := releaseEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"load flow failed"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	got := releaseGuard(bashEvent("PreToolUse", "git push", dir), srv.URL, "t1", &http.Client{})
+
+	want := "Stratus server neodpovedá, preto push čaká. Spusti server (stratus serve) a príkaz zopakuj. (load flow failed)"
+	if got.Continue || got.Reason != want {
+		t.Fatalf("decision = %+v, want a block with the server-down text and the error", got)
+	}
+}

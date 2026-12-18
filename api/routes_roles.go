@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -32,19 +33,48 @@ func (s *Server) stratusJSONPath() string {
 	return filepath.Join(s.projectRoot, ".stratus.json")
 }
 
-// loadRoleLayers reads the global and project layers.
+// loadRoleLayers reads the global and project layers. A layer whose file cannot be read
+// or parsed is a *rolesFileError.
 func (s *Server) loadRoleLayers() (global, project roles.Table, err error) {
 	path := roles.GlobalPath()
 	if path == "" {
 		return roles.Table{}, roles.Table{}, fmt.Errorf("load roles: the home directory is unknown")
 	}
 	if global, err = roles.LoadGlobal(path); err != nil {
-		return roles.Table{}, roles.Table{}, fmt.Errorf("load roles: %w", err)
+		return roles.Table{}, roles.Table{}, fmt.Errorf("load roles: %w", &rolesFileError{path: path, err: err})
 	}
 	if project, err = roles.LoadProject(s.stratusJSONPath()); err != nil {
-		return roles.Table{}, roles.Table{}, fmt.Errorf("load roles: %w", err)
+		return roles.Table{}, roles.Table{}, fmt.Errorf("load roles: %w", &rolesFileError{path: s.stratusJSONPath(), err: err})
 	}
 	return global, project, nil
+}
+
+// rolesFileError is a roles layer whose file cannot be read or parsed. Its text names the
+// file and the innermost reason only, so it can be shown to the user.
+type rolesFileError struct {
+	path string
+	err  error
+}
+
+func (e *rolesFileError) Error() string {
+	reason := e.err
+	for next := errors.Unwrap(reason); next != nil; next = errors.Unwrap(reason) {
+		reason = next
+	}
+	return fmt.Sprintf("roles file %s: %v", e.path, reason)
+}
+
+func (e *rolesFileError) Unwrap() error { return e.err }
+
+// rolesLoadFailed answers a failed load of the roles layers: a broken roles file is
+// named, any other failure is not shown.
+func rolesLoadFailed(w http.ResponseWriter, err error) {
+	var fe *rolesFileError
+	if errors.As(err, &fe) {
+		jsonErr(w, http.StatusInternalServerError, fe.Error())
+		return
+	}
+	jsonErr(w, http.StatusInternalServerError, "load roles failed")
 }
 
 // effectiveRoles is the table the dispatch and the lead terminal run with.
@@ -97,7 +127,7 @@ func (s *Server) rolesView(w http.ResponseWriter, r *http.Request) {
 	global, project, err := s.loadRoleLayers()
 	if err != nil {
 		log.Printf("roles: %v", err)
-		jsonErr(w, http.StatusInternalServerError, "load roles failed")
+		rolesLoadFailed(w, err)
 		return
 	}
 	catalog, catalogErr := s.modelCatalog()

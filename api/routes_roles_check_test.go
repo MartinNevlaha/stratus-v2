@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -133,5 +135,46 @@ func TestRolesCheck_KeepsLastFiveHundredLaunches(t *testing.T) {
 	}
 	if first := s.roleLaunches[0].ToolUseID; first != "tu5" {
 		t.Errorf("oldest kept = %s, want tu5", first)
+	}
+}
+
+func TestRolesCheck_BrokenRolesFileIsNamed(t *testing.T) {
+	_, h, _ := rolesCheckServer(t)
+	global := roles.GlobalPath()
+	if err := os.MkdirAll(filepath.Dir(global), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(global, []byte(`{"agents": SECRET-TOKEN}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	w := doFlow(h, "POST", "/api/roles/check", checkBody("implementacia", "sonnet", "medium", "Stratus: task 1"))
+
+	var out struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusInternalServerError {
+		t.Fatalf("check = %d %s, want 500 with an error", w.Code, w.Body.String())
+	}
+	want := "roles file " + global + ": invalid character 'S' looking for beginning of value"
+	if out.Error != want {
+		t.Errorf("error = %q, want %q", out.Error, want)
+	}
+	if strings.Contains(out.Error, "SECRET-TOKEN") {
+		t.Errorf("error %q shows the file's content", out.Error)
+	}
+}
+
+func TestRolesCheck_UnreadableProjectFileIsNamed(t *testing.T) {
+	s, h, _ := rolesCheckServer(t)
+	project := filepath.Join(s.projectRoot, ".stratus.json")
+	if err := os.Mkdir(project, 0o755); err != nil { // a directory cannot be read as a file
+		t.Fatal(err)
+	}
+
+	w := doFlow(h, "POST", "/api/roles/check", checkBody("implementacia", "sonnet", "medium", "Stratus: task 1"))
+
+	if want := `{"error":"roles file ` + project + `: is a directory"}`; w.Code != http.StatusInternalServerError || strings.TrimSpace(w.Body.String()) != want {
+		t.Errorf("check = %d %s, want 500 %s", w.Code, w.Body.String(), want)
 	}
 }

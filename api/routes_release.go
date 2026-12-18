@@ -42,6 +42,8 @@ func (s *Server) handleReleaseCheck(w http.ResponseWriter, r *http.Request) {
 		Command        string   `json:"command"`
 		Kinds          []string `json:"kinds"`
 		PermissionMode string   `json:"permission_mode"`
+		// ReleaseSegments are the parts of the command that release, shown on the card.
+		ReleaseSegments []string `json:"release_segments"`
 	}
 	if !decodeFlowBody(w, r, &in) {
 		return
@@ -80,7 +82,7 @@ func (s *Server) handleReleaseCheck(w http.ResponseWriter, r *http.Request) {
 	case len(pending) == 0:
 		verdict["decision"] = "allow"
 	case in.PermissionMode == "bypassPermissions":
-		wait := s.waits.OpenRelease(in.SessionID, in.AgentID, in.TerminalID, pending[0], kinds, in.Command)
+		wait := s.waits.OpenRelease(in.SessionID, in.AgentID, in.TerminalID, pending[0], kinds, in.Command, in.ReleaseSegments)
 		if f != nil {
 			s.waits.Annotate(wait.ID, f.ID, f.Title)
 		}

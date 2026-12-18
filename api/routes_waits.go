@@ -9,6 +9,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/hooks"
 	"github.com/MartinNevlaha/stratus-v2/release"
 	"github.com/MartinNevlaha/stratus-v2/waits"
 )
@@ -17,6 +18,9 @@ const (
 	waitsBodyLimit = 256 << 10
 	// awaitClientCheck is how often a held await checks that a dashboard is still connected.
 	awaitClientCheck = time.Second
+	// awaitClientMisses is how many checks in a row may find no dashboard before a held
+	// await gives up: 5 s, so a window reload does not end it.
+	awaitClientMisses = 5
 )
 
 // initWaits creates the store of open questions and permission requests and
@@ -164,7 +168,7 @@ func (s *Server) handleOpenPermission(w http.ResponseWriter, r *http.Request) {
 	wait := s.waits.OpenPermission(in.SessionID, in.AgentID, in.TerminalID, in.ToolName, in.Detail)
 	f := s.annotateWithFlow(wait.ID, in.SessionID)
 	if in.ToolName == "Bash" {
-		if kinds := release.DetectAll(in.Command, flow.GitBranch(s.projectRoot), s.deployCommands()); len(kinds) > 0 {
+		if kinds := release.DetectAll(in.Command, hooks.BranchResolver(s.projectRoot), s.deployCommands()); len(kinds) > 0 {
 			var kind release.Kind
 			if pending := pendingKinds(f, kinds); len(pending) > 0 {
 				kind = pending[0]
@@ -177,26 +181,35 @@ func (s *Server) handleOpenPermission(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /api/waits/{id}/await blocks while the dashboard may answer: up to
-// questions.wait_seconds (a release command: release.HoldTimeout), and no longer
-// than a dashboard is connected.
+// questions.wait_seconds (a release command: release.HoldTimeout), and until no
+// dashboard has been connected for awaitClientMisses checks in a row.
 func (s *Server) handleAwaitWait(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	timeout := time.Duration(s.questionsWaitSeconds()) * time.Second
 	if wait, ok := s.waits.Get(id); ok && wait.Kind == waits.KindRelease {
 		timeout = release.HoldTimeout
 	}
+	every := awaitClientCheck
+	if s.awaitCheck > 0 {
+		every = s.awaitCheck
+	}
 
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
-		tick := time.NewTicker(awaitClientCheck)
+		tick := time.NewTicker(every)
 		defer tick.Stop()
+		misses := 0
 		for {
 			select {
 			case <-stop:
 				return
 			case <-tick.C:
-				if s.clients() == 0 {
+				if s.clients() > 0 {
+					misses = 0
+					continue
+				}
+				if misses++; misses >= awaitClientMisses {
 					// ErrNotFound only means the wait ended meanwhile.
 					_ = s.waits.Release(id)
 					return

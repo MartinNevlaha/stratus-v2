@@ -257,7 +257,9 @@ export interface Wait {
   // A permission request for a release command: its kind. A release wait: the kind a flow decision grants.
   release_kind?: ReleaseKind
   release_kinds?: ReleaseKind[] // a release wait: every kind of its command
-  command?: string // a release wait: the held command
+  command?: string // a release wait: the held command, cut at 64 KiB
+  command_truncated?: boolean // a release wait: the command was cut and ends with „… (skrátené)“
+  release_segments?: string[] // a release wait: the parts of the command that release
 }
 
 export interface DashboardState {

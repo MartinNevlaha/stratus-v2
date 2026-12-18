@@ -46,7 +46,7 @@ func agentGuard(event HookEvent, base string, client *http.Client) Decision {
 	}
 	if err := askDo(client, agentGuardTimeout, http.MethodPost, base+"/api/roles/check", body, &verdict); err != nil {
 		fmt.Fprintf(os.Stderr, "agent_guard: %v\n", err)
-		return blockAudited(event, "agent_guard", agentGuardDownText, nil)
+		return blockAudited(event, "agent_guard", downReason(agentGuardDownText, err), nil)
 	}
 	if !verdict.Allow {
 		if verdict.Reason == "" {

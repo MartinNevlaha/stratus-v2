@@ -418,13 +418,15 @@ wait "$hook_pid" || hook_rc=$?
 jq -e '.hookSpecificOutput.permissionDecision == "allow"' "$work/rel1.out" >/dev/null ||
 	fail "the release hold did not allow after once" "$(cat "$work/rel1.out")"
 
-# bypass mode without a dashboard: the hold is released after about a second and blocks
+# bypass mode without a dashboard: the hold is released after about 5 s (a window reload
+# reconnects within that) and blocks
 stop_ws
 started_at=$(date +%s%N)
 run_hook release_guard "$(bash_pre_event 'git push' bypassPermissions)"
 elapsed_ms=$((($(date +%s%N) - started_at) / 1000000))
 expect_block "git push in bypass mode without a window" "okno Stratusu nie je otvorené"
-[ "$elapsed_ms" -lt 5000 ] || fail "the release hold without a window took $elapsed_ms ms, want under 5000"
+[ "$elapsed_ms" -ge 4000 ] && [ "$elapsed_ms" -lt 10000 ] ||
+	fail "the release hold without a window took $elapsed_ms ms, want about 5000 (4000–10000)"
 list=$(waits_json) || fail "GET /api/waits failed"
 jq -e '[.waits[] | select(.kind == "release" and .state == "held")] | length == 0' <<<"$list" >/dev/null ||
 	fail "a release wait stayed held after its hook ended" "$list"

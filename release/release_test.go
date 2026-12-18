@@ -1,6 +1,12 @@
 package release
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
+
+// on is a BranchOf for a command whose directories all have branch b checked out.
+func on(b string) BranchOf { return func(string) string { return b } }
 
 func TestDetect_Push(t *testing.T) {
 	for _, cmd := range []string{
@@ -15,14 +21,14 @@ func TestDetect_Push(t *testing.T) {
 		"if true; then git push; fi",
 		"sleep 1 & git push",
 	} {
-		if kind, seg := Detect(cmd, "feature", nil); kind != Push || seg == "" {
+		if kind, seg := Detect(cmd, on("feature"), nil); kind != Push || seg == "" {
 			t.Errorf("Detect(%q) = %q, %q; want push and a segment", cmd, kind, seg)
 		}
 	}
 }
 
 func TestDetect_ReturnsMatchingSegment(t *testing.T) {
-	kind, seg := Detect("make test && git push origin HEAD; echo done", "feature", nil)
+	kind, seg := Detect("make test && git push origin HEAD; echo done", on("feature"), nil)
 	if kind != Push || seg != "git push origin HEAD" {
 		t.Fatalf("Detect = %q, %q; want push, %q", kind, seg, "git push origin HEAD")
 	}
@@ -43,39 +49,39 @@ func TestDetect_NotRelease(t *testing.T) {
 		"gh pr view 3",
 		"",
 	} {
-		if kind, seg := Detect(cmd, "main", nil); kind != "" || seg != "" {
+		if kind, seg := Detect(cmd, on("main"), nil); kind != "" || seg != "" {
 			t.Errorf("Detect(%q) = %q, %q; want none", cmd, kind, seg)
 		}
 	}
 }
 
 func TestDetect_MergeMain(t *testing.T) {
-	if kind, _ := Detect("git merge feature", "main", nil); kind != MergeMain {
+	if kind, _ := Detect("git merge feature", on("main"), nil); kind != MergeMain {
 		t.Errorf("on main: kind = %q, want merge-main", kind)
 	}
-	if kind, _ := Detect("git merge --no-ff feature", "master", nil); kind != MergeMain {
+	if kind, _ := Detect("git merge --no-ff feature", on("master"), nil); kind != MergeMain {
 		t.Errorf("on master: kind = %q, want merge-main", kind)
 	}
-	if kind, seg := Detect("git merge main", "feature", nil); kind != "" || seg != "" {
+	if kind, seg := Detect("git merge main", on("feature"), nil); kind != "" || seg != "" {
 		t.Errorf("merging main into a feature branch: %q, %q; want none", kind, seg)
 	}
-	if kind, _ := Detect("git checkout main && git merge feature", "feature", nil); kind != MergeMain {
+	if kind, _ := Detect("git checkout main && git merge feature", on("feature"), nil); kind != MergeMain {
 		t.Errorf("checkout main then merge: kind = %q, want merge-main", kind)
 	}
-	if kind, _ := Detect("git switch master; git merge feature", "feature", nil); kind != MergeMain {
+	if kind, _ := Detect("git switch master; git merge feature", on("feature"), nil); kind != MergeMain {
 		t.Errorf("switch master then merge: kind = %q, want merge-main", kind)
 	}
-	if kind, _ := Detect("git checkout main && git checkout feature && git merge x", "feature", nil); kind != "" {
+	if kind, _ := Detect("git checkout main && git checkout feature && git merge x", on("feature"), nil); kind != "" {
 		t.Errorf("back on feature: kind = %q, want none", kind)
 	}
-	if kind, _ := Detect("git merge feature", "", nil); kind != "" {
+	if kind, _ := Detect("git merge feature", on(""), nil); kind != "" {
 		t.Errorf("unknown branch: kind = %q, want none", kind)
 	}
 }
 
 func TestDetect_PRMerge(t *testing.T) {
 	for _, cmd := range []string{"gh pr merge 12", "gh pr merge --squash", "gh -R o/r pr merge 3", "make x && gh pr merge"} {
-		if kind, _ := Detect(cmd, "feature", nil); kind != PRMerge {
+		if kind, _ := Detect(cmd, on("feature"), nil); kind != PRMerge {
 			t.Errorf("Detect(%q) = %q, want pr-merge", cmd, kind)
 		}
 	}
@@ -84,27 +90,27 @@ func TestDetect_PRMerge(t *testing.T) {
 func TestDetect_DeployPrefix(t *testing.T) {
 	deploy := []string{"make release", "./deploy.sh"}
 	for _, cmd := range []string{"make release VERSION=1.2.3", "make release", "FOO=1 ./deploy.sh prod", "make test && make release"} {
-		if kind, _ := Detect(cmd, "feature", deploy); kind != Deploy {
+		if kind, _ := Detect(cmd, on("feature"), deploy); kind != Deploy {
 			t.Errorf("Detect(%q) = %q, want deploy", cmd, kind)
 		}
 	}
 	for _, cmd := range []string{"make releases", "make  test", "echo make release", "./deploy.sh.bak"} {
-		if kind, _ := Detect(cmd, "feature", deploy); kind != "" {
+		if kind, _ := Detect(cmd, on("feature"), deploy); kind != "" {
 			t.Errorf("Detect(%q) = %q, want none", cmd, kind)
 		}
 	}
-	if kind, _ := Detect("make release", "feature", nil); kind != "" {
+	if kind, _ := Detect("make release", on("feature"), nil); kind != "" {
 		t.Errorf("no deploy entries: kind = %q, want none", kind)
 	}
 }
 
 func TestDetect_HeredocBodyIgnored(t *testing.T) {
 	cmd := "cat > notes.md <<'EOF'\ngit push\ngh pr merge 3\nEOF\necho ok"
-	if kind, seg := Detect(cmd, "main", nil); kind != "" {
+	if kind, seg := Detect(cmd, on("main"), nil); kind != "" {
 		t.Fatalf("heredoc body: %q, %q; want none", kind, seg)
 	}
 	cmd = "cat <<EOF\nmake release\nEOF\ngit push"
-	if kind, _ := Detect(cmd, "feature", []string{"make release"}); kind != Push {
+	if kind, _ := Detect(cmd, on("feature"), []string{"make release"}); kind != Push {
 		t.Fatalf("command after the heredoc: kind = %q, want push", kind)
 	}
 }
@@ -121,11 +127,11 @@ func TestKind_Label(t *testing.T) {
 
 func TestDetect_HereStringAndShiftAreNotHeredocs(t *testing.T) {
 	for _, cmd := range []string{"cat <<< \"hi\"\ngit push", "x=$((1<<3))\ngit push", "echo $(( 1 << 3 ))\ngit push"} {
-		if kind, _ := Detect(cmd, "feature", nil); kind != Push {
+		if kind, _ := Detect(cmd, on("feature"), nil); kind != Push {
 			t.Errorf("Detect(%q) = %q, want push", cmd, kind)
 		}
 	}
-	if kind, seg := Detect("cat <<EOF\ngit push\nEOF", "feature", nil); kind != "" {
+	if kind, seg := Detect("cat <<EOF\ngit push\nEOF", on("feature"), nil); kind != "" {
 		t.Errorf("real heredoc body: %q, %q; want none", kind, seg)
 	}
 }
@@ -138,19 +144,106 @@ func TestDetect_KeywordsAndWrappers(t *testing.T) {
 		"env GIT_SSH_COMMAND=x git push", "env -u FOO BAR=1 git push", "command git push", "nohup git push",
 		"time git push", "/usr/bin/git push", "sudo /usr/bin/git -C x push",
 	} {
-		if kind, _ := Detect(cmd, "feature", nil); kind != Push {
+		if kind, _ := Detect(cmd, on("feature"), nil); kind != Push {
 			t.Errorf("Detect(%q) = %q, want push", cmd, kind)
 		}
 	}
-	if kind, _ := Detect("sudo -u me gh pr merge 3", "feature", nil); kind != PRMerge {
+	if kind, _ := Detect("sudo -u me gh pr merge 3", on("feature"), nil); kind != PRMerge {
 		t.Errorf("sudo gh pr merge: kind = %q, want pr-merge", kind)
 	}
-	if kind, _ := Detect("timeout 60 make release", "feature", []string{"make release"}); kind != Deploy {
+	if kind, _ := Detect("timeout 60 make release", on("feature"), []string{"make release"}); kind != Deploy {
 		t.Errorf("timeout make release: kind = %q, want deploy", kind)
 	}
 	for _, cmd := range []string{"timeout 60 git status", "sudo echo git push", "env FOO=1 make test"} {
-		if kind, _ := Detect(cmd, "feature", nil); kind != "" {
+		if kind, _ := Detect(cmd, on("feature"), nil); kind != "" {
 			t.Errorf("Detect(%q) = %q, want none", cmd, kind)
+		}
+	}
+}
+
+// at is a BranchOf that looks the directory up in branches.
+func at(branches map[string]string) BranchOf {
+	return func(dir string) string { return branches[dir] }
+}
+
+func TestDetect_MergeMainFromAnotherCheckout(t *testing.T) {
+	// The command runs in a feature worktree; /src/main and ../main are the main checkout.
+	branchOf := at(map[string]string{".": "feature", "/src/main": "main", "/src/wt": "feature", "../main": "main",
+		"~/main": "main", "/src/main/web": "main"})
+	for cmd, want := range map[string]Kind{
+		"cd /src/main && git merge feature":                             MergeMain,
+		"git -C /src/main merge feature":                                MergeMain,
+		"git -C /src/wt merge x":                                        "",
+		"cd ../main; git merge feature":                                 MergeMain,
+		"git -C ../main merge feature":                                  MergeMain,
+		"cd ~/main && git merge feature":                                MergeMain,
+		"cd /src/main && git -C web merge feature":                      MergeMain,
+		"cd /src && git -C main merge feature":                          MergeMain,
+		"cd /src/main && cd /src/wt && git merge x":                     "",
+		"cd /src/main && git -C /src/wt merge x":                        "",
+		"git -C /src/wt checkout main && git -C /src/wt merge x":        MergeMain,
+		"git -C /src/wt checkout main && git merge x":                   "",
+		"git -C /src/main checkout feature && git -C /src/main merge x": "",
+		"cd /src/main && git merge --abort":                             "",
+		"cd /src/main":                                                  "",
+		`cd "$OTHER" && git merge x`:                                    "",
+	} {
+		if kind, _ := Detect(cmd, branchOf, nil); kind != want {
+			t.Errorf("Detect(%q) = %q, want %q", cmd, kind, want)
+		}
+	}
+	onMain := at(map[string]string{".": "main"})
+	if kind, _ := Detect(`cd "$(git rev-parse --show-toplevel)" && git merge feature`, onMain, nil); kind != MergeMain {
+		t.Errorf("cd to a computed directory: kind = %q, want merge-main judged where the command runs", kind)
+	}
+}
+
+func TestDetect_TimeWithOptions(t *testing.T) {
+	for _, cmd := range []string{"time -p git push", "time -p -- git push"} {
+		if kind, _ := Detect(cmd, on("feature"), nil); kind != Push {
+			t.Errorf("Detect(%q) = %q, want push", cmd, kind)
+		}
+	}
+}
+
+func TestSegments_EveryReleaseSegmentInOrder(t *testing.T) {
+	cmd := "git add -A && git commit -m \"$(cat <<'EOF'\nfeat: x\n\ngit push in the body\nEOF\n)\" && " +
+		"git push origin HEAD:main --force; gh pr merge 3 --squash\nmake release VERSION=1 && git push origin v1"
+	got := Segments(cmd, on("feature"), []string{"make release"})
+	want := []string{"git push origin HEAD:main --force", "gh pr merge 3 --squash", "make release VERSION=1", "git push origin v1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Segments = %q, want %q", got, want)
+	}
+	if got := Segments("git status && echo 'git push'", on("main"), nil); got != nil {
+		t.Errorf("no release: Segments = %q, want nil", got)
+	}
+	if got := Segments("cd /src/main && git merge feature", at(map[string]string{"/src/main": "main"}), nil); !reflect.DeepEqual(got, []string{"git merge feature"}) {
+		t.Errorf("merge in the main checkout: Segments = %q", got)
+	}
+}
+
+func TestDirect_GitGhOrDeployItself(t *testing.T) {
+	deploy := []string{"make release", "./deploy.sh"}
+	for _, seg := range []string{
+		"git push origin main", "git push --force-with-lease origin HEAD", "git -C ../x push",
+		"gh pr merge 3 --squash", "gh -R o/r pr merge 3", "git merge --no-ff feature",
+		"make release VERSION=1", "./deploy.sh prod", `git push origin "main"`,
+	} {
+		if !Direct(seg, deploy) {
+			t.Errorf("Direct(%q) = false, want true", seg)
+		}
+	}
+	for _, seg := range []string{
+		"env GIT_SSH_COMMAND=x git push", "GIT_SSH_COMMAND=x git push", "sudo git push", "nohup git push",
+		"timeout 60 git push", "time git push", "time -p git push", "command git push", "exec git push",
+		"/usr/bin/git push", "./git push", "env make release",
+		"git -c core.sshCommand=x push", "git --config-env=core.sshCommand=E push", "git --config-env core.sshCommand=E push",
+		"git --exec-path=/tmp/x push", "git push --receive-pack=x origin", "git push --receive-pack x origin",
+		"git push --exec=x origin", "git push --upload-pack=x", "git push --rec=x origin", `git push "--receive-pack=x" origin`,
+		"echo hi", "",
+	} {
+		if Direct(seg, deploy) {
+			t.Errorf("Direct(%q) = true, want false", seg)
 		}
 	}
 }

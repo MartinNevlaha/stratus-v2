@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"time"
@@ -71,7 +73,35 @@ func askQuestion(event HookEvent, base, terminalID string, client *http.Client) 
 	}}
 }
 
-// askDo sends one request with its own deadline and decodes a 2xx JSON answer into out.
+// maxErrorBody is the most of a non-2xx answer read for its JSON error.
+const maxErrorBody = 4 << 10
+
+// apiError is a non-2xx answer of the Stratus API; message is its JSON error, "" when it
+// carried none.
+type apiError struct {
+	status  int
+	message string
+}
+
+func (e *apiError) Error() string {
+	if e.message == "" {
+		return fmt.Sprintf("status %d", e.status)
+	}
+	return fmt.Sprintf("status %d: %s", e.status, e.message)
+}
+
+// downReason is a strict hook's server-down text, followed by the server's error when it
+// answered with one: a server that runs but fails says why.
+func downReason(text string, err error) string {
+	var ae *apiError
+	if errors.As(err, &ae) && ae.message != "" {
+		return text + " (" + ae.message + ")"
+	}
+	return text
+}
+
+// askDo sends one request with its own deadline and decodes a 2xx JSON answer into out. A
+// non-2xx answer is an *apiError.
 func askDo(client *http.Client, timeout time.Duration, method, url string, body []byte, out any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -88,7 +118,11 @@ func askDo(client *http.Client, timeout time.Duration, method, url string, body 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("%s %s: status %d", method, url, resp.StatusCode)
+		var answer struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, maxErrorBody)).Decode(&answer)
+		return fmt.Errorf("%s %s: %w", method, url, &apiError{status: resp.StatusCode, message: answer.Error})
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return fmt.Errorf("decode %s: %w", url, err)

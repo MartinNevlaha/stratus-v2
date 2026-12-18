@@ -96,15 +96,25 @@ func TestAgentGuard_ServerDownBlocks(t *testing.T) {
 	}
 }
 
-func TestAgentGuard_ErrorStatusBlocks(t *testing.T) {
+func TestAgentGuard_ErrorStatusBlocksWithServerError(t *testing.T) {
 	t.Setenv("STRATUS_PORT", "1") // the denial audit must not reach a real server
+	const broken = "roles file /home/u/.config/stratus/roles.json: invalid character 'x' looking for beginning of value"
 	for _, status := range []int{400, 500} {
-		srv := checkServer(t, status, `{"error":"x"}`, nil, nil)
+		srv := checkServer(t, status, `{"error":"`+broken+`"}`, nil, nil)
+
+		got := agentGuard(agentEvent("Agent", "implementacia"), srv.URL, &http.Client{})
+
+		if want := agentGuardDownText + " (" + broken + ")"; got.Continue || got.Reason != want {
+			t.Errorf("status %d: decision = %+v, want a block with the server-down text and the error", status, got)
+		}
+	}
+	for _, body := range []string{"Internal Server Error", `{"error":""}`, `{"error":`} {
+		srv := checkServer(t, 500, body, nil, nil)
 
 		got := agentGuard(agentEvent("Agent", "implementacia"), srv.URL, &http.Client{})
 
 		if got.Continue || got.Reason != agentGuardDownText {
-			t.Errorf("status %d: decision = %+v, want a block with the server-down text", status, got)
+			t.Errorf("500 %q: decision = %+v, want a block with the plain server-down text", body, got)
 		}
 	}
 }

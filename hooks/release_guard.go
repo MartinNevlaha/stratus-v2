@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -50,8 +49,8 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 	if cwd == "" {
 		cwd = mustGetwd()
 	}
-	branch, deploy := gitBranchAt(cwd), deployCommands(event)
-	kinds := release.DetectAll(command, branch, deploy)
+	branchOf, deploy := BranchResolver(cwd), deployCommands(event)
+	kinds := release.DetectAll(command, branchOf, deploy)
 	if len(kinds) == 0 {
 		return allow
 	}
@@ -61,12 +60,18 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 		}
 		return allow
 	}
-	kind, segment := release.Detect(command, branch, deploy) // kind is kinds[0]
+	if roleWriteDenial(event) != "" {
+		// Rule 2 denies this call (phase_guard runs beside this hook), so there is nothing
+		// for the user to approve.
+		return allow
+	}
+	kind, segment := release.Detect(command, branchOf, deploy) // kind is kinds[0]
 
 	down := fmt.Sprintf("Stratus server neodpovedá, preto %s čaká. Spusti server (stratus serve) a príkaz zopakuj.", kind.Label())
 	body, err := json.Marshal(map[string]any{
 		"session_id": event.SessionID, "agent_id": event.AgentID, "terminal_id": terminalID,
 		"command": command, "kinds": kinds, "permission_mode": event.PermissionMode,
+		"release_segments": release.Segments(command, branchOf, deploy),
 	})
 	if err != nil {
 		return blockAudited(event, "release_guard", down, nil)
@@ -78,10 +83,10 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 	}
 	if err := askDo(client, releaseCheckTimeout, http.MethodPost, base+"/api/release/check", body, &verdict); err != nil {
 		fmt.Fprintf(os.Stderr, "release_guard: check: %v\n", err)
-		return blockAudited(event, "release_guard", down, nil)
+		return blockAudited(event, "release_guard", downReason(down, err), nil)
 	}
 	switch {
-	case verdict.Decision == "allow" && !wholeReleaseCommand(segment, command):
+	case verdict.Decision == "allow" && !wholeReleaseCommand(segment, command, deploy):
 		// The grants cover the release commands, not the rest of the line: Claude Code's
 		// own permission check decides the whole command.
 		return allow
@@ -101,7 +106,7 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 	}
 	if err := askDo(client, release.HoldTimeout+askAwaitSlack, http.MethodGet, base+"/api/waits/"+verdict.WaitID+"/await", nil, &res); err != nil {
 		fmt.Fprintf(os.Stderr, "release_guard: await: %v\n", err)
-		return blockAudited(event, "release_guard", down, nil)
+		return blockAudited(event, "release_guard", downReason(down, err), nil)
 	}
 	switch {
 	case res.Decision == "once":
@@ -120,10 +125,11 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 }
 
 // wholeReleaseCommand reports whether the release segment is the whole command and runs
-// nothing else: no command substitution ($(…), `…`), no process substitution (<(…), >(…))
-// and no leading variable assignment.
-func wholeReleaseCommand(segment, command string) bool {
-	if segment != strings.TrimSpace(command) || assignmentRe.MatchString(segment) {
+// nothing else: git, gh or the deploy entry itself (release.Direct: no wrapper, no leading
+// assignment, no git option that runs a command), no command substitution ($(…), `…`) and
+// no process substitution (<(…), >(…)).
+func wholeReleaseCommand(segment, command string, deploy []string) bool {
+	if segment != strings.TrimSpace(command) || !release.Direct(segment, deploy) {
 		return false
 	}
 	for _, runsMore := range []string{"$(", "`", "<(", ">("} {
@@ -133,9 +139,6 @@ func wholeReleaseCommand(segment, command string) bool {
 	}
 	return true
 }
-
-// assignmentRe matches a leading VAR=value assignment.
-var assignmentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // recordRelease notes a release command that ran in the session's flow. Best effort.
 func recordRelease(event HookEvent, base string, client *http.Client, kind release.Kind, command string) {
@@ -169,6 +172,25 @@ func deployCommands(event HookEvent) []string {
 		return nil
 	}
 	return cfg.Release.DeployCommands
+}
+
+// BranchResolver returns the release.BranchOf of a command that runs in cwd: a ~ path is
+// taken from the home directory and a relative one from cwd, and the branch is read from
+// the nearest .git parent.
+func BranchResolver(cwd string) release.BranchOf {
+	return func(dir string) string {
+		switch {
+		case dir == "~" || strings.HasPrefix(dir, "~/"):
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return ""
+			}
+			dir = filepath.Join(home, dir[1:])
+		case !filepath.IsAbs(dir):
+			dir = filepath.Join(cwd, dir)
+		}
+		return gitBranchAt(dir)
+	}
 }
 
 // gitBranchAt returns the branch checked out in the repository that holds dir (dir or the

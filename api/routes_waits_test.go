@@ -170,6 +170,7 @@ func TestHandleAwaitWait_ReleasesWhenNoClients(t *testing.T) {
 		t.Fatalf("opened %+v", q)
 	}
 	s.clientCount = func() int { return 0 } // the last dashboard closed
+	s.awaitCheck = 10 * time.Millisecond
 
 	start := time.Now()
 	w := doWait(h, "GET", "/api/waits/"+q.ID+"/await", "")

@@ -37,6 +37,11 @@ const (
 	maxDetailRunes  = 300
 	idRandomBytes   = 2
 	idCollisionTrys = 100
+
+	// maxReleaseCommand is the most of a release command a wait keeps, the cap of the
+	// permission path; a longer one keeps that much and truncatedMarker.
+	maxReleaseCommand = 64 << 10
+	truncatedMarker   = "… (skrátené)"
 )
 
 var (
@@ -84,8 +89,12 @@ type Wait struct {
 	ReleaseKind string `json:"release_kind,omitempty"`
 	// ReleaseKinds are all release kinds of a release wait's command, in order.
 	ReleaseKinds []string `json:"release_kinds,omitempty"`
-	// Command is the shell command a release wait holds.
+	// Command is the shell command a release wait holds, cut at 64 KiB.
 	Command string `json:"command,omitempty"`
+	// CommandTruncated marks a Command that was cut; it ends with the marker „… (skrátené)“.
+	CommandTruncated bool `json:"command_truncated,omitempty"`
+	// ReleaseSegments are the parts of a release wait's command that release, in order.
+	ReleaseSegments []string `json:"release_segments,omitempty"`
 }
 
 // Result is what Await hands to the hook: the answers, the decision on a
@@ -185,18 +194,39 @@ func (s *Store) OpenPermission(sessionID, agentID, terminalID, toolName, detail 
 
 // OpenRelease registers a release command held for the user's decision in the
 // window: once, flow (until the flow ends) or deny. kinds are the release kinds of
-// the command; kind is the one a "flow" decision grants.
-func (s *Store) OpenRelease(sessionID, agentID, terminalID string, kind release.Kind, kinds []release.Kind, command string) Wait {
+// the command; kind is the one a "flow" decision grants; segments are the parts of the
+// command that release. The command and each segment are kept up to 64 KiB.
+func (s *Store) OpenRelease(sessionID, agentID, terminalID string, kind release.Kind, kinds []release.Kind, command string, segments []string) Wait {
+	cmd, cut := capCommand(command)
+	segs := make([]string, len(segments))
+	for i, seg := range segments {
+		segs[i], _ = capCommand(seg)
+	}
 	return s.add(Wait{
-		Kind:         KindRelease,
-		SessionID:    sessionID,
-		AgentID:      agentID,
-		TerminalID:   terminalID,
-		ReleaseKind:  string(kind),
-		ReleaseKinds: kindNames(kinds),
-		Command:      truncateRunes(command, maxDetailRunes),
-		State:        StateHeld,
+		Kind:             KindRelease,
+		SessionID:        sessionID,
+		AgentID:          agentID,
+		TerminalID:       terminalID,
+		ReleaseKind:      string(kind),
+		ReleaseKinds:     kindNames(kinds),
+		Command:          cmd,
+		CommandTruncated: cut,
+		ReleaseSegments:  segs,
+		State:            StateHeld,
 	})
+}
+
+// capCommand keeps the first maxReleaseCommand bytes of a longer command, cut between
+// characters, and adds truncatedMarker; it reports whether it cut.
+func capCommand(command string) (string, bool) {
+	if len(command) <= maxReleaseCommand {
+		return command, false
+	}
+	n := maxReleaseCommand
+	for n > 0 && !utf8.RuneStart(command[n]) {
+		n--
+	}
+	return command[:n] + truncatedMarker, true
 }
 
 func (s *Store) add(w Wait) Wait {
@@ -568,5 +598,6 @@ func cloneQuestions(qs []Question) []Question {
 func cloneWait(w Wait) Wait {
 	w.Questions = cloneQuestions(w.Questions)
 	w.ReleaseKinds = append([]string(nil), w.ReleaseKinds...)
+	w.ReleaseSegments = append([]string(nil), w.ReleaseSegments...)
 	return w
 }

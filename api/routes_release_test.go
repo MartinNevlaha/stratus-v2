@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,18 +172,58 @@ func TestReleaseCheck_HoldInBypassMode(t *testing.T) {
 	}
 }
 
-func TestReleaseCheck_HoldWithoutWindowReleasesWithinASecond(t *testing.T) {
+func TestReleaseCheck_HoldWithoutWindowReleasesAfterTheGrace(t *testing.T) {
 	s, h := releaseTestServer(t)
-	s.clientCount = func() int { return 0 }
+	s.awaitCheck = 10 * time.Millisecond
+	var checks atomic.Int32
+	s.clientCount = func() int { checks.Add(1); return 0 }
 	v := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions"))
 
-	start := time.Now()
 	res := recvResult(t, awaitWait(h, v.WaitID))
-	if elapsed := time.Since(start); elapsed > 3*time.Second {
-		t.Fatalf("await took %v, want under 3s", elapsed)
-	}
+
 	if !res.Released || res.TimedOut || res.Decision != "" {
 		t.Fatalf("result = %+v, want released for want of a window", res)
+	}
+	if n := checks.Load(); n != awaitClientMisses {
+		t.Errorf("released after %d checks without a window, want %d in a row", n, awaitClientMisses)
+	}
+}
+
+func TestReleaseCheck_HoldSurvivesAWindowReload(t *testing.T) {
+	s, h := releaseTestServer(t)
+	s.awaitCheck = 10 * time.Millisecond
+	var checks atomic.Int32
+	s.clientCount = func() int {
+		n := checks.Add(1)
+		if n >= 2 && n <= awaitClientMisses { // the window reloads: one check short of the grace
+			return 0
+		}
+		return 1
+	}
+	v := checkRelease(t, h, releaseCheckBody("s1", "push", "bypassPermissions"))
+	ch := awaitWait(h, v.WaitID)
+
+	for deadline := time.Now().Add(3 * time.Second); checks.Load() < 3*awaitClientMisses; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d window checks within 3 s, want %d", checks.Load(), 3*awaitClientMisses)
+		}
+	}
+	select {
+	case res := <-ch:
+		t.Fatalf("the hold ended during a reload: %+v", res)
+	default:
+	}
+	if w := doWait(h, "POST", "/api/waits/"+v.WaitID+"/decide", `{"decision":"once"}`); w.Code != http.StatusOK {
+		t.Fatalf("decide after the reload = %d %s", w.Code, w.Body.String())
+	}
+	if res := recvResult(t, ch); res.Decision != "once" || res.Released {
+		t.Fatalf("result = %+v, want decision once", res)
+	}
+}
+
+func TestHandleAwaitWait_NoWindowGraceIsFiveSeconds(t *testing.T) {
+	if grace := awaitClientMisses * awaitClientCheck; grace != 5*time.Second {
+		t.Fatalf("no-window grace = %v, want 5s", grace)
 	}
 }
 
@@ -567,5 +608,32 @@ func TestWaitsDecide_FlowGrantsTheFirstUngrantedKind(t *testing.T) {
 	}
 	if _, ok := got.ReleaseGrants[release.Push]; !ok || len(got.ReleaseGrants) != 2 {
 		t.Errorf("grants = %+v, want merge-main and push", got.ReleaseGrants)
+	}
+}
+
+func TestReleaseCheck_HoldKeepsTheWholeCommand(t *testing.T) {
+	s, h := releaseTestServer(t)
+	message := strings.Repeat("Popis zmeny, ktorý je dlhý. ", 40) // over 1,000 characters
+	command := "git add -A && git commit -m \"$(cat <<'EOF'\nfeat: x\n\n" + message +
+		"\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\" && git push origin HEAD:main --force"
+	body, err := json.Marshal(map[string]any{
+		"session_id": "s1", "command": command, "kinds": []string{"push"}, "permission_mode": "bypassPermissions",
+		"release_segments": []string{"git push origin HEAD:main --force"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	v := checkRelease(t, h, string(body))
+
+	if v.Decision != "hold" || len(command) < 1000 {
+		t.Fatalf("verdict = %+v for a %d-byte command, want hold", v, len(command))
+	}
+	w := s.waits.List()[0]
+	if w.Command != command || w.CommandTruncated {
+		t.Errorf("held command = %d bytes ending %q, truncated %v; want the whole command", len(w.Command), w.Command[max(0, len(w.Command)-40):], w.CommandTruncated)
+	}
+	if len(w.ReleaseSegments) != 1 || w.ReleaseSegments[0] != "git push origin HEAD:main --force" {
+		t.Errorf("release segments = %q, want the push", w.ReleaseSegments)
 	}
 }
