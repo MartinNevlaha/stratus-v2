@@ -1164,6 +1164,66 @@ func TestTrackerObserve_PlanSetsWorktreeUntilLedger(t *testing.T) {
 	}
 }
 
+// While a coordinator runs, the flow's checkout and ledger are those of its worktree: plan and
+// ledger writes in the main checkout leave them, writes in the worktree (here under another
+// spelling than the one recorded) move them. Once the coordinator has exited, the main checkout
+// moves them again.
+func TestTrackerObserve_CoordinatorWorktreeKeepsCheckoutAndLedger(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	tmp := t.TempDir()
+	main := filepath.Join(tmp, "main")
+	wt := filepath.Join(main, ".stratus/worktrees/flow-x")
+	writeFile(t, filepath.Join(main, ".git/HEAD"), "ref: refs/heads/main\n")
+	writeFile(t, filepath.Join(wt, ".git/HEAD"), "ref: refs/heads/flow/x\n")
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(main, link); err != nil {
+		t.Fatal(err)
+	}
+	f := mustStart(t, tr, "Koordinátor", "s1", "plan", "implement")
+	mainPlan := filepath.Join(main, "docs/superpowers/plans/x.md")
+	writeFile(t, mainPlan, planMD)
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{mainPlan}})
+
+	if _, err := tr.SetCoordinator(f.ID, CoordinatorInfo{TerminalID: "term-1", Label: "Koordinátor"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.SetWorktree(f.ID, filepath.Join(link, ".stratus/worktrees/flow-x"), "flow/x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.AttachCoordinatorSession(f.ID, "c1"); err != nil {
+		t.Fatal(err)
+	}
+
+	wtLedger := filepath.Join(wt, ".superpowers/sdd/x/progress.md")
+	writeFile(t, wtLedger, "# SDD ledger — plan: docs/superpowers/plans/x.md\n\nTask 1: complete (commits a..b)\n")
+	got := mustObserve(t, tr, Observation{SessionID: "c1", Kind: "file", Paths: []string{wtLedger}})
+	if got.LedgerPath != wtLedger || got.Worktree != wt || got.Branch != "flow/x" || got.DoneTasks() != 1 {
+		t.Fatalf("coordinator's ledger: ledger %q worktree %q branch %q done %d", got.LedgerPath, got.Worktree, got.Branch, got.DoneTasks())
+	}
+
+	mainLedger := filepath.Join(main, ".superpowers/sdd/x/progress.md")
+	writeFile(t, mainLedger, "# SDD ledger — plan: docs/superpowers/plans/x.md\n")
+	writeFile(t, mainPlan, planMD+"\n")
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{mainLedger}})
+	got = mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{mainPlan}})
+	if got.LedgerPath != wtLedger || got.Worktree != wt || got.Branch != "flow/x" || got.DoneTasks() != 1 {
+		t.Fatalf("main checkout writes moved the coordinator's: ledger %q worktree %q branch %q done %d",
+			got.LedgerPath, got.Worktree, got.Branch, got.DoneTasks())
+	}
+	if got.PlanContent != planMD+"\n" {
+		t.Errorf("the plan written in the main checkout was not read")
+	}
+
+	if _, err := tr.CoordinatorExited("term-1"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, mainLedger, "# SDD ledger — plan: docs/superpowers/plans/x.md\n\n")
+	mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{mainLedger}})
+	if st := storedFlow(t, s, f.ID); st.LedgerPath != mainLedger || st.Worktree != main || st.Branch != "main" {
+		t.Errorf("after the coordinator exited: ledger %q worktree %q branch %q, want the main checkout's", st.LedgerPath, st.Worktree, st.Branch)
+	}
+}
+
 func TestTrackerStart_TakesBrainstormingBeforeStart(t *testing.T) {
 	tr, s, _, _ := newTestTracker(t)
 	root := t.TempDir()

@@ -319,9 +319,10 @@ run_hook agent_guard "$(jq -nc --arg s "$csession" --arg c "$wt" \
 	  tool_input:{subagent_type:"general-purpose", description:"smoke", prompt:"Do the task."}}')" "${coord_env[@]}"
 expect_block "general-purpose in a Koordinátor session" "Namiesto general-purpose použi implementacia"
 
-# 4. subagent-driven-development, the ledger with task 1 complete
+# 4. subagent-driven-development, the ledger with task 1 complete; the Koordinátor writes it in
+# its worktree (a ledger in the main checkout is not followed while it runs)
 hook "$(skill_event superpowers:subagent-driven-development)"
-ws="$proj/.superpowers/sdd/2026-12-17-smoke"
+ws="$wt/.superpowers/sdd/2026-12-17-smoke"
 mkdir -p "$ws"
 ledger="$ws/progress.md"
 cat >"$ledger" <<'EOF'

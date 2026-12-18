@@ -835,6 +835,11 @@ func (t *Tracker) applyFiles(f *Flow, paths []string) error {
 		if kind == PathNone {
 			continue
 		}
+		// While a coordinator runs, the ledger it follows is the one in its worktree.
+		foreign := t.outsideCoordinatorWorktree(f, p, rel)
+		if kind == PathLedger && foreign {
+			continue
+		}
 		var mtime int64
 		if kind == PathLedger {
 			fi, err := t.stat(p)
@@ -858,7 +863,7 @@ func (t *Tracker) applyFiles(f *Flow, paths []string) error {
 			f.ApplyDesign(p, rel, string(b))
 		case PathPlan:
 			f.ApplyPlan(p, rel, string(b))
-			if f.LedgerPath == "" {
+			if f.LedgerPath == "" && !foreign {
 				setWorktree(f, p, rel)
 			}
 		case PathLedger:
@@ -873,11 +878,35 @@ func (t *Tracker) applyFiles(f *Flow, paths []string) error {
 // the repo-relative rel, and the branch checked out there. A path with no
 // root part (relative, no cwd) tells nothing.
 func setWorktree(f *Flow, path, rel string) {
-	root := strings.TrimRight(strings.TrimSuffix(strings.ReplaceAll(path, `\`, "/"), rel), "/")
+	root := checkoutOf(path, rel)
 	if root == "" {
 		return
 	}
-	f.Worktree, f.Branch = filepath.FromSlash(root), GitBranch(filepath.FromSlash(root))
+	f.Worktree, f.Branch = root, GitBranch(root)
+}
+
+// checkoutOf is the checkout a plan or ledger file is in: its path minus the repo-relative
+// rel, or "" for a path with no root part.
+func checkoutOf(path, rel string) string {
+	return filepath.FromSlash(strings.TrimRight(strings.TrimSuffix(strings.ReplaceAll(path, `\`, "/"), rel), "/"))
+}
+
+// outsideCoordinatorWorktree reports whether the plan or ledger file at path lies outside the
+// worktree of the flow's running coordinator. Such a file must not move the flow's checkout,
+// branch or ledger: the main checkout and the worktree would take turns otherwise. The paths
+// are compared as files, because the recorded worktree and Claude Code's paths may be spelled
+// differently.
+func (t *Tracker) outsideCoordinatorWorktree(f *Flow, path, rel string) bool {
+	if f.Coordinator == nil || f.Coordinator.TerminalID == "" || f.Worktree == "" {
+		return false
+	}
+	root := checkoutOf(path, rel)
+	if root == "" || filepath.Clean(root) == filepath.Clean(f.Worktree) {
+		return false
+	}
+	a, errA := t.stat(root)
+	b, errB := t.stat(f.Worktree)
+	return errA != nil || errB != nil || !os.SameFile(a, b)
 }
 
 // followLedger catches ledger changes between the ledger's own events: a

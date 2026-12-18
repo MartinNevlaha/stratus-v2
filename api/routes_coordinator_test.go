@@ -550,7 +550,12 @@ func nudgeFlow(t *testing.T, s *Server, h http.Handler) flow.Flow {
 	t.Helper()
 	f := startFlowWithPlan(t, h)
 	approve(t, h, f.ID)
-	ledger := filepath.Join(t.TempDir(), ".superpowers/sdd/p/progress.md")
+	// coordinator-run reports its worktree before claude starts and writes the ledger there.
+	worktree := t.TempDir()
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/coordinator/ready", `{"worktree":"`+worktree+`","branch":"flow/`+f.ID+`"}`); w.Code != http.StatusOK {
+		t.Fatalf("ready = %d %s", w.Code, w.Body.String())
+	}
+	ledger := filepath.Join(worktree, ".superpowers/sdd/p/progress.md")
 	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
 		t.Fatal(err)
 	}
