@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,7 +42,8 @@ type Registry struct {
 	lastOpen string
 }
 
-// Load reads the registry at path. A missing file yields an empty registry.
+// Load reads the registry at path. A missing file yields an empty registry; so does one that
+// cannot be parsed, after it is moved to path+".corrupt".
 func Load(path string) (*Registry, error) {
 	r := &Registry{path: path}
 	data, err := os.ReadFile(path)
@@ -53,7 +55,13 @@ func Load(path string) (*Registry, error) {
 	}
 	var f registryFile
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("parse project registry %s: %w", path, err)
+		// A registry that cannot be read must not keep the window from opening: it is kept
+		// beside as .corrupt for a manual repair, and the window starts with no projects.
+		if rerr := os.Rename(path, path+".corrupt"); rerr != nil {
+			return nil, fmt.Errorf("parse project registry %s: %w (moving it aside: %v)", path, err, rerr)
+		}
+		log.Printf("project registry %s could not be read (%v); moved to %s.corrupt, starting with no projects", path, err, path)
+		return r, nil
 	}
 	for _, p := range f.Projects {
 		if p.Root != "" && !r.has(p.Root) {
