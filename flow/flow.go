@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/MartinNevlaha/stratus-v2/release"
@@ -489,6 +490,36 @@ func (f *Flow) CoordinatorExited(at string) {
 	f.History = append(f.History, HistoryEntry{At: at, By: "stratus",
 		Change: "Koordinátor skončil: záložka „" + label + "“ sa zavrela."})
 	f.UpdatedAt = at
+}
+
+// MaxNudges is how many reminders a flow sends its coordinator.
+const MaxNudges = 3
+
+// Nudge decides whether the coordinator that stops now gets a reminder: the flow has a
+// ledger, some plan task is not complete and fewer than MaxNudges reminders went out. On
+// yes it counts the reminder, notes it in the history and returns the text for the coordinator.
+func (f *Flow) Nudge(at string) (string, bool) {
+	if f.LedgerPath == "" || (f.Coordinator != nil && f.Coordinator.Nudges >= MaxNudges) {
+		return "", false
+	}
+	var open []string
+	for _, t := range f.Tasks {
+		if t.Status != "done" {
+			open = append(open, strconv.Itoa(t.Index))
+		}
+	}
+	if len(open) == 0 {
+		return "", false
+	}
+	if f.Coordinator == nil {
+		f.Coordinator = &CoordinatorInfo{}
+	}
+	f.Coordinator.Nudges++
+	f.History = append(f.History, HistoryEntry{At: at, By: "stratus",
+		Change: fmt.Sprintf("Pripomienka Koordinátorovi (%d/%d)", f.Coordinator.Nudges, MaxNudges)})
+	f.UpdatedAt = at
+	return "Realizácia ešte nie je hotová: chýbajú úlohy " + strings.Join(open, ", ") +
+		". Pokračuj podľa záznamu SDD. Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion.", true
 }
 
 // SetWorktree records the checkout the coordinator prepared for the flow.

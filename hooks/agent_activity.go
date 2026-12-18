@@ -104,6 +104,14 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 	if event.AgentID != "" {
 		p["agent_id"] = event.AgentID
 	}
+	// A session started by Stratus for a role (lead, coordinator, ...) says which; a
+	// coordinator also names the flow it carries out, so the server can join the session to it.
+	if role := os.Getenv("STRATUS_ROLE"); role != "" {
+		p["role"] = role
+	}
+	if flowID := os.Getenv("STRATUS_FLOW_ID"); flowID != "" {
+		p["flow_id"] = flowID
+	}
 	return p, true
 }
 

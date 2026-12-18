@@ -27,6 +27,10 @@ type sessionEventInput struct {
 	Error          string `json:"error"`
 	ToolName       string `json:"tool_name"`
 	AgentID        string `json:"agent_id"`
+	// Role and FlowID come from the session's environment: the role Stratus started it for
+	// and, for a coordinator, the flow it carries out.
+	Role   string `json:"role"`
+	FlowID string `json:"flow_id"`
 }
 
 // handleSessionEvent folds a hook event into the session's state and broadcasts the new
@@ -69,6 +73,9 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	if changed {
 		s.hub.BroadcastJSON("session_state", session)
+	}
+	if in.Event == db.SessionEventStart {
+		s.attachCoordinatorSession(in)
 	}
 	json200(w, map[string]any{"changed": changed})
 }

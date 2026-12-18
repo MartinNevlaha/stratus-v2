@@ -267,6 +267,57 @@ func (t *Tracker) SetCoordinator(id string, c CoordinatorInfo) (*Flow, error) {
 	return f, nil
 }
 
+// AttachCoordinatorSession joins the coordinator's Claude session to a running flow, so the
+// session's own agents find the flow, and records it as the coordinator's session. The rest of
+// the coordinator info stays.
+func (t *Tracker) AttachCoordinatorSession(id, sessionID string) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("attach coordinator session: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, id)
+	}
+	if err := t.attach(f, sessionID); err != nil {
+		return nil, fmt.Errorf("attach coordinator session: %w", err)
+	}
+	if f.Coordinator == nil {
+		f.Coordinator = &CoordinatorInfo{}
+	}
+	f.Coordinator.SessionID = sessionID
+	at := t.stamp()
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("attach coordinator session: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// Nudge decides whether the coordinator of the flow, which stops, gets a reminder (see
+// Flow.Nudge). A flow that has ended gets none.
+func (t *Tracker) Nudge(id string) (reason string, ok bool, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return "", false, fmt.Errorf("nudge coordinator: %w", err)
+	}
+	if f.Status != "running" {
+		return "", false, nil
+	}
+	at := t.stamp()
+	if reason, ok = f.Nudge(at); !ok {
+		return "", false, nil
+	}
+	if err := t.save(f, at); err != nil {
+		return "", false, fmt.Errorf("nudge coordinator: %w", err)
+	}
+	t.publish(f, false)
+	return reason, true, nil
+}
+
 // CoordinatorExited forgets the coordinator tab of the running flow whose coordinator ran in
 // terminalID, which has gone, so the flow can start another. It returns that flow, or nil when
 // no running flow had its coordinator there.

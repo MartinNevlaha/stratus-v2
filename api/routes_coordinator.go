@@ -20,6 +20,8 @@ const (
 	coordinatorLabel = "Koordinátor"
 	// coordinatorAgent is the agent definition the coordinator session runs as.
 	coordinatorAgent = "koordinator"
+	// coordinatorRole is the STRATUS_ROLE of a coordinator session.
+	coordinatorRole = "coordinator"
 	// maxCoordinatorName caps the Remote Control and session name of a coordinator, in runes.
 	maxCoordinatorName = 60
 	// maxReadyError caps the setup error a coordinator terminal reports, in runes.
@@ -251,4 +253,51 @@ func (s *Server) handleCoordinatorReady(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	json200(w, withoutContents(f))
+}
+
+// attachCoordinatorSession joins a session that starts as a flow's coordinator to the flow and
+// records it as the coordinator's session, so the agents it runs find the flow. Any other
+// session, and a flow that is unknown or ended, are ignored: the session starts either way.
+func (s *Server) attachCoordinatorSession(in sessionEventInput) {
+	if in.Role != coordinatorRole || in.FlowID == "" || s.flows == nil {
+		return
+	}
+	if _, err := s.flows.AttachCoordinatorSession(in.FlowID, in.SessionID); err != nil {
+		log.Printf("coordinator: attach session to flow %s: %v", in.FlowID, err)
+	}
+}
+
+// handleNudgeCoordinator answers a stopping coordinator session whether to carry on, and why.
+// Only the flow's coordinator session is nudged.
+func (s *Server) handleNudgeCoordinator(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SessionID string `json:"session_id"`
+	}
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	if in.SessionID == "" {
+		jsonErr(w, http.StatusBadRequest, "session_id is required")
+		return
+	}
+	if len(in.SessionID) > sessionIDMaxBytes {
+		jsonErr(w, http.StatusBadRequest, "session_id is too long")
+		return
+	}
+	id := r.PathValue("id")
+	f, err := s.flows.Get(id)
+	if err != nil {
+		flowError(w, "nudge coordinator", err)
+		return
+	}
+	if f.Coordinator != nil && f.Coordinator.SessionID != "" && f.Coordinator.SessionID != in.SessionID {
+		json200(w, map[string]any{"nudge": false, "reason": ""})
+		return
+	}
+	reason, ok, err := s.flows.Nudge(id)
+	if err != nil {
+		flowError(w, "nudge coordinator", err)
+		return
+	}
+	json200(w, map[string]any{"nudge": ok, "reason": reason})
 }

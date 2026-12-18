@@ -579,6 +579,8 @@ var hookHandlers = map[string]hooks.Handler{
 	"ask_question":   hooks.AskQuestion,
 	"inbox":          hooks.Inbox,
 	"session_end":    hooks.SessionEnd,
+
+	"coordinator_stop": hooks.CoordinatorStop,
 }
 
 func parseInitFlags() (force bool, target string) {

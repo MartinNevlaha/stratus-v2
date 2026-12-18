@@ -408,3 +408,37 @@ func TestHooksJSON_StrictEntriesBlockOnFailure(t *testing.T) {
 		t.Error("phase_guard is not registered in the plugin's hooks.json")
 	}
 }
+
+// A coordinator is nudged when it stops: the plugin registers coordinator_stop on Stop, and
+// as a plain hook (no onFailure block) so an error lets the session stop.
+func TestHooksJSON_CoordinatorStop(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command   string `json:"command"`
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	found := false
+	for _, g := range file.Hooks["Stop"] {
+		for _, h := range g.Hooks {
+			if h.Command == "stratus hook coordinator_stop" {
+				found = true
+				if h.OnFailure != "" {
+					t.Errorf("coordinator_stop onFailure = %q, want none: nudging is help, not a rule", h.OnFailure)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("Stop does not run stratus hook coordinator_stop")
+	}
+}

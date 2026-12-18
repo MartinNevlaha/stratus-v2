@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -485,4 +486,135 @@ func TestOnTerminalExit_ClosedFlowUnchanged(t *testing.T) {
 	if got.UpdatedAt != before.UpdatedAt || len(got.History) != len(before.History) || got.Coordinator.Label != "Koordinátor" {
 		t.Errorf("closed flow changed: coordinator %+v, history %d → %d", got.Coordinator, len(before.History), len(got.History))
 	}
+}
+
+// coordinatorSessionEvent posts the SessionStart event of a session running as role in flowID.
+func coordinatorSessionEvent(s *Server, session, role, flowID string) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]string{"event": "session_start", "session_id": session, "role": role, "flow_id": flowID})
+	return postSessionEvent(s, string(body))
+}
+
+func TestSessionStart_CoordinatorAttachesToFlow(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	before, _ := s.flows.Get(f.ID)
+
+	if w := coordinatorSessionEvent(s, "coord-1", "coordinator", f.ID); w.Code != http.StatusOK {
+		t.Fatalf("session event = %d %s", w.Code, w.Body.String())
+	}
+	got, _ := s.flows.Get(f.ID)
+	if got.Coordinator == nil || got.Coordinator.SessionID != "coord-1" ||
+		got.Coordinator.TerminalID != before.Coordinator.TerminalID || got.Coordinator.StartedAt != before.Coordinator.StartedAt {
+		t.Errorf("coordinator = %+v, want the session set on %+v", got.Coordinator, before.Coordinator)
+	}
+	if running, err := s.flows.RunningForSession("coord-1"); err != nil || running == nil || running.ID != f.ID {
+		t.Errorf("RunningForSession = %+v %v, want the flow", running, err)
+	}
+}
+
+func TestSessionStart_OtherRolesAndFlowsLeaveFlowsAlone(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	before, _ := s.flows.Get(f.ID)
+
+	for _, c := range []struct{ name, role, flowID string }{
+		{"lead role", "lead", f.ID},
+		{"no role", "", f.ID},
+		{"no flow id", "coordinator", ""},
+		{"unknown flow", "coordinator", "nope"},
+	} {
+		if w := coordinatorSessionEvent(s, "other", c.role, c.flowID); w.Code != http.StatusOK {
+			t.Errorf("%s: session event = %d, want 200", c.name, w.Code)
+		}
+	}
+	got, _ := s.flows.Get(f.ID)
+	if !reflect.DeepEqual(got.Coordinator, before.Coordinator) || slices.Contains(got.Sessions, "other") {
+		t.Errorf("flow changed: coordinator %+v sessions %v", got.Coordinator, got.Sessions)
+	}
+
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/close", ``); w.Code != http.StatusOK {
+		t.Fatalf("close = %d %s", w.Code, w.Body.String())
+	}
+	if w := coordinatorSessionEvent(s, "late", "coordinator", f.ID); w.Code != http.StatusOK {
+		t.Errorf("ended flow: session event = %d, want 200", w.Code)
+	}
+}
+
+// nudgeFlow is an approved flow with a coordinator whose ledger lists the first of two tasks.
+func nudgeFlow(t *testing.T, s *Server, h http.Handler) flow.Flow {
+	t.Helper()
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	ledger := filepath.Join(t.TempDir(), ".superpowers/sdd/p/progress.md")
+	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ledger, []byte("# SDD ledger — plan: docs/superpowers/plans/p.md\n\nTask 1: complete (commits a..b)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"session_id": "s1", "kind": "file", "paths": []string{ledger}})
+	if w := doFlow(h, "POST", "/api/flows/observe", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("observe ledger = %d %s", w.Code, w.Body.String())
+	}
+	if w := coordinatorSessionEvent(s, "coord-1", "coordinator", f.ID); w.Code != http.StatusOK {
+		t.Fatalf("session start = %d %s", w.Code, w.Body.String())
+	}
+	return f
+}
+
+type nudgeAnswer struct {
+	Nudge  bool   `json:"nudge"`
+	Reason string `json:"reason"`
+}
+
+func postNudge(t *testing.T, h http.Handler, id, body string, wantCode int) nudgeAnswer {
+	t.Helper()
+	w := doFlow(h, "POST", "/api/flows/"+id+"/nudge", body)
+	if w.Code != wantCode {
+		t.Fatalf("nudge %s = %d %s, want %d", body, w.Code, w.Body.String(), wantCode)
+	}
+	var out nudgeAnswer
+	if wantCode == http.StatusOK {
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode nudge: %v (%s)", err, w.Body.String())
+		}
+	}
+	return out
+}
+
+func TestNudgeRoute_RemindsTheCoordinatorSession(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := nudgeFlow(t, s, h)
+
+	got := postNudge(t, h, f.ID, `{"session_id":"coord-1"}`, http.StatusOK)
+	if !got.Nudge || !strings.HasPrefix(got.Reason, "Realizácia ešte nie je hotová: chýbajú úlohy 2.") {
+		t.Errorf("answer = %+v, want a nudge naming task 2", got)
+	}
+	stored, _ := s.flows.Get(f.ID)
+	if stored.Coordinator.Nudges != 1 {
+		t.Errorf("nudges = %d, want 1", stored.Coordinator.Nudges)
+	}
+}
+
+func TestNudgeRoute_OtherSessionIsNotNudged(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := nudgeFlow(t, s, h)
+
+	if got := postNudge(t, h, f.ID, `{"session_id":"someone-else"}`, http.StatusOK); got.Nudge {
+		t.Errorf("answer = %+v, want no nudge for a session that is not the coordinator", got)
+	}
+	if stored, _ := s.flows.Get(f.ID); stored.Coordinator.Nudges != 0 {
+		t.Errorf("nudges = %d, want 0", stored.Coordinator.Nudges)
+	}
+}
+
+func TestNudgeRoute_ValidatesTheRequest(t *testing.T) {
+	_, _, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	for _, body := range []string{`{}`, `{"session_id":""}`, `not json`, `{"session_id":"` + strings.Repeat("x", sessionIDMaxBytes+1) + `"}`} {
+		postNudge(t, h, f.ID, body, http.StatusBadRequest)
+	}
+	postNudge(t, h, "nope", `{"session_id":"s"}`, http.StatusNotFound)
 }

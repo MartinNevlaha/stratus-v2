@@ -1542,3 +1542,138 @@ func TestTrackerCoordinatorExited_OtherTerminalOrEndedFlowChangesNothing(t *test
 		t.Errorf("ended flow coordinator = %+v, want it unchanged", st.Coordinator)
 	}
 }
+
+// coordinatedFlow is a running flow with a three-task plan, as a coordinator would work on it.
+// ledger, when not empty, is the SDD ledger content the flow has read.
+func coordinatedFlow(t *testing.T, tr *Tracker, ledger string) *Flow {
+	t.Helper()
+	root := t.TempDir()
+	f := mustStart(t, tr, "Koordinovaný", "s1", "plan", "implement")
+	plan := filepath.Join(root, "docs/superpowers/plans/x.md")
+	writeFile(t, plan, "# Plan\n\n### Task 1: One\n\n### Task 2: Two\n\n### Task 3: Three\n")
+	got := mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{plan}})
+	if len(got.Tasks) != 3 {
+		t.Fatalf("plan tasks = %+v", got.Tasks)
+	}
+	if ledger != "" {
+		path := filepath.Join(root, ".superpowers/sdd/x/progress.md")
+		writeFile(t, path, "# SDD ledger — plan: docs/superpowers/plans/x.md\n\n"+ledger)
+		mustObserve(t, tr, Observation{SessionID: "s1", Kind: "file", Paths: []string{path}})
+	}
+	if _, err := tr.SetCoordinator(f.ID, CoordinatorInfo{TerminalID: "term-1", Label: "Koordinátor"}); err != nil {
+		t.Fatalf("SetCoordinator: %v", err)
+	}
+	return f
+}
+
+func TestNudge_OnlyWhileTasksOpen(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+
+	noLedger := coordinatedFlow(t, tr, "")
+	if reason, ok, err := tr.Nudge(noLedger.ID); err != nil || ok || reason != "" {
+		t.Fatalf("no ledger: Nudge = %q %v %v, want no nudge", reason, ok, err)
+	}
+
+	partial := coordinatedFlow(t, tr, "Task 1: complete (commits aaaaaaa..bbbbbbb)\nTask 2: complete (commits bbbbbbb..ccccccc)\n")
+	reason, ok, err := tr.Nudge(partial.ID)
+	want := "Realizácia ešte nie je hotová: chýbajú úlohy 3. Pokračuj podľa záznamu SDD. " +
+		"Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion."
+	if err != nil || !ok || reason != want {
+		t.Fatalf("2 of 3 done: Nudge = %q %v %v, want %q", reason, ok, err, want)
+	}
+	st := storedFlow(t, s, partial.ID)
+	if st.Coordinator.Nudges != 1 || st.Coordinator.TerminalID != "term-1" {
+		t.Errorf("coordinator = %+v, want 1 nudge and the terminal kept", st.Coordinator)
+	}
+	if h := st.History[len(st.History)-1]; h.Change != "Pripomienka Koordinátorovi (1/3)" || h.By != "stratus" {
+		t.Errorf("last history = %+v", h)
+	}
+
+	open := coordinatedFlow(t, tr, "Task 2: complete (commits bbbbbbb..ccccccc)\n")
+	if reason, ok, _ := tr.Nudge(open.ID); !ok || !strings.Contains(reason, "chýbajú úlohy 1, 3.") {
+		t.Errorf("tasks 1 and 3 open: Nudge = %q %v, want them listed comma-separated", reason, ok)
+	}
+
+	all := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\nTask 2: complete (commits b..c)\nTask 3: complete (commits c..d)\n")
+	if reason, ok, err := tr.Nudge(all.ID); err != nil || ok || reason != "" {
+		t.Errorf("all complete: Nudge = %q %v %v, want no nudge", reason, ok, err)
+	}
+}
+
+func TestNudge_CapThree(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
+	for n := 1; n <= 3; n++ {
+		if _, ok, err := tr.Nudge(f.ID); err != nil || !ok {
+			t.Fatalf("nudge %d: ok=%v err=%v", n, ok, err)
+		}
+	}
+	if reason, ok, err := tr.Nudge(f.ID); err != nil || ok || reason != "" {
+		t.Fatalf("4th nudge = %q %v %v, want none", reason, ok, err)
+	}
+	st := storedFlow(t, s, f.ID)
+	if st.Coordinator.Nudges != 3 || st.History[len(st.History)-1].Change != "Pripomienka Koordinátorovi (3/3)" {
+		t.Errorf("coordinator = %+v, last history %+v", st.Coordinator, st.History[len(st.History)-1])
+	}
+}
+
+func TestNudge_EndedFlowAndUnknown(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, ok, err := tr.Nudge(f.ID); err != nil || ok {
+		t.Errorf("ended flow: ok=%v err=%v, want no nudge", ok, err)
+	}
+	if _, _, err := tr.Nudge("nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown flow: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestAttachCoordinatorSession_KeepsTheRestOfTheCoordinator(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := coordinatedFlow(t, tr, "")
+	before := storedFlow(t, s, f.ID)
+	n := notified.Load()
+
+	got, err := tr.AttachCoordinatorSession(f.ID, "coord-session")
+	if err != nil {
+		t.Fatalf("AttachCoordinatorSession: %v", err)
+	}
+	c := got.Coordinator
+	if c.SessionID != "coord-session" || c.TerminalID != "term-1" || c.Label != "Koordinátor" || c.StartedAt != before.Coordinator.StartedAt {
+		t.Errorf("coordinator = %+v, want the session set and the rest of %+v kept", c, before.Coordinator)
+	}
+	if !s.attached(f.ID, "coord-session") {
+		t.Error("session not attached in the store")
+	}
+	if running, err := tr.RunningForSession("coord-session"); err != nil || running == nil || running.ID != f.ID {
+		t.Errorf("RunningForSession = %+v %v, want the flow", running, err)
+	}
+	if notified.Load() == n {
+		t.Error("the change was not announced")
+	}
+	if st := storedFlow(t, s, f.ID); st.Coordinator.SessionID != "coord-session" {
+		t.Errorf("stored coordinator = %+v", st.Coordinator)
+	}
+	// Again: nothing breaks and the session is listed once.
+	again, err := tr.AttachCoordinatorSession(f.ID, "coord-session")
+	if err != nil || len(again.Sessions) != len(got.Sessions) {
+		t.Errorf("second attach: sessions %v -> %v, err %v", got.Sessions, again.Sessions, err)
+	}
+}
+
+func TestAttachCoordinatorSession_EndedAndUnknown(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := coordinatedFlow(t, tr, "")
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := tr.AttachCoordinatorSession(f.ID, "s"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("ended flow: err = %v, want ErrInvalid", err)
+	}
+	if _, err := tr.AttachCoordinatorSession("nope", "s"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown flow: err = %v, want ErrNotFound", err)
+	}
+}
