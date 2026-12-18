@@ -35,11 +35,20 @@ type fakeTerminals struct {
 func (f *fakeTerminals) CreateWith(id string, opts terminal.CreateOptions) (*terminal.Session, error) {
 	f.createdID = append(f.createdID, id)
 	f.created = append(f.created, opts)
-	f.infos = append(f.infos, terminal.Info{ID: id, Kind: opts.Kind, Label: opts.Label, PermissionMode: opts.PermissionMode})
+	f.infos = append(f.infos, terminal.Info{ID: id, Kind: opts.Kind, Label: opts.Label, PermissionMode: opts.PermissionMode, FlowID: opts.FlowID})
 	return nil, nil
 }
 
 func (f *fakeTerminals) List() []terminal.Info { return f.infos }
+
+func (f *fakeTerminals) LiveForFlow(flowID string) (terminal.Info, bool) {
+	for _, in := range f.infos {
+		if flowID != "" && in.Kind == terminal.KindCoordinator && in.FlowID == flowID {
+			return in, true
+		}
+	}
+	return terminal.Info{}, false
+}
 
 func (f *fakeTerminals) Close(id string) error {
 	for i, in := range f.infos {
@@ -57,8 +66,9 @@ func newTerminalsServer(t *testing.T, root string) (*Server, *fakeTerminals) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fake := &fakeTerminals{}
+	cfg := config.Default()
 	s := &Server{
-		db: setupTestDB(t), hub: NewHub(), terminals: fake, projectRoot: root,
+		db: setupTestDB(t), hub: NewHub(), terminals: fake, projectRoot: root, cfg: &cfg,
 		lookClaude: func() (string, error) { return "/fake/claude", nil },
 	}
 	return s, fake
@@ -276,6 +286,24 @@ func TestHandleCreateTerminal_RejectsInvalidLeadMode(t *testing.T) {
 	}
 	if len(fake.created) != 0 {
 		t.Fatalf("created %d terminals", len(fake.created))
+	}
+}
+
+func TestHandleCreateTerminal_LeadEnvNamesRolePortAndRoot(t *testing.T) {
+	s, fake := newTerminalsServer(t, "/p/shop")
+	s.cfg.Port = 41888
+	if w := doCreateTerminal(s, `{"kind":"lead"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	want := []string{"STRATUS_ROLE=lead", "STRATUS_PORT=41888", "STRATUS_PROJECT_ROOT=/p/shop"}
+	if !reflect.DeepEqual(fake.created[0].Env, want) {
+		t.Errorf("lead env = %q, want %q", fake.created[0].Env, want)
+	}
+	if w := doCreateTerminal(s, `{"kind":"shell"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	if env := fake.created[1].Env; len(env) != 0 {
+		t.Errorf("shell env = %q, want none", env)
 	}
 }
 

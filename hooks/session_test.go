@@ -104,11 +104,30 @@ func TestSessionStart_NoWorkflowRegistrationLine(t *testing.T) {
 
 func TestSessionStart_AllowsWhenAPIIsDown(t *testing.T) {
 	t.Setenv("STRATUS_PORT", "1")
+	t.Setenv("STRATUS_ROLE", "lead")
 
 	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s9", Cwd: t.TempDir()})
 
-	if want := wantFlowInstruction + "\n\n" + roles.Instruction(roles.Default()); !decision.Continue || decision.Context != want {
-		t.Fatalf("got %+v, want allow with the flow instruction and the default roles table only", decision)
+	if want := wantFlowInstruction + "\n\n" + roles.Instruction(roles.Default()) + "\n" + roles.LeadNote; !decision.Continue || decision.Context != want {
+		t.Fatalf("got %+v, want allow with the flow instruction, the default roles table and the lead note only", decision)
+	}
+}
+
+func TestSessionStart_LeadNoteOnlyOutsideCoordinator(t *testing.T) {
+	t.Setenv("STRATUS_PORT", "1")
+	const note = "Po schválení plánu Realizáciu robí Koordinátor v novej záložke a výsledok ti pošle správou."
+	for _, c := range []struct {
+		role string
+		want bool
+	}{{"", true}, {"lead", true}, {"coordinator", false}} {
+		t.Setenv("STRATUS_ROLE", c.role)
+		decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s9", Cwd: t.TempDir()})
+		if got := strings.Contains(decision.Context, note); got != c.want {
+			t.Errorf("STRATUS_ROLE=%q: context has the lead note = %v, want %v", c.role, got, c.want)
+		}
+		if !strings.Contains(decision.Context, roles.Instruction(roles.Default())) {
+			t.Errorf("STRATUS_ROLE=%q: context lacks the roles instruction", c.role)
+		}
 	}
 }
 

@@ -191,6 +191,16 @@ export interface FlowApproval {
   stale?: boolean
 }
 
+// The Koordinátor that runs the approved plan; error says why it did not start.
+export interface FlowCoordinator {
+  terminal_id?: string
+  label?: string
+  session_id?: string
+  started_at?: string
+  error?: string
+  nudges?: number
+}
+
 // What rule 3 asks the user about.
 export type ReleaseKind = 'push' | 'merge-main' | 'pr-merge' | 'deploy'
 
@@ -217,6 +227,7 @@ export interface Flow {
   branch?: string
   worktree?: string
   approval?: FlowApproval
+  coordinator?: FlowCoordinator
   release_grants?: Partial<Record<ReleaseKind, FlowGrant>>
   tasks: FlowTask[]
   rulings: string[]

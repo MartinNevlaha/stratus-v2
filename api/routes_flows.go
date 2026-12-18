@@ -30,6 +30,8 @@ func (s *Server) registerFlowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/flows/{id}/steps", s.handleSetFlowSteps)
 	mux.HandleFunc("POST /api/flows/{id}/close", s.handleCloseFlow)
 	mux.HandleFunc("POST /api/flows/{id}/approve", s.handleApproveFlow)
+	mux.HandleFunc("POST /api/flows/{id}/coordinator", s.handleStartCoordinator)
+	mux.HandleFunc("POST /api/flows/{id}/coordinator/ready", s.handleCoordinatorReady)
 	mux.HandleFunc("PUT /api/flows/{id}/tasks/{index}/difficulty", s.handleSetTaskDifficulty)
 }
 
@@ -186,6 +188,18 @@ func (s *Server) handleCloseFlow(w http.ResponseWriter, r *http.Request) {
 	json200(w, f)
 }
 
+// coordinatorOutcome tells the approval's caller whether a Koordinátor carries out the plan:
+// started with the label of its tab, or the reason it did not start.
+type coordinatorOutcome struct {
+	Started bool   `json:"started"`
+	Label   string `json:"label"`
+	Reason  string `json:"reason"`
+}
+
+// handleApproveFlow records the approval and starts the Koordinátor. A coordinator that does
+// not start leaves the approval in place; the response says why, so Vedenie runs the plan.
+// The response is the flow with "coordinator" holding the outcome in place of the flow's own
+// coordinator info.
 func (s *Server) handleApproveFlow(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Summary string `json:"summary"`
@@ -198,7 +212,20 @@ func (s *Server) handleApproveFlow(w http.ResponseWriter, r *http.Request) {
 		flowError(w, "approve flow", err)
 		return
 	}
-	json200(w, f)
+	f, info, err := s.launchCoordinator(f)
+	out := coordinatorOutcome{Started: err == nil, Label: info.Label}
+	var running errCoordinatorRunning
+	switch {
+	case errors.As(err, &running):
+		// Approved again while one runs: that one carries out the plan.
+		out = coordinatorOutcome{Started: true, Label: running.label}
+	case err != nil:
+		out.Reason, _ = coordinatorReason(err)
+	}
+	json200(w, struct {
+		*flow.Flow
+		Coordinator coordinatorOutcome `json:"coordinator"`
+	}{f, out})
 }
 
 func (s *Server) handleSetTaskDifficulty(w http.ResponseWriter, r *http.Request) {

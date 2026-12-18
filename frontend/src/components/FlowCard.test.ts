@@ -3,9 +3,12 @@ import { it, expect, vi, afterEach } from 'vitest'
 import { mount, unmount } from 'svelte'
 import FlowCard from './FlowCard.svelte'
 import type { Flow } from '$lib/types'
+import { terminalFocus } from '$lib/terminalFocus.svelte'
 
-const { closeFlow, setTaskDifficulty } = vi.hoisted(() => ({ closeFlow: vi.fn(), setTaskDifficulty: vi.fn() }))
-vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty }))
+const { closeFlow, setTaskDifficulty, startCoordinator } = vi.hoisted(() => ({
+  closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(),
+}))
+vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator }))
 
 const flow = {
   id: 'f1', title: 'Nový flow', reason: 'Väčšia zmena', status: 'running',
@@ -32,7 +35,10 @@ async function render(f: Flow) {
   return { target, cleanup: async () => { await unmount(app); target.remove() } }
 }
 
-afterEach(() => { vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset() })
+afterEach(() => {
+  vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset(); startCoordinator.mockReset()
+  terminalFocus.id = null
+})
 
 it('should show steps with the running one marked', async () => {
   const { target, cleanup } = await render(flow)
@@ -233,5 +239,58 @@ it('should show no grant line when nothing was granted', async () => {
   const { target, cleanup } = await render(flow)
   try {
     expect(target.textContent).not.toContain('Povolené do konca flow')
+  } finally { await cleanup() }
+})
+
+function buttonByText(target: HTMLElement, text: string): HTMLButtonElement | undefined {
+  return [...target.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === text)
+}
+
+it('should show the coordinator line and open its terminal', async () => {
+  const coordinator = { terminal_id: 'coordinator-1', label: 'Koordinátor 2', started_at: '2026-12-17T10:06:00Z' }
+  const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)
+  try {
+    expect(target.textContent).toContain('Koordinátor: Koordinátor 2')
+    expect(buttonByText(target, 'Spustiť Koordinátora')).toBeUndefined()
+    buttonByText(target, 'Otvoriť terminál')!.click()
+    expect(terminalFocus.id).toBe('coordinator-1')
+  } finally { await cleanup() }
+})
+
+it('should offer to start the coordinator when the plan is approved and none runs', async () => {
+  startCoordinator.mockResolvedValue({ terminal_id: 'coordinator-1', label: 'Koordinátor' })
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    expect(target.textContent).not.toContain('Koordinátor:')
+    buttonByText(target, 'Spustiť Koordinátora')!.click()
+    await vi.waitFor(() => expect(startCoordinator).toHaveBeenCalledWith('f1'))
+  } finally { await cleanup() }
+})
+
+it('should show the failure and offer the start again when the coordinator did not start', async () => {
+  const coordinator = { error: 'claude sa nenašiel na PATH ani v ~/.local/bin' }
+  const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)
+  try {
+    expect(target.textContent).toContain('Koordinátor sa nespustil: claude sa nenašiel na PATH ani v ~/.local/bin')
+    expect(buttonByText(target, 'Spustiť Koordinátora')).toBeDefined()
+  } finally { await cleanup() }
+})
+
+it('should not offer the start without an approved plan or once the flow ended', async () => {
+  for (const f of [planned, { ...planned, approval: { ...approval, stale: true } }, { ...planned, approval, status: 'done' }]) {
+    const { target, cleanup } = await render(f as Flow)
+    try {
+      expect(buttonByText(target, 'Spustiť Koordinátora')).toBeUndefined()
+    } finally { await cleanup() }
+  }
+})
+
+it('should show the server message when the start is refused', async () => {
+  startCoordinator.mockRejectedValue(new Error('409 {"error":"Koordinátor už beží v záložke „Koordinátor“"}\n'))
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    buttonByText(target, 'Spustiť Koordinátora')!.click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Koordinátor už beží v záložke „Koordinátor“'))
+    expect(target.textContent).not.toContain('409')
   } finally { await cleanup() }
 })

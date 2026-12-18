@@ -245,6 +245,54 @@ func (t *Tracker) Approve(id, summary string) (*Flow, error) {
 	return f, nil
 }
 
+// SetCoordinator records the Koordinátor of a running flow (see Flow.SetCoordinator).
+func (t *Tracker) SetCoordinator(id string, c CoordinatorInfo) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("set coordinator: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, id)
+	}
+	at := t.stamp()
+	f.SetCoordinator(c, at)
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("set coordinator: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// SetWorktree records the worktree the coordinator prepared for a running flow: dir must be
+// an absolute path and branch a branch name.
+func (t *Tracker) SetWorktree(id, dir, branch string) (*Flow, error) {
+	if !filepath.IsAbs(dir) {
+		return nil, fmt.Errorf("%w: worktree must be an absolute path, got %q", ErrInvalid, dir)
+	}
+	branch = strings.TrimSpace(branch)
+	if err := checkText("branch", branch, 200); err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("set worktree: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, id)
+	}
+	at := t.stamp()
+	f.SetWorktree(dir, branch, at)
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("set worktree: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
 // difficultyKeys are the levels the API accepts; the Slovak words belong to
 // plans and the UI, not to the API.
 var difficultyKeys = map[string]Difficulty{"simple": Simple, "normal": Normal, "hard": Hard}

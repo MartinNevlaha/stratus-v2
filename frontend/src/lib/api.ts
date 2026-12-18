@@ -125,6 +125,8 @@ export const triggerVexorIndex = () => post<VexorIndexStatus>('/retrieve/vexor-i
 export const listFlows = (status: 'running' | 'done' | 'abandoned' | 'all' = 'running', limit = 20) =>
   get<{ flows: Flow[] }>('/flows', { status, limit: String(limit) })
 export const closeFlow = (id: string) => post<Flow>(`/flows/${encodeURIComponent(id)}/close`)
+export const startCoordinator = (flowId: string) =>
+  post<{ terminal_id: string; label: string }>(`/flows/${encodeURIComponent(flowId)}/coordinator`)
 export const answerWait = (id: string, answers: Record<string, string>) =>
   post<unknown>(`/waits/${encodeURIComponent(id)}/answer`, { answers })
 export const releaseWait = (id: string) => post<unknown>(`/waits/${encodeURIComponent(id)}/release`)

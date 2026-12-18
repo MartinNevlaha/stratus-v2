@@ -263,3 +263,53 @@ func TestInitialize_InstructionsMentionApproval(t *testing.T) {
 		t.Error("instructions do not say the session_id can stand in for the flow id")
 	}
 }
+
+// approveReplying serves POST /api/flows/{id}/approve with the given body.
+func approveReplying(t *testing.T, body string) *Server {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(ts.Close)
+	s := &Server{tools: make(map[string]Tool)}
+	RegisterTools(s, ts.URL, ts.Client())
+	return s
+}
+
+func TestFlowApproveTool_Texts(t *testing.T) {
+	cases := []struct{ name, body, want string }{
+		{"started", `{"id":"flow-1","coordinator":{"started":true,"label":"Koordinátor 2","reason":""}}`,
+			"Plán je schválený. Realizáciu robí Koordinátor v záložke „Koordinátor 2“. Výsledok ti pošle správou; plán zatiaľ nerealizuj."},
+		{"not started", `{"id":"flow-1","coordinator":{"started":false,"label":"","reason":"claude sa nenašiel na PATH ani v ~/.local/bin"}}`,
+			"Plán je schválený, ale Koordinátor sa nespustil: claude sa nenašiel na PATH ani v ~/.local/bin. Realizuj plán sám skillom superpowers:subagent-driven-development."},
+	}
+	for _, c := range cases {
+		s := approveReplying(t, c.body)
+		got, err := s.tools["flow_approve"].Handler(map[string]any{"flow_id": "flow-1", "summary": "x"})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("%s: text =\n%v\nwant\n%s", c.name, got, c.want)
+		}
+		for _, loud := range []string{"MUSÍŠ", "NIKDY", "MUST", "NEVER"} {
+			if text, _ := got.(string); strings.Contains(text, loud) {
+				t.Errorf("%s: text contains %q", c.name, loud)
+			}
+		}
+	}
+}
+
+func TestFlowApproveTool_ResultIsPlainText(t *testing.T) {
+	s := approveReplying(t, `{"id":"flow-1","coordinator":{"started":true,"label":"Koordinátor"}}`)
+	resp := call(t, s, 1, "tools/call", `{"name":"flow_approve","arguments":{"flow_id":"flow-1","summary":"x"}}`)
+	content, _ := result(t, resp)["content"].([]any)
+	if len(content) != 1 {
+		t.Fatalf("content = %v", content)
+	}
+	text, _ := content[0].(map[string]any)["text"].(string)
+	if !strings.HasPrefix(text, "Plán je schválený.") {
+		t.Errorf("text = %q, want the plain sentence without JSON quotes", text)
+	}
+}

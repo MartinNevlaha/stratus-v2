@@ -1,0 +1,426 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/orchestration"
+	"github.com/MartinNevlaha/stratus-v2/terminal"
+	"github.com/MartinNevlaha/stratus-v2/vexor"
+)
+
+// coordinatorTestServer is a server with the flow routes, a fake terminal manager, a fake
+// claude and a fake stratus binary.
+func coordinatorTestServer(t *testing.T) (*Server, *fakeTerminals, http.Handler) {
+	t.Helper()
+	s, fake := newTerminalsServer(t, t.TempDir())
+	s.coordinator = orchestration.NewCoordinator(s.db)
+	s.vexor = vexor.New("__nonexistent_vexor_binary__", "", 1, 1)
+	s.executable = func() (string, error) { return "/opt/stratus/stratus", nil }
+	s.initFlows()
+	mux := http.NewServeMux()
+	s.registerFlowRoutes(mux)
+	return s, fake, mux
+}
+
+// approveResponse is the body of POST /api/flows/{id}/approve.
+type approveResponse struct {
+	ID          string         `json:"id"`
+	Approval    *flow.Approval `json:"approval"`
+	Coordinator struct {
+		Started bool   `json:"started"`
+		Label   string `json:"label"`
+		Reason  string `json:"reason"`
+	} `json:"coordinator"`
+}
+
+func approve(t *testing.T, h http.Handler, id string) approveResponse {
+	t.Helper()
+	w := doFlow(h, "POST", "/api/flows/"+id+"/approve", `{"summary":"Adds search in two tasks"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
+	}
+	var out approveResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode approve: %v (%s)", err, w.Body.String())
+	}
+	return out
+}
+
+func lastHistory(f flow.Flow) string {
+	if len(f.History) == 0 {
+		return ""
+	}
+	return f.History[len(f.History)-1].Change
+}
+
+func TestApprove_StartsCoordinator(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "k")
+	s, fake, h := coordinatorTestServer(t)
+	s.cfg.Port = 41999
+	f := startFlowWithPlan(t, h)
+
+	out := approve(t, h, f.ID)
+
+	if out.Approval == nil || out.ID != f.ID {
+		t.Fatalf("approve lost the flow: %+v", out)
+	}
+	if !out.Coordinator.Started || out.Coordinator.Label != "Koordinátor" || out.Coordinator.Reason != "" {
+		t.Errorf("coordinator = %+v, want started in Koordinátor", out.Coordinator)
+	}
+	if len(fake.created) != 1 {
+		t.Fatalf("created %d terminals, want 1", len(fake.created))
+	}
+	opts := fake.created[0]
+	if opts.Kind != terminal.KindCoordinator || opts.Label != "Koordinátor" || opts.FlowID != f.ID || opts.PermissionMode != "auto" {
+		t.Errorf("options = %+v", opts)
+	}
+	name := "Koordinátor · Add search"
+	prompt := "Zrealizuj schválený plán " + f.PlanPath + " skillom superpowers:subagent-driven-development. Flow: " + f.ID +
+		". Keď Realizácia skončí, pošli výsledok relácii Vedenia tohto projektu; nájdeš ju cez ListAgents."
+	want := []string{"/opt/stratus/stratus", "coordinator-run", "--flow", f.ID, "--",
+		"/fake/claude", "--agent", "koordinator", "--model", "opus", "--effort", "medium", "--permission-mode", "auto",
+		"--allow-dangerously-skip-permissions", "--remote-control", name, "--name", name, prompt}
+	if !reflect.DeepEqual(opts.Command, want) {
+		t.Errorf("command =\n%q\nwant\n%q", opts.Command, want)
+	}
+	for _, kv := range []string{"STRATUS_ROLE=coordinator", "STRATUS_FLOW_ID=" + f.ID, "STRATUS_PORT=41999",
+		"STRATUS_PROJECT_ROOT=" + s.projectRoot, "CLAUDE_CODE_DISABLE_WORKFLOWS=1", "CLAUDE_CODE_DISABLE_FAST_MODE=1"} {
+		if !slices.Contains(opts.Env, kv) {
+			t.Errorf("env %q lacks %s", opts.Env, kv)
+		}
+	}
+	if !slices.Contains(opts.Unset, "ANTHROPIC_API_KEY") {
+		t.Errorf("unset = %q, want the Remote Control blockers dropped", opts.Unset)
+	}
+
+	got, err := s.flows.Get(f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Coordinator == nil || got.Coordinator.TerminalID != fake.createdID[0] || got.Coordinator.Label != "Koordinátor" {
+		t.Errorf("flow coordinator = %+v", got.Coordinator)
+	}
+	if h := lastHistory(*got); h != "Koordinátor spustený v záložke „Koordinátor“" {
+		t.Errorf("last history = %q", h)
+	}
+}
+
+func TestStartCoordinator_SecondStart409(t *testing.T) {
+	_, fake, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/coordinator", "")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("second start = %d %s, want 409", w.Code, w.Body.String())
+	}
+	if msg := errorOf(t, w.Body.Bytes()); msg != "Koordinátor už beží v záložke „Koordinátor“" {
+		t.Errorf("message = %q", msg)
+	}
+	if len(fake.created) != 1 {
+		t.Errorf("created %d terminals, want 1", len(fake.created))
+	}
+}
+
+func TestStartCoordinator_RouteStartsWithNextLabel(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	s.lookClaude = func() (string, error) { return "", errors.New("no claude") }
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID) // claude missing: approved, no coordinator
+	s.lookClaude = func() (string, error) { return "/fake/claude", nil }
+	fake.infos = append(fake.infos, terminal.Info{ID: "coordinator-old", Kind: terminal.KindCoordinator, Label: "Koordinátor", FlowID: "flow-other"})
+
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/coordinator", "")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start = %d %s, want 201", w.Code, w.Body.String())
+	}
+	var out struct {
+		TerminalID string `json:"terminal_id"`
+		Label      string `json:"label"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Label != "Koordinátor 2" || out.TerminalID == "" || out.TerminalID != fake.createdID[0] {
+		t.Errorf("response = %+v, want Koordinátor 2 and the new terminal", out)
+	}
+	got, _ := s.flows.Get(f.ID)
+	if got.Coordinator == nil || got.Coordinator.Error != "" || got.Coordinator.Label != "Koordinátor 2" {
+		t.Errorf("flow coordinator = %+v, want the new one without the old error", got.Coordinator)
+	}
+}
+
+func TestStartCoordinator_ConcurrentStartsOnlyOne(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	s.lookClaude = func() (string, error) { return "", errors.New("no claude") }
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	s.lookClaude = func() (string, error) { return "/fake/claude", nil }
+	stored, _ := s.flows.Get(f.ID)
+
+	var wg sync.WaitGroup
+	var started atomic.Int32
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.startCoordinator(stored); err == nil {
+				started.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if started.Load() != 1 || len(fake.created) != 1 {
+		t.Errorf("started %d, created %d terminals, want 1 and 1", started.Load(), len(fake.created))
+	}
+}
+
+func TestStartCoordinator_StaleApproval409(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	fake.infos = nil // the coordinator has gone
+
+	// The plan changes after the approval.
+	if err := os.WriteFile(f.PlanPath, []byte(approvalPlanMD+"\n### Task 3: Three\n\nz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"session_id": "s1", "kind": "file", "paths": []string{f.PlanPath}})
+	if w := doFlow(h, "POST", "/api/flows/observe", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("observe = %d %s", w.Code, w.Body.String())
+	}
+
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/coordinator", "")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("start = %d %s, want 409", w.Code, w.Body.String())
+	}
+	if msg := errorOf(t, w.Body.Bytes()); msg != "plán nie je schválený alebo sa po schválení zmenil" {
+		t.Errorf("message = %q", msg)
+	}
+	if len(fake.created) != 1 {
+		t.Errorf("created %d terminals, want only the first", len(fake.created))
+	}
+	got, _ := s.flows.Get(f.ID)
+	if got.Coordinator.Error != "" {
+		t.Errorf("a refused start was recorded as a failure: %+v", got.Coordinator)
+	}
+}
+
+func TestStartCoordinator_UnapprovedAndUnknown(t *testing.T) {
+	_, _, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/coordinator", ""); w.Code != http.StatusConflict {
+		t.Errorf("unapproved start = %d %s, want 409", w.Code, w.Body.String())
+	}
+	if w := doFlow(h, "POST", "/api/flows/nope/coordinator", ""); w.Code != http.StatusNotFound {
+		t.Errorf("unknown flow = %d %s, want 404", w.Code, w.Body.String())
+	}
+}
+
+func TestApprove_CoordinatorFailureStillApproves(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	s.lookClaude = func() (string, error) { return "", errors.New("claude is neither on PATH nor in /home/u/.local/bin") }
+	f := startFlowWithPlan(t, h)
+
+	out := approve(t, h, f.ID)
+
+	reason := "claude sa nenašiel na PATH ani v ~/.local/bin"
+	if out.Approval == nil || out.Coordinator.Started || out.Coordinator.Reason != reason {
+		t.Fatalf("approve = %+v, want approved and the coordinator not started", out)
+	}
+	if len(fake.created) != 0 {
+		t.Errorf("created %d terminals, want none", len(fake.created))
+	}
+	got, _ := s.flows.Get(f.ID)
+	if got.Approval == nil || got.Coordinator == nil || got.Coordinator.Error != reason {
+		t.Errorf("flow approval = %+v coordinator = %+v", got.Approval, got.Coordinator)
+	}
+	if h := lastHistory(*got); h != "Koordinátor sa nespustil: "+reason {
+		t.Errorf("last history = %q", h)
+	}
+}
+
+func TestApprove_CoordinatorAlreadyRunningCountsAsStarted(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	// The plan changes and is approved again while the coordinator runs.
+	if err := os.WriteFile(f.PlanPath, []byte(approvalPlanMD+"\n### Task 3: Three\n\nz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"session_id": "s1", "kind": "file", "paths": []string{f.PlanPath}})
+	doFlow(h, "POST", "/api/flows/observe", string(body))
+
+	out := approve(t, h, f.ID)
+
+	if !out.Coordinator.Started || out.Coordinator.Label != "Koordinátor" {
+		t.Errorf("coordinator = %+v, want the running one", out.Coordinator)
+	}
+	if len(fake.created) != 1 {
+		t.Errorf("created %d terminals, want 1", len(fake.created))
+	}
+	got, _ := s.flows.Get(f.ID)
+	if got.Coordinator.Error != "" || got.Coordinator.Label != "Koordinátor" {
+		t.Errorf("flow coordinator = %+v", got.Coordinator)
+	}
+}
+
+func TestCoordinatorReady_RecordsWorktree(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	ch := make(chan Message, 8)
+	s.hub.mu.Lock()
+	s.hub.clients[&wsClient{send: ch}] = struct{}{}
+	s.hub.mu.Unlock()
+
+	dir := filepath.Join(s.projectRoot, ".stratus", "worktrees", f.ID)
+	body, _ := json.Marshal(map[string]string{"worktree": dir, "branch": "flow/" + f.ID})
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/coordinator/ready", string(body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("ready = %d %s", w.Code, w.Body.String())
+	}
+	got, _ := s.flows.Get(f.ID)
+	if got.Worktree != dir || got.Branch != "flow/"+f.ID {
+		t.Errorf("worktree = %q branch = %q", got.Worktree, got.Branch)
+	}
+	if h := lastHistory(*got); h != "Worktree pripravený: "+dir+" (vetva flow/"+f.ID+")" {
+		t.Errorf("last history = %q", h)
+	}
+	if msgs := drainHub(ch); len(msgs) == 0 || msgs[len(msgs)-1].Type != "flow_updated" {
+		t.Errorf("broadcasts = %+v, want flow_updated", msgs)
+	}
+}
+
+func TestCoordinatorReady_RecordsFailure(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/coordinator/ready", `{"error":"git worktree add: exit status 128"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("ready = %d %s", w.Code, w.Body.String())
+	}
+	got, _ := s.flows.Get(f.ID)
+	if got.Coordinator == nil || got.Coordinator.Error != "git worktree add: exit status 128" || got.Coordinator.Label != "" {
+		t.Errorf("coordinator = %+v, want the error alone", got.Coordinator)
+	}
+	if h := lastHistory(*got); h != "Koordinátor sa nespustil: git worktree add: exit status 128" {
+		t.Errorf("last history = %q", h)
+	}
+}
+
+func TestCoordinatorReady_RejectsInvalid(t *testing.T) {
+	_, _, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	for _, body := range []string{`{}`, `{"worktree":"rel/dir","branch":"b"}`, `{"worktree":"/abs"}`, `not json`} {
+		if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/coordinator/ready", body); w.Code != http.StatusBadRequest {
+			t.Errorf("body %s = %d %s, want 400", body, w.Code, w.Body.String())
+		}
+	}
+	if w := doFlow(h, "POST", "/api/flows/nope/coordinator/ready", `{"worktree":"/abs","branch":"b"}`); w.Code != http.StatusNotFound {
+		t.Errorf("unknown flow = %d, want 404", w.Code)
+	}
+}
+
+func TestCoordinatorPrompt_LeadNameUnknown(t *testing.T) {
+	got := coordinatorPrompt("/p/docs/superpowers/plans/x.md", "flow-x", "")
+	want := "Zrealizuj schválený plán /p/docs/superpowers/plans/x.md skillom superpowers:subagent-driven-development. Flow: flow-x. " +
+		"Keď Realizácia skončí, pošli výsledok relácii Vedenia tohto projektu; nájdeš ju cez ListAgents."
+	if got != want {
+		t.Errorf("prompt =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestStartCoordinator_NamesTheLeadSession(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	fake.infos = append(fake.infos, terminal.Info{ID: "lead-1", Kind: terminal.KindLead, Label: "Vedenie 2"})
+	if _, _, err := s.db.ApplySessionEvent(db.SessionEvent{Event: db.SessionEventStart, SessionID: "s1", TerminalID: "lead-1"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+
+	cmd := fake.created[0].Command
+	want := "Keď Realizácia skončí, pošli výsledok relácii „Vedenie 2 · " + filepath.Base(s.projectRoot) + "“ správou cez SendMessage."
+	if prompt := cmd[len(cmd)-1]; !strings.HasSuffix(prompt, want) {
+		t.Errorf("prompt = %q, want it to end with %q", prompt, want)
+	}
+}
+
+func TestStartCoordinator_PlanPathFromRel(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	fake.infos = nil
+	stored, _ := s.flows.Get(f.ID)
+	stored.PlanPath = ""
+	if _, err := s.startCoordinator(stored); err != nil {
+		t.Fatal(err)
+	}
+	cmd := fake.created[len(fake.created)-1].Command
+	want := "Zrealizuj schválený plán " + filepath.Join(s.projectRoot, f.PlanRel) + " skillom"
+	if prompt := cmd[len(cmd)-1]; !strings.HasPrefix(prompt, want) {
+		t.Errorf("prompt = %q, want it to start with %q", prompt, want)
+	}
+
+	fake.infos = nil
+	stored.PlanRel = ""
+	if _, err := s.startCoordinator(stored); !errors.Is(err, errNoPlan) {
+		t.Errorf("no plan err = %v, want errNoPlan", err)
+	}
+}
+
+func TestStartCoordinator_InvalidModeFallsBackToDefault(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	if err := os.WriteFile(filepath.Join(s.projectRoot, ".stratus.json"),
+		[]byte(`{"roles":{"coordinator":{"model":"sonnet","effort":"","mode":"yolo"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+
+	cmd := fake.created[0].Command
+	if i := slices.Index(cmd, "--model"); i < 0 || cmd[i+1] != "sonnet" {
+		t.Errorf("command = %q, want --model sonnet", cmd)
+	}
+	if slices.Contains(cmd, "--effort") {
+		t.Errorf("command = %q, want no --effort", cmd)
+	}
+	if i := slices.Index(cmd, "--permission-mode"); i < 0 || cmd[i+1] != "auto" {
+		t.Errorf("command = %q, want --permission-mode auto", cmd)
+	}
+	if fake.created[0].PermissionMode != "auto" {
+		t.Errorf("permission mode = %q, want auto", fake.created[0].PermissionMode)
+	}
+}
+
+func TestCoordinatorName_CutTo60Runes(t *testing.T) {
+	got := coordinatorName(strings.Repeat("š", 80))
+	if n := len([]rune(got)); n != 60 || !strings.HasPrefix(got, "Koordinátor · ") {
+		t.Errorf("name = %q (%d runes), want 60 runes starting with Koordinátor · ", got, n)
+	}
+}
+
+func errorOf(t *testing.T, body []byte) string {
+	t.Helper()
+	var out struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("decode error body: %v (%s)", err, body)
+	}
+	return out.Error
+}

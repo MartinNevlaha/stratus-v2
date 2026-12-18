@@ -52,6 +52,18 @@ type Approval struct {
 	Stale   bool   `json:"stale,omitempty"`
 }
 
+// CoordinatorInfo is the Koordinátor that runs the approved plan: its terminal, its Claude
+// session once known, when it started, and why it did not start. Nudges counts the
+// reminders the flow has sent it.
+type CoordinatorInfo struct {
+	TerminalID string `json:"terminal_id,omitempty"`
+	Label      string `json:"label,omitempty"`
+	SessionID  string `json:"session_id,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Nudges     int    `json:"nudges,omitempty"`
+}
+
 // Grant records a permission the user gave until the flow ends.
 type Grant struct {
 	At string `json:"at"`
@@ -96,6 +108,8 @@ type Flow struct {
 	// git branch; both are empty until a ledger or plan names the checkout.
 	Worktree string `json:"worktree,omitempty"`
 	Branch   string `json:"branch,omitempty"`
+
+	Coordinator *CoordinatorInfo `json:"coordinator,omitempty"`
 
 	Rulings  []string `json:"rulings"`
 	Warnings []string `json:"warnings"`
@@ -444,6 +458,34 @@ func (f *Flow) RecordRelease(kind release.Kind, command, at string) {
 	}
 	f.History = append(f.History, HistoryEntry{At: at, By: "stratus",
 		Change: "Pravidlo 3: " + kind.Label() + " – hotovo", Reason: command})
+	f.UpdatedAt = at
+}
+
+// SetCoordinator replaces the coordinator info with c. The nudge count belongs to the flow,
+// so it stays. A new terminal is noted as started at at, and a new error as a failed start.
+func (f *Flow) SetCoordinator(c CoordinatorInfo, at string) {
+	prev := f.Coordinator
+	if prev != nil {
+		c.Nudges = prev.Nudges
+	}
+	switch {
+	case c.Error != "" && (prev == nil || prev.Error != c.Error):
+		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: "Koordinátor sa nespustil: " + c.Error})
+	case c.Error == "" && c.TerminalID != "" && (prev == nil || prev.TerminalID != c.TerminalID):
+		if c.StartedAt == "" {
+			c.StartedAt = at
+		}
+		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: "Koordinátor spustený v záložke „" + c.Label + "“"})
+	}
+	f.Coordinator = &c
+	f.UpdatedAt = at
+}
+
+// SetWorktree records the checkout the coordinator prepared for the flow.
+func (f *Flow) SetWorktree(dir, branch, at string) {
+	f.Worktree, f.Branch = dir, branch
+	f.History = append(f.History, HistoryEntry{At: at, By: "stratus",
+		Change: "Worktree pripravený: " + dir + " (vetva " + branch + ")"})
 	f.UpdatedAt = at
 }
 

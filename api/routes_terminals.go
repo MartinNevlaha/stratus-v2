@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 type terminalControl interface {
 	CreateWith(id string, opts terminal.CreateOptions) (*terminal.Session, error)
 	List() []terminal.Info
+	LiveForFlow(flowID string) (terminal.Info, bool)
 	Close(id string) error
 }
 
@@ -196,6 +198,21 @@ func (s *Server) leadLaunch() (unset, warnings []string) {
 	return leadUnset(env), remoteControlWarnings(env, home, s.projectRoot)
 }
 
+// leadName is the Remote Control and session name of the lead in the terminal with the label.
+func (s *Server) leadName(label string) string {
+	return label + " · " + filepath.Base(s.projectRoot)
+}
+
+// sessionEnv is the environment that tells a lead or coordinator session its role and how to
+// reach this server.
+func (s *Server) sessionEnv(role string) []string {
+	return []string{
+		"STRATUS_ROLE=" + role,
+		"STRATUS_PORT=" + strconv.Itoa(s.cfg.Port),
+		"STRATUS_PROJECT_ROOT=" + s.projectRoot,
+	}
+}
+
 // liveOfKind returns the live terminals of the kind.
 func liveOfKind(live []terminal.Info, kind string) []terminal.Info {
 	var out []terminal.Info
@@ -276,7 +293,7 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	live := s.terminals.List()
 	if in.Kind == terminal.KindLead {
 		label := nextLabel(leadLabel, liveOfKind(live, terminal.KindLead))
-		rcName := label + " · " + filepath.Base(s.projectRoot)
+		rcName := s.leadName(label)
 		var unset []string
 		unset, warnings = s.leadLaunch()
 		lead := *roles.Default().Lead
@@ -291,7 +308,7 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 			mode = lead.Mode
 		}
 		opts = terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: mode,
-			Command: leadCommand(claude, rcName, mode, lead), Unset: unset}
+			Command: leadCommand(claude, rcName, mode, lead), Unset: unset, Env: s.sessionEnv("lead")}
 	} else {
 		opts = terminal.CreateOptions{Kind: terminal.KindShell, Label: nextLabel(shellLabel, liveOfKind(live, terminal.KindShell))}
 	}
@@ -334,7 +351,7 @@ func (s *Server) handleTerminalPreflight(w http.ResponseWriter, r *http.Request)
 		warnings = []string{}
 	}
 	label := nextLabel(leadLabel, liveOfKind(s.terminals.List(), terminal.KindLead))
-	json200(w, map[string]any{"warnings": warnings, "next_lead_name": label + " · " + filepath.Base(s.projectRoot)})
+	json200(w, map[string]any{"warnings": warnings, "next_lead_name": s.leadName(label)})
 }
 
 // onTerminalExit ends the sessions of a terminal that has gone and tells the dashboards. It is

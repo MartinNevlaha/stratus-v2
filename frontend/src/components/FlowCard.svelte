@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { closeFlow, setTaskDifficulty } from '$lib/api'
+  import { closeFlow, setTaskDifficulty, startCoordinator } from '$lib/api'
+  import { messageOf } from '$lib/apiMessage'
   import { DIFFICULTY_LABELS, STEP_LABELS, grantedLabels, stepClass, taskProgress } from '$lib/flow'
+  import { terminalFocus } from '$lib/terminalFocus.svelte'
   import type { Difficulty, Flow, FlowTask } from '$lib/types'
 
   let { flow, collapsed = false }: { flow: Flow; collapsed?: boolean } = $props()
@@ -9,6 +11,7 @@
   let open = $derived(toggled ?? !collapsed)
   let showHistory = $state(false)
   let closing = $state(false)
+  let starting = $state(false)
   let error = $state('')
 
   const STATUS_LABELS: Record<string, string> = { running: 'beží', done: 'hotový', abandoned: 'opustený' }
@@ -25,6 +28,10 @@
   let editable = $derived(flow.status === 'running' && !approved)
   let waiting = $derived(!!flow.plan_rel && !approved)
   let granted = $derived(grantedLabels(flow))
+  // An approved plan with no coordinator running (none started, or the last start failed) can start one.
+  let canStartCoordinator = $derived(
+    flow.status === 'running' && approved && (!flow.coordinator?.label || !!flow.coordinator?.error),
+  )
 
   function levelOf(t: FlowTask): Difficulty {
     return t.difficulty || 'normal'
@@ -52,6 +59,18 @@
 
   function fmt(ts: string): string {
     return new Date(ts).toLocaleString('sk-SK', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })
+  }
+
+  async function handleStartCoordinator() {
+    starting = true
+    error = ''
+    try {
+      await startCoordinator(flow.id)
+    } catch (e) {
+      error = messageOf(e)
+    } finally {
+      starting = false
+    }
   }
 
   async function handleClose() {
@@ -125,6 +144,19 @@
       <div class="approval waiting">Čaká na schválenie: Vedenie zavolá flow_approve a Claude Code sa ťa opýta v termináli.</div>
     {/if}
 
+    {#if flow.coordinator?.label}
+      <div class="coordinator">
+        Koordinátor: {flow.coordinator.label}
+        <button class="link" onclick={() => { terminalFocus.id = flow.coordinator?.terminal_id ?? null }}>Otvoriť terminál</button>
+      </div>
+    {/if}
+    {#if flow.coordinator?.error}
+      <div class="coordinator failed">Koordinátor sa nespustil: {flow.coordinator.error}</div>
+    {/if}
+    {#if canStartCoordinator}
+      <div><button class="start-coordinator" onclick={handleStartCoordinator} disabled={starting}>Spustiť Koordinátora</button></div>
+    {/if}
+
     {#if granted.length}
       <div class="grant">Povolené do konca flow: {granted.join(', ')}</div>
     {/if}
@@ -192,6 +224,13 @@
   .approval { font-size: 12px; color: #3fb950; }
   .approval.waiting { color: #d29922; }
   .grant { font-size: 12px; color: #d29922; }
+  .coordinator { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #c9d1d9; }
+  .coordinator.failed { color: #d29922; }
+  .link { background: none; border: none; color: #58a6ff; cursor: pointer; font-size: 12px; padding: 0; }
+  .link:hover { text-decoration: underline; }
+  .start-coordinator { background: #21262d; border: 1px solid #30363d; color: #c9d1d9; cursor: pointer; font-size: 12px; padding: 3px 10px; border-radius: 4px; }
+  .start-coordinator:hover:not(:disabled) { color: #58a6ff; border-color: #1f6feb; }
+  .start-coordinator:disabled { opacity: 0.5; cursor: default; }
   code { background: #21262d; padding: 1px 4px; border-radius: 4px; font-size: 11px; color: #8b949e; }
   .paths { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: #8b949e; }
 

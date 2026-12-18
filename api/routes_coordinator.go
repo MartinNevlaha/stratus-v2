@@ -1,0 +1,254 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/roles"
+	"github.com/MartinNevlaha/stratus-v2/terminal"
+)
+
+const (
+	coordinatorLabel = "Koordinátor"
+	// coordinatorAgent is the agent definition the coordinator session runs as.
+	coordinatorAgent = "koordinator"
+	// maxCoordinatorName caps the Remote Control and session name of a coordinator, in runes.
+	maxCoordinatorName = 60
+	// maxReadyError caps the setup error a coordinator terminal reports, in runes.
+	maxReadyError = 500
+	// coordinatorServerError is the reason shown for a start that failed inside the server.
+	coordinatorServerError = "chyba servera, podrobnosti sú v jeho logu"
+)
+
+// The reasons a coordinator does not start, worded for the user and for Vedenie.
+var (
+	errNotApproved    = errors.New("plán nie je schválený alebo sa po schválení zmenil")
+	errNoPlan         = errors.New("flow nemá plán")
+	errFlowEnded      = errors.New("flow už skončil")
+	errClaudeNotFound = errors.New("claude sa nenašiel na PATH ani v ~/.local/bin")
+	errNoTerminals    = errors.New("terminály nie sú k dispozícii")
+)
+
+// errCoordinatorRunning refuses a second coordinator for a flow; it names the tab of the one
+// that runs.
+type errCoordinatorRunning struct{ label string }
+
+func (e errCoordinatorRunning) Error() string {
+	return "Koordinátor už beží v záložke „" + e.label + "“"
+}
+
+// coordinatorReason is the reason a start failed and whether it is one of the known ones
+// above; any other error is a server error, logged where it happened.
+func coordinatorReason(err error) (string, bool) {
+	var running errCoordinatorRunning
+	if errors.As(err, &running) {
+		return running.Error(), true
+	}
+	for _, known := range []error{errNotApproved, errNoPlan, errFlowEnded, errClaudeNotFound, errNoTerminals} {
+		if errors.Is(err, known) {
+			return known.Error(), true
+		}
+	}
+	return coordinatorServerError, false
+}
+
+// coordinatorName is the Remote Control and session name of a flow's coordinator.
+func coordinatorName(title string) string {
+	return strings.TrimSpace(cutRunes(coordinatorLabel+" · "+title, maxCoordinatorName))
+}
+
+// coordinatorPrompt is the first prompt of a coordinator session. leadName is the Remote
+// Control name of the lead session, "" when it is not known.
+func coordinatorPrompt(planPath, flowID, leadName string) string {
+	p := "Zrealizuj schválený plán " + planPath + " skillom superpowers:subagent-driven-development. Flow: " + flowID + ". "
+	if leadName == "" {
+		return p + "Keď Realizácia skončí, pošli výsledok relácii Vedenia tohto projektu; nájdeš ju cez ListAgents."
+	}
+	return p + "Keď Realizácia skončí, pošli výsledok relácii „" + leadName + "“ správou cez SendMessage."
+}
+
+func cutRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+// coordinatorSetting is the coordinator's model, effort and mode from the roles table. A table
+// that cannot be read, an empty model or a mode Claude Code does not know falls back to the
+// default, so a hand-edited file never reaches the command line.
+func (s *Server) coordinatorSetting() roles.Setting {
+	def := *roles.Default().Coordinator
+	c := def
+	if table, err := s.effectiveRoles(); err != nil {
+		log.Printf("coordinator: %v; starting with the default setting", err)
+	} else {
+		c = *table.Coordinator
+	}
+	if c.Model == "" {
+		log.Printf("coordinator: the roles table names no model; using %s", def.Model)
+		c.Model = def.Model
+	}
+	if !slices.Contains(roles.Modes, c.Mode) {
+		log.Printf("coordinator: unknown permission mode %q in the roles table; using %s", c.Mode, def.Mode)
+		c.Mode = def.Mode
+	}
+	return c
+}
+
+// leadSessionName is the Remote Control name of the flow's lead session: the label of its lead
+// terminal and the project folder. It is "" when the session or its terminal is not known.
+func (s *Server) leadSessionName(sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	se, ok, err := s.db.GetClaudeSession(sessionID)
+	if err != nil {
+		log.Printf("coordinator: lead session: %v", err)
+		return ""
+	}
+	if !ok || se.TerminalID == "" {
+		return ""
+	}
+	for _, in := range s.terminals.List() {
+		if in.ID == se.TerminalID && in.Kind == terminal.KindLead {
+			return s.leadName(in.Label)
+		}
+	}
+	return ""
+}
+
+// startCoordinator opens the coordinator terminal of the approved flow f. The terminal runs
+// `stratus coordinator-run`, which prepares the flow's worktree and then starts claude as the
+// koordinator agent with the plan. One coordinator runs per flow.
+func (s *Server) startCoordinator(f *flow.Flow) (terminal.Info, error) {
+	if s.terminals == nil {
+		return terminal.Info{}, errNoTerminals
+	}
+	// One start at a time: the live check and the create must not interleave (two approvals
+	// would start two coordinators), and labels stay unique across lead and coordinator starts.
+	s.terminalsMu.Lock()
+	defer s.terminalsMu.Unlock()
+	if live, ok := s.terminals.LiveForFlow(f.ID); ok {
+		return terminal.Info{}, errCoordinatorRunning{label: live.Label}
+	}
+	if f.Status != "running" {
+		return terminal.Info{}, errFlowEnded
+	}
+	if f.Approval == nil || f.Approval.Stale {
+		return terminal.Info{}, errNotApproved
+	}
+	plan := f.PlanPath
+	if plan == "" && f.PlanRel != "" {
+		plan = filepath.Join(s.projectRoot, f.PlanRel)
+	}
+	if plan == "" {
+		return terminal.Info{}, errNoPlan
+	}
+	claude, err := s.lookClaude()
+	if err != nil {
+		return terminal.Info{}, fmt.Errorf("start coordinator: %w: %v", errClaudeNotFound, err)
+	}
+	exe, err := s.executable()
+	if err != nil {
+		return terminal.Info{}, fmt.Errorf("start coordinator: find the stratus binary: %w", err)
+	}
+
+	c := s.coordinatorSetting()
+	label := nextLabel(coordinatorLabel, liveOfKind(s.terminals.List(), terminal.KindCoordinator))
+	name := coordinatorName(f.Title)
+	// The lead's command line with the agent after the binary and the prompt at the end.
+	lead := leadCommand(claude, name, c.Mode, c)
+	command := append([]string{exe, "coordinator-run", "--flow", f.ID, "--", claude, "--agent", coordinatorAgent}, lead[1:]...)
+	command = append(command, coordinatorPrompt(plan, f.ID, s.leadSessionName(f.LeadSession)))
+	env := append(s.sessionEnv("coordinator"), "STRATUS_FLOW_ID="+f.ID,
+		"CLAUDE_CODE_DISABLE_WORKFLOWS=1", "CLAUDE_CODE_DISABLE_FAST_MODE=1")
+	opts := terminal.CreateOptions{Kind: terminal.KindCoordinator, Label: label, PermissionMode: c.Mode,
+		Command: command, Unset: leadUnset(os.Environ()), Env: env, FlowID: f.ID}
+	id := newTerminalID(opts.Kind)
+	if _, err := s.terminals.CreateWith(id, opts); err != nil {
+		return terminal.Info{}, fmt.Errorf("start coordinator: %w", err)
+	}
+	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
+	return terminal.Info{ID: id, Kind: opts.Kind, Label: label, PermissionMode: c.Mode, FlowID: f.ID}, nil
+}
+
+// launchCoordinator starts the coordinator of f and records on the flow the start or why it
+// failed. A refusal (one runs already, the plan is not approved, the flow ended) records
+// nothing. It returns the flow as stored afterwards, the terminal and the start's error.
+func (s *Server) launchCoordinator(f *flow.Flow) (*flow.Flow, terminal.Info, error) {
+	info, err := s.startCoordinator(f)
+	var rec flow.CoordinatorInfo
+	var running errCoordinatorRunning
+	switch {
+	case err == nil:
+		rec = flow.CoordinatorInfo{TerminalID: info.ID, Label: info.Label}
+	case errors.As(err, &running), errors.Is(err, errNotApproved), errors.Is(err, errFlowEnded):
+		return f, info, err
+	default:
+		log.Printf("coordinator: flow %s: %v", f.ID, err)
+		reason, _ := coordinatorReason(err)
+		rec = flow.CoordinatorInfo{Error: reason}
+	}
+	stored, recErr := s.flows.SetCoordinator(f.ID, rec)
+	if recErr != nil {
+		log.Printf("coordinator: record on flow %s: %v", f.ID, recErr)
+		return f, info, err
+	}
+	return stored, info, err
+}
+
+// handleStartCoordinator starts the coordinator of an approved flow on the user's request.
+func (s *Server) handleStartCoordinator(w http.ResponseWriter, r *http.Request) {
+	f, err := s.flows.Get(r.PathValue("id"))
+	if err != nil {
+		flowError(w, "start coordinator", err)
+		return
+	}
+	_, info, err := s.launchCoordinator(f)
+	if err != nil {
+		reason, known := coordinatorReason(err)
+		if !known {
+			jsonErr(w, http.StatusInternalServerError, "start coordinator failed")
+			return
+		}
+		jsonErr(w, http.StatusConflict, reason)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]string{"terminal_id": info.ID, "label": info.Label})
+}
+
+// handleCoordinatorReady records how `stratus coordinator-run` prepared the flow's worktree:
+// the worktree and its branch, or the error that stopped the coordinator.
+func (s *Server) handleCoordinatorReady(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Worktree string `json:"worktree"`
+		Branch   string `json:"branch"`
+		Error    string `json:"error"`
+	}
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	var f *flow.Flow
+	var err error
+	if reason := strings.TrimSpace(in.Error); reason != "" {
+		f, err = s.flows.SetCoordinator(r.PathValue("id"), flow.CoordinatorInfo{Error: cutRunes(reason, maxReadyError)})
+	} else {
+		f, err = s.flows.SetWorktree(r.PathValue("id"), in.Worktree, in.Branch)
+	}
+	if err != nil {
+		flowError(w, "record coordinator worktree", err)
+		return
+	}
+	json200(w, withoutContents(f))
+}

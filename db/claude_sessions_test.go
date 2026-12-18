@@ -236,3 +236,18 @@ func TestDeleteSessionsNotInTerminals_EmptyLiveDeletesAllBound(t *testing.T) {
 		t.Fatalf("deleted %d err=%v, want 1", n, err)
 	}
 }
+
+func TestGetClaudeSession_FindsStoredSession(t *testing.T) {
+	d := openTestDB(t)
+	mustApply(t, d, SessionEvent{Event: SessionEventStart, SessionID: "s1", TerminalID: "lead-1"}, sessionT0)
+	got, ok, err := d.GetClaudeSession("s1")
+	if err != nil || !ok {
+		t.Fatalf("GetClaudeSession(s1) ok=%v err=%v", ok, err)
+	}
+	if got.SessionID != "s1" || got.TerminalID != "lead-1" {
+		t.Errorf("session = %+v", got)
+	}
+	if _, ok, err := d.GetClaudeSession("nope"); ok || err != nil {
+		t.Errorf("unknown session ok=%v err=%v, want false and no error", ok, err)
+	}
+}

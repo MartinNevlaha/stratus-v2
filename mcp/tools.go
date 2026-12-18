@@ -223,9 +223,13 @@ func RegisterTools(s *Server, apiBase string, httpClient *http.Client) {
 					return nil, err
 				}
 			}
-			return client.post(fmt.Sprintf("/api/flows/%s/approve", neturl.PathEscape(id)), map[string]any{
+			res, err := client.post(fmt.Sprintf("/api/flows/%s/approve", neturl.PathEscape(id)), map[string]any{
 				"summary": args["summary"],
 			})
+			if err != nil {
+				return nil, err
+			}
+			return approvalText(res), nil
 		},
 	})
 
@@ -399,6 +403,22 @@ func decodeJSON(r io.Reader) (any, error) {
 		return nil, err
 	}
 	return result, nil
+}
+
+// approvalText tells Vedenie who carries out the approved plan, from the "coordinator" outcome
+// of the approve response. A response without one (an older server) is returned as it is.
+func approvalText(res any) any {
+	body, _ := res.(map[string]any)
+	c, ok := body["coordinator"].(map[string]any)
+	if !ok {
+		return res
+	}
+	if started, _ := c["started"].(bool); started {
+		label, _ := c["label"].(string)
+		return "Plán je schválený. Realizáciu robí Koordinátor v záložke „" + label + "“. Výsledok ti pošle správou; plán zatiaľ nerealizuj."
+	}
+	reason, _ := c["reason"].(string)
+	return "Plán je schválený, ale Koordinátor sa nespustil: " + reason + ". Realizuj plán sám skillom superpowers:subagent-driven-development."
 }
 
 // Schema helpers

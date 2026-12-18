@@ -140,6 +140,18 @@ func (d *DB) ApplySessionEvent(ev SessionEvent, now time.Time) (ClaudeSession, b
 	return next, true, nil
 }
 
+// GetClaudeSession returns the stored session with the id; ok is false when there is none.
+func (d *DB) GetClaudeSession(sessionID string) (s ClaudeSession, ok bool, err error) {
+	s, err = scanClaudeSession(d.sql.QueryRow(`SELECT `+claudeSessionCols+` FROM claude_sessions WHERE session_id = ?`, sessionID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClaudeSession{}, false, nil
+	}
+	if err != nil {
+		return ClaudeSession{}, false, fmt.Errorf("get session %s: %w", sessionID, err)
+	}
+	return s, true, nil
+}
+
 // ListClaudeSessions returns sessions bound to a terminal plus unbound ones updated at or
 // after since, oldest start first. Timestamps are compared as parsed times: RFC3339Nano
 // strings do not sort reliably because trailing zeros are trimmed.

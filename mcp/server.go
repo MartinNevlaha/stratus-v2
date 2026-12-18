@@ -184,9 +184,14 @@ func (s *Server) handle(req jsonRPCRequest) {
 			})
 			return
 		}
-		text, _ := json.Marshal(result)
+		// A string result is the text itself; anything else is sent as JSON.
+		text, ok := result.(string)
+		if !ok {
+			raw, _ := json.Marshal(result)
+			text = string(raw)
+		}
 		s.send(req.ID, map[string]any{
-			"content": []map[string]any{{"type": "text", "text": string(text)}},
+			"content": []map[string]any{{"type": "text", "text": text}},
 		})
 
 	default:

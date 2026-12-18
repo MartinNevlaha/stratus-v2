@@ -1387,3 +1387,104 @@ func TestTrackerRecordRaise_NoRunningFlowIsNoOp(t *testing.T) {
 		t.Errorf("saves = %d, want 0", s.saveCount())
 	}
 }
+
+func TestTrackerSetCoordinator_RecordsStartAndFailure(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := mustStart(t, tr, "Koordinátor", "s1", "plan", "implement")
+	before := notified.Load()
+
+	got, err := tr.SetCoordinator(f.ID, CoordinatorInfo{TerminalID: "coordinator-1", Label: "Koordinátor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Coordinator == nil || got.Coordinator.TerminalID != "coordinator-1" || got.Coordinator.Label != "Koordinátor" || got.Coordinator.StartedAt == "" {
+		t.Fatalf("coordinator = %+v", got.Coordinator)
+	}
+	st := storedFlow(t, s, f.ID)
+	if last := st.History[len(st.History)-1]; last.By != "stratus" || last.Change != "Koordinátor spustený v záložke „Koordinátor“" {
+		t.Errorf("history = %+v", last)
+	}
+	if notified.Load() != before+1 {
+		t.Errorf("notified %d times, want %d", notified.Load(), before+1)
+	}
+
+	if _, err := tr.SetCoordinator(f.ID, CoordinatorInfo{Error: "claude sa nenašiel"}); err != nil {
+		t.Fatal(err)
+	}
+	st = storedFlow(t, s, f.ID)
+	if last := st.History[len(st.History)-1]; last.By != "stratus" || last.Change != "Koordinátor sa nespustil: claude sa nenašiel" {
+		t.Errorf("history = %+v", last)
+	}
+	if st.Coordinator.Label != "" || st.Coordinator.Error != "claude sa nenašiel" {
+		t.Errorf("coordinator = %+v, want only the error", st.Coordinator)
+	}
+}
+
+func TestTrackerSetCoordinator_KeepsNudgesAndSkipsRepeatedHistory(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Pripomienky", "s1", "plan", "implement")
+	if _, err := tr.SetCoordinator(f.ID, CoordinatorInfo{TerminalID: "c1", Label: "Koordinátor"}); err != nil {
+		t.Fatal(err)
+	}
+	// The nudge count belongs to the flow; a new coordinator keeps it.
+	st := storedFlow(t, s, f.ID)
+	st.Coordinator.Nudges = 2
+	if err := tr.save(st, st.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	got, err := tr.SetCoordinator(f.ID, CoordinatorInfo{TerminalID: "c1", Label: "Koordinátor", SessionID: "sess-c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Coordinator.Nudges != 2 || got.Coordinator.SessionID != "sess-c" {
+		t.Errorf("coordinator = %+v, want nudges 2 and the session", got.Coordinator)
+	}
+	if n := len(got.History); n != len(st.History) {
+		t.Errorf("history grew to %d for the same terminal: %+v", n, got.History[n-1])
+	}
+}
+
+func TestTrackerSetCoordinator_EndedOrUnknownFlow(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Koniec", "s1", "plan")
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.SetCoordinator(f.ID, CoordinatorInfo{Error: "x"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("ended flow err = %v, want ErrInvalid", err)
+	}
+	if _, err := tr.SetCoordinator("flow-none", CoordinatorInfo{Error: "x"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown flow err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestTrackerSetWorktree_RecordsDirBranchAndHistory(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Worktree", "s1", "plan", "implement")
+	got, err := tr.SetWorktree(f.ID, "/p/.stratus/worktrees/flow-worktree", "flow/flow-worktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Worktree != "/p/.stratus/worktrees/flow-worktree" || got.Branch != "flow/flow-worktree" {
+		t.Errorf("worktree = %q branch = %q", got.Worktree, got.Branch)
+	}
+	st := storedFlow(t, s, f.ID)
+	if last := st.History[len(st.History)-1]; last.By != "stratus" || last.Change != "Worktree pripravený: /p/.stratus/worktrees/flow-worktree (vetva flow/flow-worktree)" {
+		t.Errorf("history = %+v", last)
+	}
+}
+
+func TestTrackerSetWorktree_Validates(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Neplatný", "s1", "plan")
+	for _, c := range []struct{ dir, branch string }{
+		{"", "flow/x"}, {"relative/dir", "flow/x"}, {"/abs", ""}, {"/abs", "  "},
+	} {
+		if _, err := tr.SetWorktree(f.ID, c.dir, c.branch); !errors.Is(err, ErrInvalid) {
+			t.Errorf("SetWorktree(%q, %q) err = %v, want ErrInvalid", c.dir, c.branch, err)
+		}
+	}
+	if _, err := tr.SetWorktree("flow-none", "/abs", "b"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown flow err = %v, want ErrNotFound", err)
+	}
+}
