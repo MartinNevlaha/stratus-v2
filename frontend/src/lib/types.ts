@@ -635,6 +635,19 @@ export interface SessionUsage {
   tokens_out: number
 }
 
+// PlanWindow is one subscription limit window: percent used (0–100) and reset time in Unix seconds.
+export interface PlanWindow {
+  used_percentage: number
+  resets_at: number
+}
+
+// PlanUsage is the account's limit windows as the status line saved them last.
+export interface PlanUsage {
+  five_hour: PlanWindow | null
+  seven_day: PlanWindow | null
+  updated_at: string | null
+}
+
 export interface UsageResponse {
   agents: AgentUsage[]
   sessions: SessionUsage[]

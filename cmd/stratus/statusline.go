@@ -11,6 +11,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/planusage"
 )
 
 // ANSI escape codes matching better-claude colors exactly.
@@ -44,10 +45,9 @@ type slInput struct {
 		Name string `json:"name"`
 	} `json:"worktree"`
 	RateLimits struct {
-		// FiveHour is absent until the plan reports usage, so nil means "no figure".
-		FiveHour *struct {
-			UsedPercentage float64 `json:"used_percentage"`
-		} `json:"five_hour"`
+		// A window is absent until the plan reports usage, so nil means "no figure".
+		FiveHour *planusage.Window `json:"five_hour"`
+		SevenDay *planusage.Window `json:"seven_day"`
 	} `json:"rate_limits"`
 	Cost struct {
 		TotalCostUSD    float64 `json:"total_cost_usd"`
@@ -107,9 +107,31 @@ func cmdStatusline() {
 	_ = json.NewDecoder(os.Stdin).Decode(&in)
 
 	cfg := config.Load()
+	// The status line prints even when the limits cannot be saved.
+	if err := recordPlanUsage(cfg.DataDir, in, time.Now()); err != nil {
+		fmt.Fprintln(os.Stderr, "statusline:", err)
+	}
 	state := fetchStratusState(fmt.Sprintf("http://127.0.0.1:%d", cfg.Port))
 
 	fmt.Print(formatStatusline(in, state))
+}
+
+// recordPlanUsage folds the plan's limit windows from in into the saved ones for the dashboard
+// and writes the file only when a figure changed.
+func recordPlanUsage(dir string, in slInput, now time.Time) error {
+	if in.RateLimits.FiveHour == nil && in.RateLimits.SevenDay == nil {
+		return nil
+	}
+	saved, err := planusage.Load(dir)
+	if err != nil {
+		// A file that cannot be read is replaced by the figures at hand.
+		saved = planusage.Usage{}
+	}
+	merged, changed := planusage.Merge(saved, in.RateLimits.FiveHour, in.RateLimits.SevenDay, now)
+	if !changed {
+		return nil
+	}
+	return planusage.Save(dir, merged)
 }
 
 // fetchStratusState calls the dashboard state endpoint and returns the result,
