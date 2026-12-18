@@ -8,7 +8,8 @@ import (
 
 const (
 	// maxSpeakableRunes is the longest text read aloud for one text of a reply.
-	maxSpeakableRunes = 1500
+	// 1000 is also the most text a speech endpoint on the H200 accepts.
+	maxSpeakableRunes = 1000
 	// maxSpokenCodeRunes is the longest inline code read aloud.
 	maxSpokenCodeRunes = 30
 )
@@ -26,7 +27,7 @@ var (
 
 // Speakable turns Markdown into text to read aloud: code blocks, tables, indented code and
 // bare URLs are left out; headings, list items, bold and links become their plain text;
-// inline code is kept only when short and not a path. Text over 1500 characters is cut at
+// inline code is kept only when short and not a path. Text over 1000 characters is cut at
 // the last sentence end before that.
 func Speakable(markdown string) string {
 	var kept []string

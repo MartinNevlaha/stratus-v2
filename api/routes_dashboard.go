@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"mime/multipart"
@@ -154,8 +155,12 @@ func (s *Server) postSTT(ctx context.Context, stt config.STTConfig, body []byte,
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
-	if stt.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+stt.APIKey)
+	key, err := stt.Key()
+	if err != nil {
+		return nil, fmt.Errorf("transcription key: %w", err)
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	client := &http.Client{Timeout: 60 * time.Second}
 	return client.Do(req)

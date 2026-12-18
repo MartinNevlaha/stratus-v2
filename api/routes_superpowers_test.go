@@ -632,9 +632,9 @@ func writeSettings(t *testing.T, path, enabledPlugins string) {
 func TestSuperpowersStatus_EnabledState(t *testing.T) {
 	const key = `"superpowers@claude-plugins-official"`
 	cases := []struct {
-		name                       string
-		user, project, local       string // enabledPlugins objects; "" writes no file
-		root                       string // the server's project; the project install is /home/me/stratus-v2
+		name                        string
+		user, project, local        string // enabledPlugins objects; "" writes no file
+		root                        string // the server's project; the project install is /home/me/stratus-v2
 		wantUser, wantProject, here bool
 	}{
 		{"enabled only in its project", `{}`, `{` + key + `: true}`, "", "/home/me/stratus-v2", false, true, true},

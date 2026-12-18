@@ -37,8 +37,8 @@ func TestSpeakable(t *testing.T) {
 func TestSpeakable_CutsLongTextAtSentenceEnd(t *testing.T) {
 	const sentence = "Toto je krátka veta." // 20 characters, more bytes
 	in := strings.TrimSpace(strings.Repeat(sentence+" ", 100))
-	// 71 sentences and their spaces are 1490 characters; the 72nd would end at 1511.
-	want := strings.TrimSpace(strings.Repeat(sentence+" ", 71))
+	// 47 sentences and their spaces are 986 characters; the 48th would end at 1007.
+	want := strings.TrimSpace(strings.Repeat(sentence+" ", 47))
 
 	got := Speakable(in)
 	if got != want {
@@ -49,7 +49,7 @@ func TestSpeakable_CutsLongTextAtSentenceEnd(t *testing.T) {
 
 func TestSpeakable_CutsLongTextWithoutSentenceEnd(t *testing.T) {
 	got := Speakable(strings.Repeat("á", 1600))
-	if n := utf8.RuneCountInString(got); n != 1500 {
-		t.Errorf("length = %d characters, want 1500", n)
+	if n := utf8.RuneCountInString(got); n != 1000 {
+		t.Errorf("length = %d characters, want 1000", n)
 	}
 }

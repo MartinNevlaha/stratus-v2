@@ -292,7 +292,13 @@ type STTConfig struct {
 	Language string `json:"language"`
 	// APIKey is sent as a Bearer token. It is write-only: no API answer contains it.
 	APIKey string `json:"api_key,omitempty"`
+	// APIKeyFile names a file holding the key, read on each request, so a .stratus.json kept in
+	// git carries no key. "~/" is the user's home; APIKey wins when both are set.
+	APIKeyFile string `json:"api_key_file,omitempty"`
 }
+
+// Key returns the transcription key: APIKey, else the content of APIKeyFile, else "".
+func (c STTConfig) Key() (string, error) { return voiceKey(c.APIKey, c.APIKeyFile) }
 
 // VoiceConfig configures voice mode: the OpenAI-compatible speech endpoint that reads
 // replies aloud and the pause that ends a spoken sentence.
@@ -302,8 +308,33 @@ type VoiceConfig struct {
 	TTSVoice    string `json:"tts_voice"`
 	// TTSAPIKey is sent as a Bearer token. It is write-only: no API answer contains it.
 	TTSAPIKey string `json:"tts_api_key,omitempty"`
+	// TTSAPIKeyFile is the file holding the speech key, as STTConfig.APIKeyFile.
+	TTSAPIKeyFile string `json:"tts_api_key_file,omitempty"`
 	// SilenceMS is the pause in milliseconds that ends a spoken sentence. Default 800, 300..3000.
 	SilenceMS int `json:"silence_ms"`
+}
+
+// TTSKey returns the speech key: TTSAPIKey, else the content of TTSAPIKeyFile, else "".
+func (c VoiceConfig) TTSKey() (string, error) { return voiceKey(c.TTSAPIKey, c.TTSAPIKeyFile) }
+
+// voiceKey returns key, or when it is empty the trimmed content of file ("~/" is the home).
+func voiceKey(key, file string) (string, error) {
+	if key != "" || file == "" {
+		return key, nil
+	}
+	path := file
+	if rest, ok := strings.CutPrefix(file, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("read key file %s: %w", file, err)
+		}
+		path = filepath.Join(home, rest)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read key file: %w", err)
+	}
+	return strings.TrimSpace(string(raw)), nil
 }
 
 // Bounds of the transcription and speech settings.
@@ -321,17 +352,20 @@ var voiceLanguagePattern = regexp.MustCompile(`^[a-z]{2}$`)
 // rejects as the voice settings API does (stt.endpoint, tts.voice, silence_ms, ...): an
 // endpoint must be an absolute http(s) URL of at most 300 characters; a model and the voice
 // 1 to 200 characters on one line; the language "" (auto-detect) or two lowercase letters;
-// a key at most 500 characters; silence_ms 300..3000.
+// a key at most 500 characters; a key file "" or an absolute or "~/" path of at most 300
+// characters on one line; silence_ms 300..3000.
 func ValidateVoiceSettings(stt STTConfig, voice VoiceConfig) error {
 	for _, err := range []error{
 		validateVoiceEndpoint("stt.endpoint", stt.Endpoint),
 		validateVoiceName("stt.model", stt.Model),
 		validateVoiceLanguage(stt.Language),
 		validateVoiceKey("stt.api_key", stt.APIKey),
+		validateVoiceKeyFile("stt.api_key_file", stt.APIKeyFile),
 		validateVoiceEndpoint("tts.endpoint", voice.TTSEndpoint),
 		validateVoiceName("tts.model", voice.TTSModel),
 		validateVoiceName("tts.voice", voice.TTSVoice),
 		validateVoiceKey("tts.api_key", voice.TTSAPIKey),
+		validateVoiceKeyFile("tts.api_key_file", voice.TTSAPIKeyFile),
 	} {
 		if err != nil {
 			return err
@@ -374,6 +408,17 @@ func validateVoiceLanguage(language string) error {
 func validateVoiceKey(field, key string) error {
 	if utf8.RuneCountInString(key) > MaxVoiceKeyRunes {
 		return fmt.Errorf("%s must be at most %d characters", field, MaxVoiceKeyRunes)
+	}
+	return nil
+}
+
+func validateVoiceKeyFile(field, file string) error {
+	if file == "" {
+		return nil
+	}
+	if strings.ContainsAny(file, "\r\n") || utf8.RuneCountInString(file) > MaxVoiceEndpointRunes ||
+		!(strings.HasPrefix(file, "/") || strings.HasPrefix(file, "~/")) {
+		return fmt.Errorf("%s must be an absolute or ~/ path of at most %d characters on one line", field, MaxVoiceEndpointRunes)
 	}
 	return nil
 }

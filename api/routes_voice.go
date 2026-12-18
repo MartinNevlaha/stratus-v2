@@ -104,8 +104,12 @@ func (s *Server) postSpeech(ctx context.Context, voice config.VoiceConfig, text 
 		return nil, "", 0, fmt.Errorf("build speech request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if voice.TTSAPIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+voice.TTSAPIKey)
+	key, err := voice.TTSKey()
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("speech key: %w", err)
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := (&http.Client{Timeout: speechTimeout}).Do(req)
 	if err != nil {

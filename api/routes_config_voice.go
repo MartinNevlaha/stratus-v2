@@ -29,8 +29,10 @@ type voiceSettings struct {
 
 func voiceSettingsOf(stt config.STTConfig, voice config.VoiceConfig) voiceSettings {
 	var out voiceSettings
-	out.STT.Endpoint, out.STT.Model, out.STT.Language, out.STT.HasKey = stt.Endpoint, stt.Model, stt.Language, stt.APIKey != ""
-	out.TTS.Endpoint, out.TTS.Model, out.TTS.Voice, out.TTS.HasKey = voice.TTSEndpoint, voice.TTSModel, voice.TTSVoice, voice.TTSAPIKey != ""
+	out.STT.Endpoint, out.STT.Model, out.STT.Language = stt.Endpoint, stt.Model, stt.Language
+	out.STT.HasKey = stt.APIKey != "" || stt.APIKeyFile != ""
+	out.TTS.Endpoint, out.TTS.Model, out.TTS.Voice = voice.TTSEndpoint, voice.TTSModel, voice.TTSVoice
+	out.TTS.HasKey = voice.TTSAPIKey != "" || voice.TTSAPIKeyFile != ""
 	out.SilenceMS = voice.SilenceMS
 	return out
 }
@@ -90,10 +92,10 @@ func (s *Server) handlePutVoiceConfig(w http.ResponseWriter, r *http.Request) {
 	var install []string // models the shared local container must now serve
 	err := config.WithWriteLock(func() error {
 		if in.STT.APIKey == nil && sameServer(stt.Endpoint, s.cfg.STT.Endpoint) {
-			stt.APIKey = s.cfg.STT.APIKey
+			stt.APIKey, stt.APIKeyFile = s.cfg.STT.APIKey, s.cfg.STT.APIKeyFile
 		}
 		if in.TTS.APIKey == nil && sameServer(voice.TTSEndpoint, s.cfg.Voice.TTSEndpoint) {
-			voice.TTSAPIKey = s.cfg.Voice.TTSAPIKey
+			voice.TTSAPIKey, voice.TTSAPIKeyFile = s.cfg.Voice.TTSAPIKey, s.cfg.Voice.TTSAPIKeyFile
 		}
 		prevSTT, prevVoice := s.cfg.STT, s.cfg.Voice
 		s.cfg.STT, s.cfg.Voice = stt, voice
