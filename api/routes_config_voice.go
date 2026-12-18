@@ -51,6 +51,7 @@ func (s *Server) handleGetVoiceConfig(w http.ResponseWriter, r *http.Request) {
 // Body: {"stt":{"endpoint","model","language","api_key"?},"tts":{"endpoint","model","voice","api_key"?},"silence_ms"}.
 // A key is write-only: absent keeps the stored one while its endpoint stays on the same
 // scheme, host and port (another server drops it), "" clears it, any other value replaces it.
+// A stored key file (api_key_file in .stratus.json) follows the same rules as the stored key.
 // A trailing "/" of an endpoint is trimmed, since the proxies append "/v1/...".
 // A model the shared local container must now serve is installed there in the background.
 func (s *Server) handlePutVoiceConfig(w http.ResponseWriter, r *http.Request) {

@@ -105,8 +105,8 @@ func TestVoiceSpeech_Bounds(t *testing.T) {
 	})
 	t.Run("too long counts runes", func(t *testing.T) {
 		s := speechServer(t, up.URL)
-		if w := postSpeech(s, `{"text":"`+strings.Repeat("ž", 2001)+`"}`); w.Code != http.StatusBadRequest {
-			t.Errorf("2001 runes: expected 400, got %d", w.Code)
+		if w := postSpeech(s, `{"text":"`+strings.Repeat("ž", 1001)+`"}`); w.Code != http.StatusBadRequest {
+			t.Errorf("1001 runes: expected 400, got %d", w.Code)
 		}
 	})
 	t.Run("not configured", func(t *testing.T) {
@@ -128,15 +128,15 @@ func TestVoiceSpeech_Bounds(t *testing.T) {
 	})
 }
 
-func TestVoiceSpeech_AcceptsExactly2000Runes(t *testing.T) {
+func TestVoiceSpeech_AcceptsExactly1000Runes(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "audio/wav")
 		_, _ = w.Write([]byte("x"))
 	}))
 	defer up.Close()
 	s := speechServer(t, up.URL)
-	if w := postSpeech(s, `{"text":"`+strings.Repeat("ž", 2000)+`"}`); w.Code != http.StatusOK {
-		t.Errorf("2000 runes: expected 200, got %d (%s)", w.Code, w.Body.String())
+	if w := postSpeech(s, `{"text":"`+strings.Repeat("ž", 1000)+`"}`); w.Code != http.StatusOK {
+		t.Errorf("1000 runes: expected 200, got %d (%s)", w.Code, w.Body.String())
 	}
 }
 

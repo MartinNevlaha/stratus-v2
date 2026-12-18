@@ -454,3 +454,47 @@ func TestPutVoiceConfig_KeepsKeyFilesOnTheSameServer(t *testing.T) {
 		t.Errorf("GET has_key = %+v, %v; want both true", got, err)
 	}
 }
+
+func TestSTTTranscribe_MissingKeyFileFailsWithoutCalling(t *testing.T) {
+	called := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
+	t.Cleanup(upstream.Close)
+	s := newConfigTestServer(t)
+	s.cfg.STT.Endpoint = upstream.URL
+	s.cfg.STT.APIKeyFile = filepath.Join(t.TempDir(), "missing.key")
+	restarted := false
+	s.sttStart = func() bool { restarted = true; return true }
+
+	w := httptest.NewRecorder()
+	s.handleSTTTranscribe(w, sttRequest(t))
+
+	if w.Code != http.StatusInternalServerError || called || restarted {
+		t.Errorf("transcribe = %d %s, endpoint called %v, STT restarted %v; want 500 and neither", w.Code, w.Body.String(), called, restarted)
+	}
+}
+
+func TestPutVoiceConfig_ExplicitKeyOrAnotherServerDropsKeyFile(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(stt map[string]any)
+	}{
+		{"an explicit key", func(stt map[string]any) { stt["api_key"] = "inline" }},
+		{"another server", func(stt map[string]any) { delete(stt, "api_key"); stt["endpoint"] = "http://other.example.com:8013" }},
+	}
+	for _, c := range cases {
+		s := newConfigTestServer(t)
+		var body map[string]any
+		if err := json.Unmarshal([]byte(validVoiceBody), &body); err != nil {
+			t.Fatal(err)
+		}
+		s.cfg.STT.Endpoint = section(body, "stt")["endpoint"].(string)
+		s.cfg.STT.APIKeyFile = "~/.config/sola-voice/stt.key"
+
+		if w := putVoiceConfig(s, voiceBody(t, func(b map[string]any) { c.edit(section(b, "stt")) })); w.Code != http.StatusOK {
+			t.Fatalf("%s: PUT = %d %s", c.name, w.Code, w.Body.String())
+		}
+		if s.cfg.STT.APIKeyFile != "" {
+			t.Errorf("%s: key file after PUT = %q, want it dropped", c.name, s.cfg.STT.APIKeyFile)
+		}
+	}
+}

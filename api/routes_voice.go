@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	maxSpeechRunes   = 2000
+	maxSpeechRunes   = 1000 // the most the speech endpoint on the H200 accepts
+	maxSentenceRunes = 2000 // the longest sentence the user speaks into a terminal
 	maxSpeechReqBody = 256 << 10
 	maxSpeechAudio   = 20 << 20
 	speechTimeout    = 60 * time.Second
@@ -68,6 +69,7 @@ func (s *Server) handleVoiceSpeech(w http.ResponseWriter, r *http.Request) {
 
 	audio, contentType, status, err := s.postSpeech(r.Context(), voice, in.Text)
 	if err != nil {
+		log.Printf("voice: %v", err)
 		// The error text of a failed request names the URL, never the key; it still is not
 		// passed on, since the endpoint's own words are of no use to the user.
 		jsonErr(w, http.StatusBadGateway, "Hlas sa nepodarilo vytvoriť.")
@@ -150,8 +152,8 @@ func (s *Server) handleVoiceSentence(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	if utf8.RuneCountInString(in.Text) > maxSpeechRunes {
-		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("text is longer than %d characters", maxSpeechRunes))
+	if utf8.RuneCountInString(in.Text) > maxSentenceRunes {
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("text is longer than %d characters", maxSentenceRunes))
 		return
 	}
 	sentence := s.voice.Add(in.SessionID, in.TerminalID, in.Text)
