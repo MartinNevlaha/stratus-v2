@@ -72,7 +72,8 @@
     })
   })
 
-  function canSend(): boolean {
+  // Whether input reaches the terminal: an open socket that still owns it.
+  export function canSend(): boolean {
     return ws?.readyState === WebSocket.OPEN && !taken
   }
 

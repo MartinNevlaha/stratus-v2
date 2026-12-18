@@ -15,7 +15,7 @@ interface FakeSource {
   onended: (() => void) | null
 }
 
-function setup() {
+function setup(onError?: (text: string) => void) {
   const sources: FakeSource[] = []
   const ctx = {
     destination: {},
@@ -33,7 +33,7 @@ function setup() {
     }),
   }
   const onSpeaking = vi.fn()
-  const player = createPlayer(ctx as unknown as AudioContext, { onSpeaking })
+  const player = createPlayer(ctx as unknown as AudioContext, { onSpeaking, onError })
   return { ctx, sources, onSpeaking, player }
 }
 
@@ -110,6 +110,18 @@ describe('createPlayer', () => {
     expect(sources[0].start).toHaveBeenCalledTimes(1)
     expect(speakMock.mock.calls.map((c) => c[0])).toEqual(['bad', 'good'])
     expect(onSpeaking).toHaveBeenLastCalledWith(true)
+  })
+
+  it('should report the text whose speech failed through onError', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    speakMock.mockRejectedValueOnce(new Error('speech down'))
+    const onError = vi.fn()
+    const { player } = setup(onError)
+    player.say('bad')
+    player.say('good')
+    await flush()
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('bad')
   })
 
   it('should clear the queue and stop the current source on stop', async () => {

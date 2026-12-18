@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { mount, unmount } from 'svelte'
 import TerminalTabs from './TerminalTabs.svelte'
 import type { TerminalInfo } from '$lib/terminals'
@@ -42,6 +42,14 @@ function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
       return json(opts.postBody ?? { id: 'lead-2', label: 'Vedenie 2', warnings: [] }, opts.postStatus ?? 201)
     }
     if (url.endsWith('/api/terminals')) return json({ terminals })
+    if (url.endsWith('/api/waits')) return json({ waits: [] })
+    if (url.endsWith('/api/config/voice')) {
+      return json({
+        stt: { endpoint: '', model: '', language: 'sk', has_key: false },
+        tts: { endpoint: '', model: '', voice: '', has_key: false },
+        silence_ms: 800,
+      })
+    }
     if (method === 'DELETE') return new Response(null, { status: 204 })
     return json({})
   }))
@@ -381,5 +389,110 @@ it('should show only the waits of the active terminal above it', async () => {
   } finally {
     await unmount(app)
     appState.dashboard = null
+  }
+})
+
+// A microphone and Web Audio without hardware: each getUserMedia call answers a stream with one track.
+function stubAudio(opts: { denied?: boolean } = {}): { stop: Mock }[] {
+  const tracks: { stop: Mock }[] = []
+  class FakeAudioContext {
+    state = 'running'
+    sampleRate = 16000
+    destination = {}
+    resume = vi.fn(() => Promise.resolve())
+    close = vi.fn(() => Promise.resolve())
+    createMediaStreamSource() {
+      return { connect: vi.fn(), disconnect: vi.fn() }
+    }
+    createScriptProcessor() {
+      return { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null }
+    }
+  }
+  vi.stubGlobal('AudioContext', FakeAudioContext)
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      getUserMedia: vi.fn(async () => {
+        if (opts.denied) throw new Error('NotAllowedError')
+        const track = { stop: vi.fn() }
+        tracks.push(track)
+        return { getTracks: () => [track] }
+      }),
+    },
+  })
+  return tracks
+}
+
+const voiceToggles = (target: HTMLElement) =>
+  [...target.querySelectorAll('button[title="Hlasový režim"]')] as HTMLButtonElement[]
+
+it('should show the voice toggle on lead and coordinator tabs, not on a shell', async () => {
+  stubFetch([
+    lead(),
+    lead({ id: 'coord-1', kind: 'coordinator', label: 'Koordinátor' }),
+    lead({ id: 'shell-1', kind: 'shell', label: 'Terminál', permission_mode: '' }),
+  ])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelectorAll('.tab')).toHaveLength(3))
+    const tabs = [...target.querySelectorAll('.tab')]
+    expect(tabs.map((t) => t.querySelector('button[title="Hlasový režim"]') !== null)).toEqual([true, true, false])
+    expect(voiceToggles(target).map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'false'])
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should turn voice mode off on one tab when it is turned on for another', async () => {
+  const tracks = stubAudio()
+  stubFetch([lead(), lead({ id: 'lead-2', label: 'Vedenie 2' })])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(voiceToggles(target)).toHaveLength(2))
+    voiceToggles(target)[0].click()
+    await vi.waitFor(() => expect(voiceToggles(target)[0].getAttribute('aria-pressed')).toBe('true'))
+    await vi.waitFor(() => expect(tracks).toHaveLength(1))
+
+    voiceToggles(target)[1].click()
+    await vi.waitFor(() => expect(voiceToggles(target)[1].getAttribute('aria-pressed')).toBe('true'))
+    expect(voiceToggles(target)[0].getAttribute('aria-pressed')).toBe('false')
+    await vi.waitFor(() => expect(tracks[0].stop).toHaveBeenCalled())
+    await vi.waitFor(() => expect(tracks).toHaveLength(2))
+    expect(tracks[1].stop).not.toHaveBeenCalled()
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should stop the microphone tracks when voice mode is turned off', async () => {
+  const tracks = stubAudio()
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(voiceToggles(target)).toHaveLength(1))
+    voiceToggles(target)[0].click()
+    await vi.waitFor(() => expect(calls.some((c) => c.url.endsWith('/api/waits'))).toBe(true))
+    expect(tracks[0].stop).not.toHaveBeenCalled()
+
+    voiceToggles(target)[0].click()
+    await vi.waitFor(() => expect(tracks[0].stop).toHaveBeenCalled())
+    expect(voiceToggles(target)[0].getAttribute('aria-pressed')).toBe('false')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should say so when the microphone cannot be turned on', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  stubAudio({ denied: true })
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(voiceToggles(target)).toHaveLength(1))
+    voiceToggles(target)[0].click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Mikrofón sa nepodarilo zapnúť.'))
+    expect(voiceToggles(target)[0].getAttribute('aria-pressed')).toBe('false')
+  } finally {
+    await unmount(app)
+    vi.restoreAllMocks()
   }
 })

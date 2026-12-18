@@ -13,6 +13,8 @@ export interface Player {
 
 export interface PlayerOpts {
   onSpeaking(on: boolean): void
+  // A text that could not be read aloud.
+  onError?(text: string): void
 }
 
 export function createPlayer(ctx: AudioContext, opts: PlayerOpts): Player {
@@ -49,7 +51,10 @@ export function createPlayer(ctx: AudioContext, opts: PlayerOpts): Player {
         buffer = await ctx.decodeAudioData(await speak(text))
       } catch (e) {
         console.warn('voice player: speech failed', e)
-        if (gen === generation) setSpeaking(false)
+        if (gen === generation) {
+          setSpeaking(false)
+          opts.onError?.(text)
+        }
         continue
       }
       if (gen !== generation) break

@@ -43,6 +43,7 @@ import type {
   UsageResponse,
   VoiceConfig,
   VoiceConfigUpdate,
+  Wait,
 } from './types'
 
 const BASE = '/api'
@@ -132,6 +133,7 @@ export const listFlows = (status: 'running' | 'done' | 'abandoned' | 'all' = 'ru
 export const closeFlow = (id: string) => post<Flow>(`/flows/${encodeURIComponent(id)}/close`)
 export const startCoordinator = (flowId: string) =>
   post<{ terminal_id: string; label: string }>(`/flows/${encodeURIComponent(flowId)}/coordinator`)
+export const listWaits = () => get<{ waits: Wait[] }>('/waits')
 export const answerWait = (id: string, answers: Record<string, string>) =>
   post<unknown>(`/waits/${encodeURIComponent(id)}/answer`, { answers })
 export const releaseWait = (id: string) => post<unknown>(`/waits/${encodeURIComponent(id)}/release`)

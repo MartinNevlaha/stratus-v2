@@ -10,6 +10,9 @@
     ;(g.__sentKeys ??= []).push(data)
     return true
   }
+  export function canSend(): boolean {
+    return g.__keysAccepted !== false
+  }
   export function isReplaying(): boolean {
     return g.__replaying ?? false
   }
