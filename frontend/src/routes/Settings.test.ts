@@ -237,7 +237,7 @@ it('should say that an empty address turns transcription or speech off', async (
   const { target, cleanup } = await render()
   try {
     const card = [...target.querySelectorAll('section')].find(s => s.querySelector('h3')?.textContent === 'Hlas')!
-    expect(card.textContent).toContain('Prázdna adresa prepis alebo hlas vypne.')
+    expect(card.textContent).toContain('Prázdna adresa prepis alebo hlas vypne a zmaže jeho uložený kľúč.')
   } finally {
     await cleanup()
   }

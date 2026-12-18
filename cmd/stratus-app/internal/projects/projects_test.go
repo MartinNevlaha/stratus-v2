@@ -59,6 +59,19 @@ func TestLoad_CorruptFileIsMovedAsideAndEmpty(t *testing.T) {
 	if err != nil || string(kept) != `{"projects": [` {
 		t.Errorf("moved file = %q, %v; want the corrupt bytes kept", kept, err)
 	}
+	// A second corrupt file does not overwrite the first copy.
+	if err := os.WriteFile(path, []byte(`second`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("Load of a second corrupt file: %v", err)
+	}
+	if first, _ := os.ReadFile(path + ".corrupt"); string(first) != `{"projects": [` {
+		t.Errorf("first copy = %q, want it kept", first)
+	}
+	if second, _ := os.ReadFile(path + ".corrupt.1"); string(second) != `second` {
+		t.Errorf("second copy = %q, want it in %s.corrupt.1", second, path)
+	}
 	if _, err := reg.Add(makeProject(t, dir, "shop")); err != nil {
 		t.Fatalf("Add after a corrupt file: %v", err)
 	}
