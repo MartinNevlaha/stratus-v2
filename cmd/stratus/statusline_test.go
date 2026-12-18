@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -186,5 +187,30 @@ func TestRecordPlanUsage_NothingWithoutRateLimits(t *testing.T) {
 	got, err := planusage.Load(dir)
 	if err != nil || !reflect.DeepEqual(got, saved) {
 		t.Errorf("a status line without rate limits changed the saved usage: %+v, %v", got, err)
+	}
+}
+
+func TestRecordPlanUsage_IdleSessionKeepsNewerFigures(t *testing.T) {
+	dir := t.TempDir()
+	first := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	fresh := slInputOf(t, `{"rate_limits": {"five_hour": {"used_percentage": 60, "resets_at": 1797590000}}}`)
+	if err := recordPlanUsage(dir, fresh, first); err != nil {
+		t.Fatal(err)
+	}
+	stale := slInputOf(t, `{"rate_limits": {"five_hour": {"used_percentage": 20, "resets_at": 1797500000}}}`)
+	if err := recordPlanUsage(dir, stale, first.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := planusage.Load(dir)
+	want := planusage.Usage{FiveHour: &planusage.Window{UsedPercentage: 60, ResetsAt: 1797590000}, UpdatedAt: first}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("after an idle session's status line = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func TestRecordPlanUsage_ReturnsSaveError(t *testing.T) {
+	in := slInputOf(t, `{"rate_limits": {"five_hour": {"used_percentage": 1, "resets_at": 1}}}`)
+	if err := recordPlanUsage(filepath.Join(t.TempDir(), "missing"), in, time.Now()); err == nil {
+		t.Error("recordPlanUsage should pass on a failed save")
 	}
 }

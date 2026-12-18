@@ -85,3 +85,16 @@ it('should reload the figures every minute', async () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   } finally { await cleanup() }
 })
+
+it('should keep the figures it showed when a reload fails', async () => {
+  const fetchMock = stubFetch({ five_hour: { used_percentage: 40, resets_at: (NOW + 3_600_000) / 1000 }, seven_day: null, updated_at: new Date(NOW).toISOString() })
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const { target, cleanup } = await render()
+  try {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: 'down' }), { status: 502 }))
+    vi.advanceTimersByTime(60_000)
+    await settle()
+    expect(row(target, 'five_hour')?.textContent).toContain('40 %')
+    expect(target.textContent).toContain('Posledné obnovenie zlyhalo.')
+  } finally { await cleanup() }
+})

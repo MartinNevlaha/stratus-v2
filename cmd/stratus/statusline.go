@@ -116,13 +116,22 @@ func cmdStatusline() {
 	fmt.Print(formatStatusline(in, state))
 }
 
-// recordPlanUsage saves the plan's limit windows from in for the dashboard, when Claude Code
-// reported any; without them the last saved figures stay.
+// recordPlanUsage folds the plan's limit windows from in into the saved ones for the dashboard
+// and writes the file only when a figure changed.
 func recordPlanUsage(dir string, in slInput, now time.Time) error {
 	if in.RateLimits.FiveHour == nil && in.RateLimits.SevenDay == nil {
 		return nil
 	}
-	return planusage.Save(dir, planusage.Usage{FiveHour: in.RateLimits.FiveHour, SevenDay: in.RateLimits.SevenDay, UpdatedAt: now})
+	saved, err := planusage.Load(dir)
+	if err != nil {
+		// A file that cannot be read is replaced by the figures at hand.
+		saved = planusage.Usage{}
+	}
+	merged, changed := planusage.Merge(saved, in.RateLimits.FiveHour, in.RateLimits.SevenDay, now)
+	if !changed {
+		return nil
+	}
+	return planusage.Save(dir, merged)
 }
 
 // fetchStratusState calls the dashboard state endpoint and returns the result,

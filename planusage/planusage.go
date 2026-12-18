@@ -28,6 +28,35 @@ type Usage struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// Merge folds the windows one status line reported into saved. Every open session reports the
+// figures of its own last API response, so an idle session's are older: per window the later
+// reset wins, and within the same window the higher use, because use only grows. An absent
+// window keeps the saved one. UpdatedAt becomes now only when a figure changed.
+func Merge(saved Usage, fiveHour, sevenDay *Window, now time.Time) (Usage, bool) {
+	out := saved
+	var five, seven bool
+	out.FiveHour, five = newer(saved.FiveHour, fiveHour)
+	out.SevenDay, seven = newer(saved.SevenDay, sevenDay)
+	if !five && !seven {
+		return saved, false
+	}
+	out.UpdatedAt = now
+	return out, true
+}
+
+// newer returns the newer of two figures for one window and whether it is in.
+func newer(saved, in *Window) (*Window, bool) {
+	switch {
+	case in == nil:
+		return saved, false
+	case saved == nil, in.ResetsAt > saved.ResetsAt,
+		in.ResetsAt == saved.ResetsAt && in.UsedPercentage > saved.UsedPercentage:
+		return in, true
+	default:
+		return saved, false
+	}
+}
+
 // Save writes u to dir through a temporary file, so a reader never sees half of it.
 func Save(dir string, u Usage) error {
 	data, err := json.Marshal(u)

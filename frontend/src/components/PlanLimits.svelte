@@ -42,7 +42,7 @@
     <h3>Limity predplatného Claude</h3>
     {#if usage?.updated_at}<span class="muted">aktualizované {formatAgo(usage.updated_at, now)}</span>{/if}
   </div>
-  {#if failed}
+  {#if failed && !usage}
     <p class="muted">Limity sa nepodarilo načítať.</p>
   {:else if usage && rows.length === 0}
     <p class="muted">Zatiaľ bez údajov. Claude Code ich posiela status line Stratusu po prvej odpovedi v relácii, len pri predplatnom Pro, Max alebo Ultra.</p>
@@ -59,7 +59,7 @@
         {/if}
       </div>
     {/each}
-    <p class="note">Rovnaké pre všetky projekty; čísla prichádzajú, kým beží relácia Clauda.</p>
+    <p class="note">Rovnaké pre všetky projekty; čísla prichádzajú, kým beží relácia Clauda.{#if failed} Posledné obnovenie zlyhalo.{/if}</p>
   {/if}
 </section>
 

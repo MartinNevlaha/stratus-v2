@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -147,5 +149,15 @@ func TestPlanUsage_NoFileIsNulls(t *testing.T) {
 	w := doFlow(h, "GET", "/api/plan-usage", "")
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"five_hour":null,"seven_day":null,"updated_at":null}` {
 		t.Errorf("plan usage without a file = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestPlanUsage_CorruptFile500(t *testing.T) {
+	dir, h := planUsageTestServer(t)
+	if err := os.WriteFile(filepath.Join(dir, planusage.FileName), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w := doFlow(h, "GET", "/api/plan-usage", ""); w.Code != http.StatusInternalServerError {
+		t.Errorf("plan usage with a corrupt file = %d %s, want 500", w.Code, w.Body.String())
 	}
 }

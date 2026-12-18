@@ -30,8 +30,12 @@ limits or extra usage that the Usage page also shows, so they are out of scope.
 - `planusage` package: `Window{UsedPercentage, ResetsAt float64}`, `Usage{FiveHour, SevenDay
   *Window; UpdatedAt time.Time}`, `Save(dir, Usage)` (atomic: temp file + rename) and
   `Load(dir)` (no file → zero `Usage`, no error). File `<data_dir>/plan_usage.json`.
-- `stratus statusline`: when either window is present, saves it with the current time. A
-  failed save goes to stderr; the status line still prints.
+- `stratus statusline`: when either window is present, merges it into the saved file and
+  writes only when a figure changed. Every open session reports the figures of its own last
+  API response and `stratus init` sets `refreshInterval: 5`, so an idle session repeats old
+  figures: per window the later `resets_at` wins, within the same window the higher percent
+  (use only grows), and an absent window keeps the saved one. `updated_at` is when a figure
+  last changed. A failed save goes to stderr; the status line still prints.
 - `GET /api/plan-usage` returns the file as JSON (`five_hour`, `seven_day`: object or null,
   `updated_at`: time or null).
 - Tím page, panel „Limity predplatného Claude“ above „Spotreba za 30 dní“: one row per
@@ -39,7 +43,8 @@ limits or extra usage that the Usage page also shows, so they are out of scope.
   resets (under a day: „o 2 h 13 min“; later: weekday and time), plus when the numbers came.
   Colours as in the terminal status line: from 70 % yellow, from 90 % red. A window whose
   reset time has passed shows that it was reset instead of the old percent. Without data the
-  panel says when numbers appear. The panel reloads every minute.
+  panel says when numbers appear. The panel reloads every minute; a failed reload keeps the
+  figures it showed and says the reload failed.
 
 ## Non-goals
 
