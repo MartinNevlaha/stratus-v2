@@ -408,3 +408,102 @@ func TestRun_CancelledContextStops(t *testing.T) {
 		t.Errorf("results = %+v, output %q; want nothing run", results, out.String())
 	}
 }
+
+func TestPrepare_KeepsStratusDirOutOfTheMainCheckout(t *testing.T) {
+	root := newRepo(t) // does not ignore .stratus/
+	if _, _, _, err := Prepare(context.Background(), root, "f1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, root, "status", "--porcelain"); strings.Contains(got, ".stratus") {
+		t.Errorf("git status shows .stratus:\n%s", got)
+	}
+	gitIn(t, root, "add", "-A")
+	if got := gitIn(t, root, "ls-files", "--stage", "--", ".stratus"); got != "" {
+		t.Errorf("git add -A staged:\n%s", got)
+	}
+}
+
+func TestPrepare_KeepsAnExistingStratusGitignore(t *testing.T) {
+	root := newRepo(t)
+	write(t, filepath.Join(root, ".stratus", ".gitignore"), "custom\n", 0o644)
+	if _, _, _, err := Prepare(context.Background(), root, "f1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, ".stratus", ".gitignore")); string(b) != "custom\n" {
+		t.Errorf(".stratus/.gitignore = %q, want it unchanged", b)
+	}
+}
+
+func TestCopyClaudeAssets_RecreatesSymlinks(t *testing.T) {
+	root := newRepo(t)
+	// Untracked links, as projects keep for a shared skills directory.
+	write(t, filepath.Join(root, ".claude", "skills", "real", "SKILL.md"), "skill\n", 0o644)
+	if err := os.Symlink("real", filepath.Join(root, ".claude", "skills", "linked-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/shared/hooks.json", filepath.Join(root, ".claude", "skills", "linked-file")); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, _, _, err := Prepare(context.Background(), root, "flow-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied, err := CopyClaudeAssets(root, dir)
+	if err != nil {
+		t.Fatalf("CopyClaudeAssets: %v", err)
+	}
+	want := []string{".claude/skills/linked-dir", ".claude/skills/linked-file", ".claude/skills/real/SKILL.md"}
+	if !reflect.DeepEqual(sorted(copied), want) {
+		t.Errorf("copied = %v, want %v", sorted(copied), want)
+	}
+	for name, target := range map[string]string{"linked-dir": "real", "linked-file": "/shared/hooks.json"} {
+		got, err := os.Readlink(filepath.Join(dir, ".claude", "skills", name))
+		if err != nil || got != target {
+			t.Errorf("%s: link = %q (%v), want %q", name, got, err, target)
+		}
+	}
+	// A second run keeps what is there.
+	if again, err := CopyClaudeAssets(root, dir); err != nil || len(again) != 0 {
+		t.Errorf("second run = %v, %v; want nothing", again, err)
+	}
+}
+
+func TestSetupDone_MarkerLivesInTheWorktreeGitDir(t *testing.T) {
+	root := newRepo(t)
+	dir, _, _, err := Prepare(context.Background(), root, "flow-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if done, err := SetupDone(ctx, dir); err != nil || done {
+		t.Fatalf("fresh worktree: done = %v, %v", done, err)
+	}
+	if err := MarkSetupDone(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := SetupDone(ctx, dir); err != nil || !done {
+		t.Errorf("after mark: done = %v, %v", done, err)
+	}
+	if got := gitIn(t, dir, "status", "--porcelain"); got != "" {
+		t.Errorf("the marker dirtied the worktree:\n%s", got)
+	}
+	// The main checkout has its own git dir and is not marked.
+	if done, _ := SetupDone(ctx, root); done {
+		t.Error("the main checkout reads as set up")
+	}
+}
+
+func TestSucceeded(t *testing.T) {
+	steps := []Step{{Command: "a"}, {Command: "b"}}
+	ok := []Result{{}, {}}
+	if !Succeeded(steps, ok) || !Succeeded(nil, nil) {
+		t.Error("clean results should succeed")
+	}
+	if Succeeded(steps, ok[:1]) {
+		t.Error("a run cut short should not succeed")
+	}
+	if Succeeded(steps, []Result{{}, {ExitCode: 1}}) {
+		t.Error("a failed step should not succeed")
+	}
+}

@@ -154,7 +154,7 @@ func TestCoordinatorRun_PreparesWorktreeThenExecs(t *testing.T) {
 	}
 }
 
-func TestCoordinatorRun_ReusedWorktreeSkipsSetup(t *testing.T) {
+func TestCoordinatorRun_FinishedSetupIsSkippedOnRelaunch(t *testing.T) {
 	root := gitRepo(t)
 	f := newFakeServer(t)
 	f.setup = []string{"echo again >> setup-marker"}
@@ -168,7 +168,7 @@ func TestCoordinatorRun_ReusedWorktreeSkipsSetup(t *testing.T) {
 		t.Fatalf("second run exit code = %d\n%s", code, h2.out)
 	}
 	out := h2.out.String()
-	if !strings.Contains(out, "Príprava preskočená: worktree už existuje.\n") || strings.Contains(out, "Príprava: echo") {
+	if !strings.Contains(out, "Príprava preskočená: už bola dokončená.\n") || strings.Contains(out, "Príprava: echo") {
 		t.Errorf("second run output:\n%s", out)
 	}
 	marker, err := os.ReadFile(filepath.Join(root, ".stratus", "worktrees", "flow-1", "setup-marker"))
@@ -177,6 +177,40 @@ func TestCoordinatorRun_ReusedWorktreeSkipsSetup(t *testing.T) {
 	}
 	if len(f.ready) != 2 {
 		t.Errorf("ready posts = %d, want 2", len(f.ready))
+	}
+}
+
+func TestCoordinatorRun_FailedSetupRunsAgainOnRelaunch(t *testing.T) {
+	root := gitRepo(t)
+	f := newFakeServer(t)
+	f.setup = []string{"echo try >> setup-marker; exit 2"}
+	h := newHarness(f, root)
+	if code := h.run.run(context.Background(), "flow-1", []string{"claude"}); code != 0 {
+		t.Fatalf("first run exit code = %d\n%s", code, h.out)
+	}
+	if !strings.Contains(h.out.String(), "zlyhala (2), pokračujem.") {
+		t.Errorf("first run output:\n%s", h.out)
+	}
+
+	// The next launch runs the setup again, and once it succeeds the one after skips it.
+	f.setup = []string{"echo try >> setup-marker"}
+	h2 := newHarness(f, root)
+	if code := h2.run.run(context.Background(), "flow-1", []string{"claude"}); code != 0 {
+		t.Fatalf("second run exit code = %d\n%s", code, h2.out)
+	}
+	if !strings.Contains(h2.out.String(), "Príprava: echo try") || strings.Contains(h2.out.String(), "preskočená") {
+		t.Errorf("second run output:\n%s", h2.out)
+	}
+	h3 := newHarness(f, root)
+	if code := h3.run.run(context.Background(), "flow-1", []string{"claude"}); code != 0 {
+		t.Fatalf("third run exit code = %d\n%s", code, h3.out)
+	}
+	if !strings.Contains(h3.out.String(), "Príprava preskočená: už bola dokončená.\n") {
+		t.Errorf("third run output:\n%s", h3.out)
+	}
+	marker, err := os.ReadFile(filepath.Join(root, ".stratus", "worktrees", "flow-1", "setup-marker"))
+	if err != nil || strings.Count(string(marker), "try") != 2 {
+		t.Errorf("setup ran %d times, want 2 (%v)", strings.Count(string(marker), "try"), err)
 	}
 }
 

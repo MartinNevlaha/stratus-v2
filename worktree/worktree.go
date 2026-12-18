@@ -37,6 +37,9 @@ func Prepare(ctx context.Context, root, flowID, existing string) (dir, branch st
 	}
 	dir = filepath.Join(root, ".stratus", "worktrees", flowID)
 	branch = "flow/" + flowID
+	if err := ignoreStratusDir(root); err != nil {
+		return "", "", false, err
+	}
 
 	if _, statErr := os.Lstat(filepath.Join(dir, ".git")); statErr == nil {
 		branch, err = currentBranch(ctx, dir)
@@ -57,6 +60,31 @@ func Prepare(ctx context.Context, root, flowID, existing string) (dir, branch st
 		return "", "", false, fmt.Errorf("add worktree %s on %s: %w", dir, branch, err)
 	}
 	return dir, branch, true, nil
+}
+
+// ignoreStratusDir makes git ignore everything under <root>/.stratus, so the worktrees in it
+// stay out of `git status` and `git add -A` of the main checkout. An existing
+// .stratus/.gitignore is never changed.
+func ignoreStratusDir(root string) error {
+	path := filepath.Join(root, ".stratus", ".gitignore")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	if _, err := f.WriteString("*\n"); err != nil {
+		f.Close()
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", path, err)
+	}
+	return nil
 }
 
 // CopyIncludes copies the files that .worktreeinclude (gitignore syntax) names from root to
@@ -103,7 +131,8 @@ func CopyIncludes(root, dir string) ([]string, error) {
 // CopyClaudeAssets copies the files under root/.claude that git does not track (what
 // `stratus init` writes: agents, skills, plugin hooks) to dir, because a fresh worktree
 // has only the tracked files. A file already in dir stays as it is, and .claude/worktrees/
-// is skipped. It returns the relative paths it copied; a root without .claude returns nil, nil.
+// is skipped. A symlink is recreated as a symlink with the same target, never followed. It
+// returns the relative paths it copied; a root without .claude returns nil, nil.
 func CopyClaudeAssets(root, dir string) ([]string, error) {
 	base := filepath.Join(root, ".claude")
 	if !isDir(base) {
@@ -134,7 +163,7 @@ func CopyClaudeAssets(root, dir string) ([]string, error) {
 			}
 			return nil
 		}
-		if d.Type().IsRegular() && !tracked[rel] {
+		if (d.Type().IsRegular() || d.Type()&fs.ModeSymlink != 0) && !tracked[rel] {
 			rels = append(rels, rel)
 		}
 		return nil
@@ -200,6 +229,61 @@ func SetupCommands(dir string, configured []string) []Step {
 	return steps
 }
 
+// setupMarker is the file in a worktree's own git directory that records a finished setup.
+const setupMarker = "stratus-setup-done"
+
+func setupMarkerPath(ctx context.Context, dir string) (string, error) {
+	out, _, err := runGit(ctx, dir, nil, "rev-parse", "--git-dir")
+	if err != nil {
+		return "", fmt.Errorf("find git directory of %s: %w", dir, err)
+	}
+	gitDir := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(dir, gitDir)
+	}
+	return filepath.Join(gitDir, setupMarker), nil
+}
+
+// SetupDone reports whether setup finished in dir earlier (see MarkSetupDone).
+func SetupDone(ctx context.Context, dir string) (bool, error) {
+	path, err := setupMarkerPath(ctx, dir)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("read %s: %w", path, err)
+	}
+	return true, nil
+}
+
+// MarkSetupDone records that setup finished in dir, so the next launch skips it. The marker
+// lives in the worktree's own git directory, outside the working tree.
+func MarkSetupDone(ctx context.Context, dir string) error {
+	path, err := setupMarkerPath(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// Succeeded reports whether every one of steps ran and exited 0.
+func Succeeded(steps []Step, results []Result) bool {
+	if len(results) != len(steps) {
+		return false
+	}
+	for _, r := range results {
+		if r.Err != nil || r.ExitCode != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Run runs each step with `sh -c`, streams its output to out and goes on after a failure.
 // It stops early only when ctx ends. It returns one Result per step it ran.
 func Run(ctx context.Context, steps []Step, out io.Writer) []Result {
@@ -229,7 +313,8 @@ func Run(ctx context.Context, steps []Step, out io.Writer) []Result {
 }
 
 // copyNew copies the relative paths from root to dir, keeping the mode, and returns those it
-// copied. A path that exists in dir, and anything that is not a regular file, is left out.
+// copied. A symlink is recreated with the same target text. A path that exists in dir, and
+// anything that is neither a regular file nor a symlink, is left out.
 func copyNew(root, dir string, rels []string) ([]string, error) {
 	sort.Strings(rels)
 	var copied []string
@@ -239,10 +324,18 @@ func copyNew(root, dir string, rels []string) ([]string, error) {
 		if err != nil {
 			return copied, fmt.Errorf("stat %s: %w", src, err)
 		}
-		if !info.Mode().IsRegular() {
+		isLink := info.Mode()&fs.ModeSymlink != 0
+		if !isLink && !info.Mode().IsRegular() {
 			continue
 		}
 		if _, err := os.Lstat(dst); err == nil {
+			continue
+		}
+		if isLink {
+			if err := copyLink(src, dst); err != nil {
+				return copied, fmt.Errorf("copy %s: %w", rel, err)
+			}
+			copied = append(copied, rel)
 			continue
 		}
 		if err := copyFile(src, dst, info.Mode().Perm()); err != nil {
@@ -251,6 +344,20 @@ func copyNew(root, dir string, rels []string) ([]string, error) {
 		copied = append(copied, rel)
 	}
 	return copied, nil
+}
+
+func copyLink(src, dst string) error {
+	target, err := os.Readlink(src)
+	if err != nil {
+		return fmt.Errorf("read link %s: %w", src, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return fmt.Errorf("create directory of %s: %w", dst, err)
+	}
+	if err := os.Symlink(target, dst); err != nil {
+		return fmt.Errorf("link %s: %w", dst, err)
+	}
+	return nil
 }
 
 func copyFile(src, dst string, perm fs.FileMode) (err error) {

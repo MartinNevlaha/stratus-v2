@@ -116,7 +116,7 @@ func (c coordinatorRun) prepare(ctx context.Context, flowID string) (dir, branch
 	if err := c.getJSON("/api/flows/"+url.PathEscape(flowID), &f); err != nil {
 		return "", "", fmt.Errorf("read flow %s: %w", flowID, err)
 	}
-	dir, branch, created, err := worktree.Prepare(ctx, c.root, flowID, f.Worktree)
+	dir, branch, _, err = worktree.Prepare(ctx, c.root, flowID, f.Worktree)
 	if err != nil {
 		return "", "", err
 	}
@@ -137,16 +137,26 @@ func (c coordinatorRun) prepare(ctx context.Context, flowID string) (dir, branch
 		fmt.Fprintf(c.out, "Skopírované nastavenia Claude Code: %d súborov\n", len(assets))
 	}
 
-	if !created {
-		fmt.Fprintln(c.out, "Príprava preskočená: worktree už existuje.")
+	done, err := worktree.SetupDone(ctx, dir)
+	if err != nil {
+		return "", "", err
+	}
+	if done {
+		fmt.Fprintln(c.out, "Príprava preskočená: už bola dokončená.")
 		return dir, branch, nil
 	}
 	var cfg config.WorktreeConfig
 	if err := c.getJSON("/api/config/worktree", &cfg); err != nil {
 		fmt.Fprintf(c.out, "Nastavenie prípravy sa nepodarilo načítať (%v), použijem automatickú detekciu.\n", err)
 	}
-	// Setup commands may fail; Run reports each failure and the launch goes on.
-	worktree.Run(ctx, worktree.SetupCommands(dir, cfg.SetupCommands), c.out)
+	// Setup commands may fail; Run reports each failure and the launch goes on. Only a setup
+	// that finished cleanly is marked done, so an interrupted or failed one runs again.
+	steps := worktree.SetupCommands(dir, cfg.SetupCommands)
+	if worktree.Succeeded(steps, worktree.Run(ctx, steps, c.out)) {
+		if err := worktree.MarkSetupDone(ctx, dir); err != nil {
+			fmt.Fprintf(c.out, "Dokončenie prípravy sa nepodarilo zapísať (%v), pri ďalšom spustení pobeží znova.\n", err)
+		}
+	}
 	return dir, branch, nil
 }
 
