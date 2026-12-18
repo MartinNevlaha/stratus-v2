@@ -87,6 +87,8 @@ export interface WorkflowAgent {
   difficulty?: Difficulty
   model?: string
   effort?: string
+  // The effort level the agent reported in its own hook events; shown instead of effort.
+  reported_effort?: string
   raised?: string
   // The Agent call of the main thread that ran the agent; set once its result arrived.
   tool_use_id?: string
@@ -584,6 +586,8 @@ export interface SessionCheck {
   expected_model: string
   expected_effort: string
   launched_effort: string
+  // The effort level Claude Code reported for the main thread; '' until one is reported.
+  reported_effort: string
   overrides: string[]
   mismatch: string[]
   tokens_in: number

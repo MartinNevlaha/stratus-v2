@@ -644,3 +644,45 @@ func TestSessionEvent_PostModelSwitch(t *testing.T) {
 		t.Error("a switch without a target model has nothing to record")
 	}
 }
+
+// Claude Code reports the effort level a hook runs at (effort.level). The main thread's
+// goes with the session event, an agent's with its own agent event, never the other way.
+func TestEffortLevel_MainThreadToSessionAgentToAgentEvent(t *testing.T) {
+	var stop HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"Stop","session_id":"s1","effort":{"level":"xhigh"}}`), &stop); err != nil {
+		t.Fatal(err)
+	}
+	if stop.Effort.Level != "xhigh" {
+		t.Fatalf("Effort.Level = %q, want xhigh decoded", stop.Effort.Level)
+	}
+	for _, ev := range []HookEvent{
+		stop,
+		{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "Read", Effort: EffortLevel{Level: "xhigh"}},
+	} {
+		got, ok := sessionEvent(ev, "")
+		if !ok || got["effort"] != "xhigh" {
+			t.Errorf("%s of the main thread: session payload = %v, want effort xhigh", ev.HookEventName, got)
+		}
+	}
+
+	agentTool := HookEvent{HookEventName: "PostToolUse", SessionID: "s1", AgentID: "a1", AgentType: "implementacia",
+		ToolName: "Edit", Effort: EffortLevel{Level: "medium"}}
+	if got, _ := sessionEvent(agentTool, ""); got["effort"] != nil {
+		t.Errorf("an agent's tool call: session payload = %v, want no effort (it is the agent's)", got)
+	}
+	agentStop := HookEvent{HookEventName: "SubagentStop", SessionID: "s1", AgentID: "a1", AgentType: "implementacia",
+		LastAssistantMessage: "done", Effort: EffortLevel{Level: "medium"}}
+	for _, ev := range []HookEvent{agentTool, agentStop} {
+		if got, ok := buildAgentEvent(ev); !ok || got["effort"] != "medium" {
+			t.Errorf("%s of an agent: agent payload = %v, want effort medium", ev.HookEventName, got)
+		}
+	}
+
+	// Without a reported level nothing is sent.
+	if got, _ := sessionEvent(HookEvent{HookEventName: "Stop", SessionID: "s1"}, ""); got["effort"] != nil {
+		t.Errorf("no level: session payload = %v, want no effort", got)
+	}
+	if got, _ := buildAgentEvent(HookEvent{HookEventName: "PostToolUse", SessionID: "s1", AgentID: "a1", ToolName: "Edit"}); got["effort"] != nil {
+		t.Errorf("no level: agent payload = %v, want no effort", got)
+	}
+}

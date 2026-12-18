@@ -69,6 +69,8 @@ type agentEventInput struct {
 	ToolUseID     string         `json:"tool_use_id"`
 	ResolvedModel string         `json:"resolved_model"`
 	Usage         *agentRunUsage `json:"usage"`
+	// Effort is the effort level the agent reports in its own tool calls and its stop.
+	Effort string `json:"effort"`
 }
 
 // agentRunUsage is the token usage of an agent's whole run, as its Agent call reports it.
@@ -160,6 +162,7 @@ func (s *Server) handleWorkflowAgentEvent(w http.ResponseWriter, r *http.Request
 		if err == nil {
 			s.hub.BroadcastJSON("workflow_log", entry)
 		}
+		s.storeReportedEffort(in)
 		s.hub.BroadcastJSON("agent_activity", map[string]any{"workflow_id": wf.ID, "agent_id": in.AgentID, "tool_name": in.ToolName})
 	case "stop":
 		verdict := parseReviewVerdict(in.LastAssistantMessage)
@@ -168,12 +171,25 @@ func (s *Server) handleWorkflowAgentEvent(w http.ResponseWriter, r *http.Request
 			return
 		}
 		s.recordAgentUsage(wf.ID, in)
+		s.storeReportedEffort(in)
 		s.hub.BroadcastJSON("agent_status", map[string]any{
 			"workflow_id": wf.ID, "agent_id": in.AgentID, "agent_type": in.AgentType,
 			"status": "done", "verdict": verdict.Verdict,
 		})
 	}
 	json200(w, map[string]any{"recorded": true, "workflow_id": wf.ID})
+}
+
+// storeReportedEffort keeps the effort level the agent reported with the event, if any. A
+// failure is logged: the event itself is already recorded.
+func (s *Server) storeReportedEffort(in agentEventInput) {
+	level := effortLevel(in.Effort)
+	if level == "" {
+		return
+	}
+	if err := s.db.SetWorkflowAgentReportedEffort(in.AgentID, level); err != nil {
+		log.Printf("agents: effort of %s: %v", in.AgentID, err)
+	}
 }
 
 // recordAgentResult applies the result of the main thread's Agent call to the agent it ran.

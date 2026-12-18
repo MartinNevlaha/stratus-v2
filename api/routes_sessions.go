@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -42,8 +43,22 @@ type sessionEventInput struct {
 	// the NAME=value pairs of the variables that override its model or effort.
 	Model     string   `json:"model"`
 	Overrides []string `json:"overrides"`
+	// Effort is the effort level Claude Code reports for the main thread (effort.level).
+	Effort string `json:"effort"`
 	// TranscriptPath is the session's transcript, read for its usage on stop and session_end.
 	TranscriptPath string `json:"transcript_path"`
+}
+
+// effortLevelRe is what a reported effort level looks like (low, medium, high, xhigh, max).
+var effortLevelRe = regexp.MustCompile(`^[A-Za-z]{1,16}$`)
+
+// effortLevel returns a reported effort level, or "" when the value is not a level word, so
+// an odd value is left out instead of failing the event it came with.
+func effortLevel(v string) string {
+	if !effortLevelRe.MatchString(v) {
+		return ""
+	}
+	return v
 }
 
 // usageReadState is when a session's transcript was last read for its usage, and whether a
@@ -85,7 +100,7 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 		Event: in.Event, SessionID: in.SessionID, TerminalID: in.TerminalID,
 		PermissionMode: in.PermissionMode, WaitingType: in.WaitingType,
 		Message: in.Message, Error: in.Error,
-		Model: in.Model, Role: in.Role, Overrides: in.Overrides, Usage: usage,
+		Model: in.Model, Role: in.Role, Effort: effortLevel(in.Effort), Overrides: in.Overrides, Usage: usage,
 	}, time.Now())
 	// The event is valid, so what it ended is over whether or not the session row was updated.
 	s.closeWaitsForEvent(in.Event, in.SessionID, in.AgentID, in.ToolName)

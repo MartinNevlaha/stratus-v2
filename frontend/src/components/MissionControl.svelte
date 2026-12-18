@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { appState } from '$lib/store'
   import { listAllAgents } from '$lib/api'
-  import { agentRoleLine } from '$lib/flow'
+  import { agentModelLine, agentRoleLine } from '$lib/flow'
   import { formatDuration, formatTokens } from '$lib/ui'
   import type { MissionAgent } from '$lib/types'
 
@@ -91,7 +91,7 @@
                 {#if agentRoleLine(a)}
                   <span class="role-line">{agentRoleLine(a)}</span>
                 {:else}
-                  {a.agent_type.replace('delivery-', '')}{a.model ? ` · ${a.model}` : ''}
+                  {a.agent_type.replace('delivery-', '')}{a.model ? ` · ${agentModelLine(a)}` : ''}
                 {/if}
               </td>
               <td><a href="#/workflow/{encodeURIComponent(a.workflow_id)}" title={a.workflow_title}>{a.workflow_id}</a></td>

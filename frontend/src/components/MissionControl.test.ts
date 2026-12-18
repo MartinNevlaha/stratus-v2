@@ -80,6 +80,19 @@ it('should show the type and the model of an agent without a role', async () => 
   } finally { await cleanup() }
 })
 
+it('should show the effort level an agent reports instead of the requested one', async () => {
+  stubFetch([
+    { ...roleAgent, reported_effort: 'medium' },
+    { ...plainAgent, reported_effort: 'low' },
+  ])
+  const { target, cleanup } = await render()
+  try {
+    const [role, plain] = [...target.querySelectorAll('tbody tr')]
+    expect(role.querySelector('.role-line')?.textContent?.trim()).toBe('Implementácia · úloha 6 · náročná · sonnet/medium')
+    expect(plain.querySelector('.agent-cell')?.textContent?.trim()).toBe('qa-engineer · haiku/low')
+  } finally { await cleanup() }
+})
+
 it('should show one muted line and log the error when the request fails', async () => {
   stubFetch(500)
   const logged = vi.spyOn(console, 'error').mockImplementation(() => {})

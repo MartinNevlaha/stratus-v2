@@ -7,7 +7,7 @@ import type { SessionCheck, SessionsCheckResponse } from '$lib/types'
 function makeSession(over: Partial<SessionCheck> = {}): SessionCheck {
   return {
     session_id: 's1', terminal_label: 'Vedenie 1', role: 'lead', model: 'claude-opus-4-7', expected_model: 'opus',
-    expected_effort: 'high', launched_effort: 'high', overrides: [], mismatch: [], tokens_in: 12_300, tokens_out: 800,
+    expected_effort: 'high', launched_effort: 'high', reported_effort: '', overrides: [], mismatch: [], tokens_in: 12_300, tokens_out: 800,
     outside_app: false, ...over,
   }
 }
@@ -50,6 +50,17 @@ it('should show the effort override instead of the launched effort', async () =>
   try {
     const line = target.querySelector('[data-session="s1"] .line')!.textContent!
     expect(line).toContain('low')
+    expect(line).not.toContain('high')
+  } finally { await cleanup() }
+})
+
+it('should show the effort the session reports before the override and the launched effort', async () => {
+  stubFetch({ sessions: [makeSession({ reported_effort: 'max', overrides: ['CLAUDE_CODE_EFFORT_LEVEL=low'] })], fast_mode_user: false })
+  const { target, cleanup } = await render()
+  try {
+    const line = target.querySelector('[data-session="s1"] .line')!.textContent!
+    expect(line).toContain('max')
+    expect(line).not.toContain('low')
     expect(line).not.toContain('high')
   } finally { await cleanup() }
 })

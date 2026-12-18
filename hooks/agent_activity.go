@@ -113,6 +113,9 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 	}
 	if event.AgentID != "" {
 		p["agent_id"] = event.AgentID
+	} else if event.Effort.Level != "" {
+		// The main thread's effort level; in an agent's context the level is the agent's.
+		p["effort"] = event.Effort.Level
 	}
 	// A session started by Stratus for a role (lead, coordinator, ...) says which; a
 	// coordinator also names the flow it carries out, so the server can join the session to it.
@@ -198,6 +201,10 @@ func buildAgentEvent(event HookEvent) (map[string]any, bool) {
 		p["summary"] = toolSummary(event)
 	default:
 		return nil, false
+	}
+	// The level the agent itself runs at: its own tool calls and its stop report it.
+	if event.Effort.Level != "" && event.HookEventName != "SubagentStart" {
+		p["effort"] = event.Effort.Level
 	}
 	return p, true
 }

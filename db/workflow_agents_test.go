@@ -132,8 +132,11 @@ func TestWorkflowAgent_MigratesTableWithoutTokenColumns(t *testing.T) {
 	if err := d2.SetWorkflowAgentUsage("a", 5, 2); err != nil {
 		t.Fatalf("usage: %v", err)
 	}
+	if err := d2.SetWorkflowAgentReportedEffort("a", "high"); err != nil {
+		t.Fatalf("reported effort: %v", err)
+	}
 	list, err := d2.ListWorkflowAgents("w")
-	if err != nil || len(list) != 1 || list[0].TokensIn != 5 || list[0].TokensOut != 2 {
+	if err != nil || len(list) != 1 || list[0].TokensIn != 5 || list[0].TokensOut != 2 || list[0].ReportedEffort != "high" {
 		t.Fatalf("list = %+v err=%v", list, err)
 	}
 }
@@ -166,6 +169,26 @@ func TestWorkflowAgent_StoresAndClearsRoleFields(t *testing.T) {
 	}
 	if a, _, _ = d.FindWorkflowAgent("ag-1"); a.Role != "review" || a.Difficulty != "normal" || a.Model != "opus" || a.Effort != "medium" || a.ToolUseID != "tu2" {
 		t.Errorf("set agent = %+v", a)
+	}
+}
+
+// The level an agent reports is kept beside the effort its launch requested.
+func TestWorkflowAgent_StoresReportedEffort(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.StartWorkflowAgent(WorkflowAgent{ID: "ag-1", WorkflowID: "wf-1", AgentType: "implementacia", Effort: "high"}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if err := d.SetWorkflowAgentReportedEffort("ag-1", "medium"); err != nil {
+		t.Fatalf("set reported effort: %v", err)
+	}
+	if a, _, _ := d.FindWorkflowAgent("ag-1"); a.ReportedEffort != "medium" || a.Effort != "high" {
+		t.Errorf("agent = %+v, want reported medium beside requested high", a)
+	}
+	if list, err := d.ListWorkflowAgents("wf-1"); err != nil || len(list) != 1 || list[0].ReportedEffort != "medium" {
+		t.Errorf("list = %+v err=%v", list, err)
+	}
+	if err := d.SetWorkflowAgentReportedEffort("nope", "low"); err != nil {
+		t.Errorf("an unknown agent: %v, want a no-op", err)
 	}
 }
 

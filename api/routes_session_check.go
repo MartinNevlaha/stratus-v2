@@ -29,6 +29,7 @@ type sessionCheck struct {
 	ExpectedModel  string   `json:"expected_model"`
 	ExpectedEffort string   `json:"expected_effort"`
 	LaunchedEffort string   `json:"launched_effort"`
+	ReportedEffort string   `json:"reported_effort"`
 	Overrides      []string `json:"overrides"`
 	Mismatch       []string `json:"mismatch"`
 	TokensIn       int      `json:"tokens_in"`
@@ -41,7 +42,8 @@ func (s *Server) registerSessionCheckRoutes(mux *http.ServeMux) {
 }
 
 // handleSessionCheck compares the sessions of the session list with the roles table: the
-// model each reports against the lead's or coordinator's, and the variables overriding it.
+// model and effort each reports against the lead's or coordinator's, and the variables
+// overriding them.
 func (s *Server) handleSessionCheck(w http.ResponseWriter, r *http.Request) {
 	sessions, err := s.db.ListClaudeSessions(time.Now().Add(-sessionListWindow))
 	if err != nil {
@@ -71,8 +73,8 @@ func (s *Server) handleSessionCheck(w http.ResponseWriter, r *http.Request) {
 // checkSession compares one session with the setting of its role. A session without a live
 // terminal or without a role runs outside the app: nothing is expected of it.
 func checkSession(se db.ClaudeSession, terminals map[string]terminal.Info, table roles.Table) sessionCheck {
-	c := sessionCheck{SessionID: se.SessionID, Role: se.Role, Model: se.Model, Overrides: se.Overrides,
-		Mismatch: []string{}, TokensIn: se.TokensIn, TokensOut: se.TokensOut}
+	c := sessionCheck{SessionID: se.SessionID, Role: se.Role, Model: se.Model, ReportedEffort: se.Effort,
+		Overrides: se.Overrides, Mismatch: []string{}, TokensIn: se.TokensIn, TokensOut: se.TokensOut}
 	if c.Overrides == nil {
 		c.Overrides = []string{}
 	}
@@ -94,6 +96,10 @@ func checkSession(se db.ClaudeSession, terminals map[string]terminal.Info, table
 		if se.Model != "" && expected.Model != "" && !modelMatches(se.Model, expected.Model) {
 			c.Mismatch = append(c.Mismatch,
 				fmt.Sprintf("Model nesedí s tabuľkou: čakal sa %s, relácia hlási %s.", expected.Model, se.Model))
+		}
+		if se.Effort != "" && expected.Effort != "" && !strings.EqualFold(se.Effort, expected.Effort) {
+			c.Mismatch = append(c.Mismatch,
+				fmt.Sprintf("Effort nesedí s tabuľkou: čakal sa %s, relácia hlási %s.", expected.Effort, se.Effort))
 		}
 	}
 	for _, o := range se.Overrides {

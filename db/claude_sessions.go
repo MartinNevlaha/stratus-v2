@@ -46,6 +46,9 @@ type ClaudeSession struct {
 	// started it for (lead, coordinator), "" for a session started outside the app.
 	Model string `json:"model"`
 	Role  string `json:"role"`
+	// Effort is the effort level Claude Code last reported for the session's main thread
+	// (effort.level of its hook events); "" until one is reported.
+	Effort string `json:"effort"`
 	// Overrides are the NAME=value pairs of the model and effort variables the session runs with.
 	Overrides []string `json:"overrides,omitempty"`
 	// TokensIn (input + cache read + cache creation) and TokensOut are the totals of the
@@ -58,14 +61,14 @@ type ClaudeSession struct {
 // SessionUsage is a session's token totals read from its transcript.
 type SessionUsage struct{ TokensIn, TokensOut int }
 
-// SessionEvent is one hook event about a session. Model, Role and Overrides are stored
-// only when present.
+// SessionEvent is one hook event about a session. Model, Role, Effort and Overrides are
+// stored only when present.
 type SessionEvent struct {
 	Event, SessionID, TerminalID, PermissionMode, WaitingType, Message, Error string
 
-	Model, Role string
-	Overrides   []string
-	Usage       *SessionUsage // read from the transcript for this event; nil keeps the stored totals
+	Model, Role, Effort string
+	Overrides           []string
+	Usage               *SessionUsage // read from the transcript for this event; nil keeps the stored totals
 }
 
 // ValidSessionEvent reports whether event is one of the SessionEvent* constants.
@@ -79,13 +82,13 @@ func ValidSessionEvent(event string) bool {
 }
 
 const claudeSessionCols = `session_id, terminal_id, state, waiting_type, message, error, permission_mode, started_at, updated_at,
-	model, role, overrides, tokens_in, tokens_out`
+	model, role, overrides, tokens_in, tokens_out, effort`
 
 func scanClaudeSession(row interface{ Scan(...any) error }) (ClaudeSession, error) {
 	var s ClaudeSession
 	var overrides string
 	err := row.Scan(&s.SessionID, &s.TerminalID, &s.State, &s.WaitingType, &s.Message, &s.Error,
-		&s.PermissionMode, &s.StartedAt, &s.UpdatedAt, &s.Model, &s.Role, &overrides, &s.TokensIn, &s.TokensOut)
+		&s.PermissionMode, &s.StartedAt, &s.UpdatedAt, &s.Model, &s.Role, &overrides, &s.TokensIn, &s.TokensOut, &s.Effort)
 	if err == nil && overrides != "" {
 		if jerr := json.Unmarshal([]byte(overrides), &s.Overrides); jerr != nil {
 			return s, fmt.Errorf("decode overrides of session %s: %w", s.SessionID, jerr)
@@ -183,6 +186,9 @@ func (d *DB) ApplySessionEvent(ev SessionEvent, now time.Time) (ClaudeSession, b
 	if ev.Role != "" {
 		next.Role = ev.Role
 	}
+	if ev.Effort != "" {
+		next.Effort = ev.Effort
+	}
 	if len(ev.Overrides) > 0 {
 		next.Overrides = ev.Overrides
 	}
@@ -200,22 +206,23 @@ func (d *DB) ApplySessionEvent(ev SessionEvent, now time.Time) (ClaudeSession, b
 		return ClaudeSession{}, false, fmt.Errorf("store session %s: %w", ev.SessionID, err)
 	}
 	next.UpdatedAt = ts
-	// Like terminal_id and permission_mode, model, role, overrides and the token totals are
-	// merged in SQL, so an event that does not carry them never puts a stale value back.
-	_, err = d.sql.Exec(`INSERT INTO claude_sessions (`+claudeSessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	// Like terminal_id and permission_mode, model, role, effort, overrides and the token totals
+	// are merged in SQL, so an event that does not carry them never puts a stale value back.
+	_, err = d.sql.Exec(`INSERT INTO claude_sessions (`+claudeSessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(session_id) DO UPDATE SET
 		terminal_id=COALESCE(NULLIF(excluded.terminal_id, ''), claude_sessions.terminal_id),
 		state=excluded.state, waiting_type=excluded.waiting_type, message=excluded.message, error=excluded.error,
 		permission_mode=COALESCE(NULLIF(excluded.permission_mode, ''), claude_sessions.permission_mode),
 		model=COALESCE(NULLIF(excluded.model, ''), claude_sessions.model),
 		role=COALESCE(NULLIF(excluded.role, ''), claude_sessions.role),
+		effort=COALESCE(NULLIF(excluded.effort, ''), claude_sessions.effort),
 		overrides=COALESCE(NULLIF(excluded.overrides, ''), claude_sessions.overrides),
 		tokens_in=CASE WHEN ? THEN excluded.tokens_in ELSE claude_sessions.tokens_in END,
 		tokens_out=CASE WHEN ? THEN excluded.tokens_out ELSE claude_sessions.tokens_out END,
 		updated_at=excluded.updated_at`,
 		next.SessionID, ev.TerminalID, next.State, next.WaitingType, next.Message, next.Error,
 		ev.PermissionMode, next.StartedAt, next.UpdatedAt, ev.Model, ev.Role, overrides,
-		usage.TokensIn, usage.TokensOut, ev.Usage != nil, ev.Usage != nil)
+		usage.TokensIn, usage.TokensOut, ev.Effort, ev.Usage != nil, ev.Usage != nil)
 	if err != nil {
 		return ClaudeSession{}, false, fmt.Errorf("store session %s: %w", ev.SessionID, err)
 	}

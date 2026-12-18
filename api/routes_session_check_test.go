@@ -24,6 +24,7 @@ type sessionCheckView struct {
 	ExpectedModel  string   `json:"expected_model"`
 	ExpectedEffort string   `json:"expected_effort"`
 	LaunchedEffort string   `json:"launched_effort"`
+	ReportedEffort string   `json:"reported_effort"`
 	Overrides      []string `json:"overrides"`
 	Mismatch       []string `json:"mismatch"`
 	TokensIn       int      `json:"tokens_in"`
@@ -126,6 +127,49 @@ func TestSessionCheck_MismatchAndOutsideApp(t *testing.T) {
 	}
 	if v := got["outside"]; len(v.Overrides) != 1 {
 		t.Errorf("outside overrides = %v, want them listed even outside the app", v.Overrides)
+	}
+}
+
+// The effort Claude Code reports is shown and compared with the table, like the model.
+func TestSessionCheck_ReportedEffort(t *testing.T) {
+	root := t.TempDir()
+	s, fake := newTerminalsServer(t, root)
+	s.userHome = t.TempDir()
+	if err := roles.SaveProject(filepath.Join(root, ".stratus.json"),
+		roles.Table{Lead: &roles.Setting{Model: "Opus", Effort: "high"}}); err != nil {
+		t.Fatal(err)
+	}
+	fake.infos = []terminal.Info{
+		{ID: "lead-1", Kind: terminal.KindLead, Label: "Vedenie", Model: "opus", Effort: "high"},
+		{ID: "lead-2", Kind: terminal.KindLead, Label: "Vedenie 2", Model: "opus", Effort: "high"},
+		{ID: "shell-1", Kind: terminal.KindShell, Label: "Terminál"},
+	}
+	now := time.Now()
+	for _, ev := range []db.SessionEvent{
+		{Event: db.SessionEventStart, SessionID: "lead-max", TerminalID: "lead-1", Role: "lead", Model: "claude-opus-5-5"},
+		{Event: db.SessionEventTool, SessionID: "lead-max", Effort: "max"},
+		{Event: db.SessionEventStart, SessionID: "lead-high", TerminalID: "lead-2", Role: "lead", Model: "claude-opus-5-5"},
+		{Event: db.SessionEventTool, SessionID: "lead-high", Effort: "High"},
+		{Event: db.SessionEventStart, SessionID: "in-shell", TerminalID: "shell-1"},
+		{Event: db.SessionEventTool, SessionID: "in-shell", Effort: "low"},
+	} {
+		if _, _, err := s.db.ApplySessionEvent(ev, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string]sessionCheckView{}
+	for _, v := range getSessionCheck(t, s).Sessions {
+		got[v.SessionID] = v
+	}
+	if v := got["lead-max"]; v.ReportedEffort != "max" || v.LaunchedEffort != "high" ||
+		!reflect.DeepEqual(v.Mismatch, []string{"Effort nesedí s tabuľkou: čakal sa high, relácia hlási max."}) {
+		t.Errorf("lead-max = %+v, want reported max and one effort mismatch line", v)
+	}
+	if v := got["lead-high"]; v.ReportedEffort != "High" || len(v.Mismatch) != 0 {
+		t.Errorf("lead-high = %+v, want reported High and no mismatch (case is ignored)", v)
+	}
+	if v := got["in-shell"]; v.ReportedEffort != "low" || !v.OutsideApp || len(v.Mismatch) != 0 {
+		t.Errorf("in-shell = %+v, want reported low shown outside the app, with no mismatch", v)
 	}
 }
 

@@ -41,6 +41,8 @@ type WorkflowAgent struct {
 	Model      string `json:"model,omitempty"`
 	Effort     string `json:"effort,omitempty"`
 	ToolUseID  string `json:"tool_use_id,omitempty"`
+	// ReportedEffort is the effort level the agent last reported in its own hook events.
+	ReportedEffort string `json:"reported_effort,omitempty"`
 }
 
 // ReviewVerdict is the structured outcome parsed from a reviewer agent's final message.
@@ -71,7 +73,8 @@ type AgentUsage struct {
 
 const wfAgentCols = `id, workflow_id, session_id, agent_type, phase, task_index, status, started_at,
 	ended_at, last_activity, tool_calls, last_tool, files, transcript_path, verdict, must_fix, should_fix, suggestion,
-	tokens_in, tokens_out, native_agent_id, turn_id, review_generation, role, difficulty, model, effort, tool_use_id`
+	tokens_in, tokens_out, native_agent_id, turn_id, review_generation, role, difficulty, model, effort, tool_use_id,
+	reported_effort`
 
 func nowTS() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
 
@@ -170,6 +173,15 @@ func (d *DB) SetWorkflowAgentRole(id string, r AgentRole) error {
 	return nil
 }
 
+// SetWorkflowAgentReportedEffort stores the effort level the agent reported. An unknown agent
+// id is a no-op.
+func (d *DB) SetWorkflowAgentReportedEffort(id, effort string) error {
+	if _, err := d.sql.Exec(`UPDATE workflow_agents SET reported_effort = ? WHERE id = ? AND reported_effort != ?`, effort, id, effort); err != nil {
+		return fmt.Errorf("set workflow agent reported effort: %w", err)
+	}
+	return nil
+}
+
 // SetWorkflowAgentModel stores the model the agent ran on.
 func (d *DB) SetWorkflowAgentModel(id, model string) error {
 	if _, err := d.sql.Exec(`UPDATE workflow_agents SET model = ? WHERE id = ?`, model, id); err != nil {
@@ -254,7 +266,7 @@ func scanWorkflowAgents(rows *sql.Rows) ([]WorkflowAgent, error) {
 		if err := rows.Scan(&a.ID, &a.WorkflowID, &a.SessionID, &a.AgentType, &a.Phase, &task, &a.Status,
 			&a.StartedAt, &a.EndedAt, &a.LastActivity, &a.ToolCalls, &a.LastTool, &files, &a.TranscriptPath,
 			&a.Verdict, &a.MustFix, &a.ShouldFix, &a.Suggestion, &a.TokensIn, &a.TokensOut, &a.NativeAgentID, &a.TurnID, &a.ReviewGeneration,
-			&a.Role, &a.Difficulty, &a.Model, &a.Effort, &a.ToolUseID); err != nil {
+			&a.Role, &a.Difficulty, &a.Model, &a.Effort, &a.ToolUseID, &a.ReportedEffort); err != nil {
 			return nil, fmt.Errorf("scan workflow agent: %w", err)
 		}
 		if task.Valid {

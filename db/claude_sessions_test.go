@@ -270,6 +270,25 @@ func TestApplySessionEvent_StoresModelRoleAndOverrides(t *testing.T) {
 	}
 }
 
+// The effort level Claude Code reports for the main thread: the latest one is kept, and an
+// event without one keeps what is stored.
+func TestApplySessionEvent_KeepsTheLatestReportedEffort(t *testing.T) {
+	d := openTestDB(t)
+	mustApply(t, d, SessionEvent{Event: SessionEventStart, SessionID: "s1", Role: "lead"}, sessionT0)
+	s, changed := mustApply(t, d, SessionEvent{Event: SessionEventTool, SessionID: "s1", Effort: "high"}, sessionT0.Add(time.Second))
+	if !changed || s.Effort != "high" {
+		t.Fatalf("effort = %q changed = %v, want high/true", s.Effort, changed)
+	}
+	s, _ = mustApply(t, d, SessionEvent{Event: SessionEventStop, SessionID: "s1"}, sessionT0.Add(2*time.Second))
+	if s.Effort != "high" {
+		t.Errorf("an event without effort: effort = %q, want high kept", s.Effort)
+	}
+	mustApply(t, d, SessionEvent{Event: SessionEventStop, SessionID: "s1", Effort: "low"}, sessionT0.Add(3*time.Second))
+	if got := storedSession(t, d, "s1"); got.Effort != "low" {
+		t.Errorf("stored effort = %q, want low", got.Effort)
+	}
+}
+
 func TestModelSwitch_UpdatesModel(t *testing.T) {
 	d := openTestDB(t)
 	mustApply(t, d, SessionEvent{Event: SessionEventStart, SessionID: "s1", Model: "claude-opus-5-5", Role: "lead"}, sessionT0)
@@ -331,5 +350,8 @@ func TestMigrate_AddsClaudeSessionColumns(t *testing.T) {
 	s, changed := mustApply(t, d, SessionEvent{Event: SessionEventModelSwitch, SessionID: "s1", Model: "claude-opus-5-5"}, sessionT0)
 	if !changed || s.Model != "claude-opus-5-5" || s.TerminalID != "lead-1" {
 		t.Fatalf("session = %+v changed=%v, want the old row with the new model", s, changed)
+	}
+	if s, _ = mustApply(t, d, SessionEvent{Event: SessionEventStop, SessionID: "s1", Effort: "max"}, sessionT0); s.Effort != "max" {
+		t.Fatalf("session = %+v, want the reported effort stored in the old database", s)
 	}
 }

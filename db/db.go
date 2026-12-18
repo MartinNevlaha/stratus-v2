@@ -222,6 +222,9 @@ SELECT id, title, content, doc_type FROM docs;
 	`ALTER TABLE workflow_agents ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workflow_agents ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workflow_agents ADD COLUMN tool_use_id TEXT NOT NULL DEFAULT ''`,
+	// the effort level Claude Code reports (effort.level) for a session's main thread and an agent
+	`ALTER TABLE claude_sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workflow_agents ADD COLUMN reported_effort TEXT NOT NULL DEFAULT ''`,
 }
 
 func isMigrationError(err error) bool {

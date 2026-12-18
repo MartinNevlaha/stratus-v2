@@ -320,7 +320,8 @@ CREATE TABLE IF NOT EXISTS workflow_agents (
     difficulty      TEXT NOT NULL DEFAULT '',
     model           TEXT NOT NULL DEFAULT '',
     effort          TEXT NOT NULL DEFAULT '',
-    tool_use_id     TEXT NOT NULL DEFAULT ''
+    tool_use_id     TEXT NOT NULL DEFAULT '',
+    reported_effort TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_workflow_agents_workflow ON workflow_agents(workflow_id);
@@ -385,7 +386,8 @@ CREATE TABLE IF NOT EXISTS claude_sessions (
     role            TEXT NOT NULL DEFAULT '',
     overrides       TEXT NOT NULL DEFAULT '',
     tokens_in       INTEGER NOT NULL DEFAULT 0,
-    tokens_out      INTEGER NOT NULL DEFAULT 0
+    tokens_out      INTEGER NOT NULL DEFAULT 0,
+    effort          TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_claude_sessions_terminal ON claude_sessions(terminal_id);
 

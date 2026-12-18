@@ -356,6 +356,25 @@ func TestHandleSessionEvent_StoresModelRoleAndOverrides(t *testing.T) {
 	}
 }
 
+// The main thread's effort level is stored with the session; a value that is not a level
+// word is left out without failing the event.
+func TestHandleSessionEvent_StoresReportedEffort(t *testing.T) {
+	s := newSessionsServer(t)
+	for _, step := range []struct{ body, want string }{
+		{`{"event":"tool","session_id":"s1","tool_name":"Read","effort":"xhigh"}`, "xhigh"},
+		{`{"event":"stop","session_id":"s1"}`, "xhigh"},
+		{`{"event":"stop","session_id":"s1","effort":"` + strings.Repeat("x", 40) + `"}`, "xhigh"},
+		{`{"event":"stop","session_id":"s1","effort":"low"}`, "low"},
+	} {
+		if w := postSessionEvent(s, step.body); w.Code != http.StatusOK {
+			t.Fatalf("%s -> %d %s", step.body, w.Code, w.Body.String())
+		}
+		if se := storedClaudeSession(t, s, "s1"); se.Effort != step.want {
+			t.Fatalf("after %s: effort = %q, want %q", step.body, se.Effort, step.want)
+		}
+	}
+}
+
 func TestSessionUsage_FromTranscript(t *testing.T) {
 	s := newSessionsServer(t)
 	s.userHome = t.TempDir()

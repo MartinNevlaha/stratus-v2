@@ -67,6 +67,28 @@ func TestHandleWorkflowAgentEvent_StartToolStopLifecycle(t *testing.T) {
 	}
 }
 
+// The effort level an agent reports in its own tool calls and its stop is stored beside the
+// effort its launch requested; an event without one, or with one that is not a level word,
+// keeps what is stored.
+func TestHandleWorkflowAgentEvent_StoresReportedEffort(t *testing.T) {
+	s, id := agentTestServer(t)
+	for _, step := range []struct{ body, want string }{
+		{`{"event":"start","session_id":"sess-1","agent_id":"a1","agent_type":"implementacia"}`, ""},
+		{`{"event":"tool","session_id":"sess-1","agent_id":"a1","tool_name":"Edit","effort":"medium"}`, "medium"},
+		{`{"event":"tool","session_id":"sess-1","agent_id":"a1","tool_name":"Read"}`, "medium"},
+		{`{"event":"tool","session_id":"sess-1","agent_id":"a1","tool_name":"Read","effort":"<b>x</b>"}`, "medium"},
+		{`{"event":"stop","session_id":"sess-1","agent_id":"a1","last_assistant_message":"done","effort":"high"}`, "high"},
+	} {
+		if w := postAgentEvent(t, s, step.body); w.Code != http.StatusOK {
+			t.Fatalf("%s -> %d %s", step.body, w.Code, w.Body.String())
+		}
+		a, err := s.db.GetWorkflowAgent(id, "a1")
+		if err != nil || a.ReportedEffort != step.want {
+			t.Fatalf("after %s: reported effort = %q err=%v, want %q", step.body, a.ReportedEffort, err, step.want)
+		}
+	}
+}
+
 func TestHandleWorkflowAgentEvent_NoWorkflowForSessionIsNoop(t *testing.T) {
 	s, id := agentTestServer(t)
 	w := postAgentEvent(t, s, `{"event":"start","session_id":"other","agent_id":"a1","agent_type":"x"}`)

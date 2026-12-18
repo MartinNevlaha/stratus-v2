@@ -47,7 +47,15 @@ type HookEvent struct {
 	Source string `json:"source,omitempty"`
 	// ToolResponse is the result of the tool call (PostToolUse); its shape depends on the tool.
 	ToolResponse json.RawMessage `json:"tool_response,omitempty"`
-	Extra        map[string]any  `json:"-"`
+	// Effort is the effort level the hook runs at: the session's, or in an agent's context the
+	// agent's (PreToolUse, PostToolUse, Stop, SubagentStop and other tool-use events).
+	Effort EffortLevel    `json:"effort"`
+	Extra  map[string]any `json:"-"`
+}
+
+// EffortLevel is the effort object of a hook event; Level is low, medium, high, xhigh or max.
+type EffortLevel struct {
+	Level string `json:"level"`
 }
 
 // Decision is the output written back to Claude Code.

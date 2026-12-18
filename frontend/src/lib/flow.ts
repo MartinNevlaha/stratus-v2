@@ -37,14 +37,22 @@ export function agentRoleLine(a: WorkflowAgent): string {
   else if (a.tasks?.length === 1) parts.push(`úloha ${a.tasks[0]}`)
   else if (a.tasks?.length) parts.push(`úlohy ${a.tasks.join(', ')}`)
   if (a.difficulty) parts.push(DIFFICULTY_LABELS[a.difficulty])
-  if (a.model) parts.push(a.effort ? `${a.model}/${a.effort}` : a.model)
+  if (a.model) parts.push(agentModelLine(a))
   return parts.join(' · ')
+}
+
+// The model of an agent with its effort: the level it reported, else the one its launch requested.
+export function agentModelLine(a: WorkflowAgent): string {
+  const effort = a.reported_effort || a.effort
+  return effort ? `${a.model ?? ''}/${effort}` : (a.model ?? '')
 }
 
 const EFFORT_OVERRIDE = 'CLAUDE_CODE_EFFORT_LEVEL='
 
-// The effort a session runs with: its override variable when set, else the one it was launched with.
+// The effort a session runs with: the level it reported, else its override variable when set,
+// else the one it was launched with.
 export function sessionEffort(s: SessionCheck): string {
+  if (s.reported_effort) return s.reported_effort
   const override = s.overrides.find(o => o.startsWith(EFFORT_OVERRIDE))
   return override ? override.slice(EFFORT_OVERRIDE.length) : s.launched_effort
 }
