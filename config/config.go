@@ -350,7 +350,7 @@ var voiceLanguagePattern = regexp.MustCompile(`^[a-z]{2}$`)
 
 // ValidateVoiceSettings checks the transcription and speech settings and names the field it
 // rejects as the voice settings API does (stt.endpoint, tts.voice, silence_ms, ...): an
-// endpoint must be an absolute http(s) URL of at most 300 characters; a model and the voice
+// endpoint must be "" (off) or an absolute http(s) URL of at most 300 characters; a model and the voice
 // 1 to 200 characters on one line; the language "" (auto-detect) or two lowercase letters;
 // a key at most 500 characters; a key file "" or an absolute or "~/" path of at most 300
 // characters on one line; silence_ms 300..3000.
@@ -378,6 +378,9 @@ func ValidateVoiceSettings(stt STTConfig, voice VoiceConfig) error {
 }
 
 func validateVoiceEndpoint(field, endpoint string) error {
+	if endpoint == "" {
+		return nil // off: transcription or speech answers 503 until an endpoint is set
+	}
 	if n := utf8.RuneCountInString(endpoint); n > MaxVoiceEndpointRunes {
 		return fmt.Errorf("%s must be at most %d characters, got %d", field, MaxVoiceEndpointRunes, n)
 	}

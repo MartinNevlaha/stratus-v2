@@ -216,11 +216,19 @@ export const triggerUpdate = () => post<{ accepted: boolean }>('/system/update',
 // STT
 export const getSttStatus = () => get<{ available: boolean; endpoint: string }>('/stt/status')
 
+// SttOffError: the server has no transcription endpoint (Settings → Hlas, an empty address).
+export class SttOffError extends Error {
+  constructor() {
+    super('STT error: 503 (transcription is off)')
+  }
+}
+
 export async function transcribeAudio(blob: Blob, filename = 'recording.wav'): Promise<{ text: string }> {
   const form = new FormData()
   form.append('file', blob, filename)
   form.append('model', 'whisper-1')
   const res = await fetch(BASE + '/stt/transcribe', { method: 'POST', body: form })
+  if (res.status === 503) throw new SttOffError()
   if (!res.ok) throw new Error(`STT error: ${res.status}`)
   return res.json()
 }

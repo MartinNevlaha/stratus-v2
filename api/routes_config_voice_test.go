@@ -92,7 +92,6 @@ func TestVoiceConfig_PutValidates(t *testing.T) {
 		{"stt endpoint not a URL", "stt.endpoint", func(b map[string]any) { section(b, "stt")["endpoint"] = "localhost:8011" }},
 		{"stt endpoint relative", "stt.endpoint", func(b map[string]any) { section(b, "stt")["endpoint"] = "/v1" }},
 		{"stt endpoint ftp", "stt.endpoint", func(b map[string]any) { section(b, "stt")["endpoint"] = "ftp://host" }},
-		{"stt endpoint empty", "stt.endpoint", func(b map[string]any) { section(b, "stt")["endpoint"] = "" }},
 		{"tts endpoint over 300", "tts.endpoint", func(b map[string]any) { section(b, "tts")["endpoint"] = "http://h/" + long(292) }},
 		{"stt model empty", "stt.model", func(b map[string]any) { section(b, "stt")["model"] = "" }},
 		{"tts model blank", "tts.model", func(b map[string]any) { section(b, "tts")["model"] = "  " }},
@@ -496,5 +495,28 @@ func TestPutVoiceConfig_ExplicitKeyOrAnotherServerDropsKeyFile(t *testing.T) {
 		if s.cfg.STT.APIKeyFile != "" {
 			t.Errorf("%s: key file after PUT = %q, want it dropped", c.name, s.cfg.STT.APIKeyFile)
 		}
+	}
+}
+
+func TestVoiceConfig_EmptyEndpointTurnsItOff(t *testing.T) {
+	s := newConfigTestServer(t)
+	w := putVoiceConfig(s, voiceBody(t, func(b map[string]any) {
+		section(b, "stt")["endpoint"] = ""
+		section(b, "tts")["endpoint"] = ""
+	}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT with empty endpoints = %d %s, want 200 (off)", w.Code, w.Body.String())
+	}
+	if s.cfg.STT.Endpoint != "" || s.cfg.Voice.TTSEndpoint != "" {
+		t.Errorf("endpoints after PUT = %q, %q; want both off", s.cfg.STT.Endpoint, s.cfg.Voice.TTSEndpoint)
+	}
+
+	tr := httptest.NewRecorder()
+	s.handleSTTTranscribe(tr, sttRequest(t))
+	if tr.Code != http.StatusServiceUnavailable {
+		t.Errorf("transcribe while off = %d, want 503", tr.Code)
+	}
+	if sp := postSpeech(s, `{"text":"Ahoj"}`); sp.Code != http.StatusServiceUnavailable {
+		t.Errorf("speech while off = %d, want 503", sp.Code)
 	}
 }

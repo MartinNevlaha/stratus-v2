@@ -106,6 +106,7 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
     case '/api/stt/transcribe': {
       await world.transcribing
       const text = world.transcripts.shift()
+      if (text === OFF) return json({ error: 'STT not configured' }, 503)
       return text == null ? json({ error: 'stt down' }, 502) : json({ text })
     }
     case '/api/voice/sentences':
@@ -177,6 +178,9 @@ afterEach(async () => {
 })
 
 const startVoice = () => voiceMode.start('lead-1', () => term)
+
+// OFF as a transcript: the server has no transcription endpoint (503).
+const OFF = '\u0000off'
 
 function utter(text: string | null) {
   world.transcripts.push(text)
@@ -538,6 +542,13 @@ describe('a spoken sentence', () => {
     await settle()
     expect(voiceMode.entries).toEqual([])
     expect(term.sent).toEqual([])
+  })
+
+  it('should say the transcription is off when no endpoint is set', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await startVoice()
+    utter(OFF)
+    await vi.waitFor(() => expect(voiceMode.error).toBe('Prepis je vypnutý: nastav jeho adresu v Nastaveniach → Hlas.'))
   })
 
   it('should say the transcription failed', async () => {

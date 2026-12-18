@@ -3,7 +3,7 @@
 // Replies to spoken sentences and Stratus's own announcements are read aloud.
 
 import { appChannel } from '../embed'
-import { answerWait, getVoiceConfig, listWaits, recordVoiceSentence, transcribeAudio } from '../api'
+import { answerWait, getVoiceConfig, listWaits, recordVoiceSentence, SttOffError, transcribeAudio } from '../api'
 import { appState } from '../store.svelte'
 import { listTerminals, terminalShowsDialog, type SessionInfo } from '../terminals'
 import type { Flow, FlowStatus, Wait } from '../types'
@@ -30,6 +30,7 @@ const CUSTOM_ANSWER = 'Vlastná odpoveď na otázku'
 const ANSWER_FAILED = 'Neodoslané: odpoveď sa nepodarilo poslať.'
 const MIC_ERROR = 'Mikrofón sa nepodarilo zapnúť.'
 const STT_ERROR = 'Prepis zlyhal.'
+const STT_OFF = 'Prepis je vypnutý: nastav jeho adresu v Nastaveniach → Hlas.'
 const PLAYBACK_ERROR = 'Hlas sa nepodarilo prehrať.'
 
 // The mounted terminal voice mode types into.
@@ -234,7 +235,7 @@ class VoiceMode {
       text = (await transcribeAudio(wav)).text.trim()
     } catch (e) {
       console.warn('voice: transcription failed', e)
-      if (gen === this.#generation) this.error = STT_ERROR
+      if (gen === this.#generation) this.error = e instanceof SttOffError ? STT_OFF : STT_ERROR
       return
     }
     if (gen !== this.#generation) return
