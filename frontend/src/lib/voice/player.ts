@@ -51,10 +51,8 @@ export function createPlayer(ctx: AudioContext, opts: PlayerOpts): Player {
         buffer = await ctx.decodeAudioData(await speak(text))
       } catch (e) {
         console.warn('voice player: speech failed', e)
-        if (gen === generation) {
-          setSpeaking(false)
-          opts.onError?.(text)
-        }
+        // The microphone stays muted: the tail after the run unmutes it once the echo is gone.
+        if (gen === generation) opts.onError?.(text)
         continue
       }
       if (gen !== generation) break

@@ -97,19 +97,34 @@ describe('createPlayer', () => {
     expect(onSpeaking).toHaveBeenCalledWith(true)
   })
 
-  it('should call onSpeaking(false) and continue with the next text when speak fails', async () => {
+  it('should stay muted through a failed text and continue with the next one', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     speakMock.mockRejectedValueOnce(new Error('speech down'))
     const { sources, player, onSpeaking } = setup()
     player.say('bad')
     player.say('good')
     await flush()
-    expect(onSpeaking).toHaveBeenCalledWith(false)
+    expect(onSpeaking.mock.calls).toEqual([[true]])
     expect(warn).toHaveBeenCalledTimes(1)
     expect(sources).toHaveLength(1)
     expect(sources[0].start).toHaveBeenCalledTimes(1)
     expect(speakMock.mock.calls.map((c) => c[0])).toEqual(['bad', 'good'])
-    expect(onSpeaking).toHaveBeenLastCalledWith(true)
+  })
+
+  it('should keep the 300 ms tail when the text after a played one fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { sources, player, onSpeaking } = setup()
+    player.say('one')
+    speakMock.mockRejectedValueOnce(new Error('speech down'))
+    player.say('bad')
+    await flush()
+    sources[0].onended!()
+    await flush()
+    expect(onSpeaking.mock.calls).toEqual([[true]])
+    await vi.advanceTimersByTimeAsync(299)
+    expect(onSpeaking).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(onSpeaking).toHaveBeenLastCalledWith(false)
   })
 
   it('should report the text whose speech failed through onError', async () => {
