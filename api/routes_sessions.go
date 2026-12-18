@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"log"
 	"net/http"
 	"os"
@@ -79,17 +80,21 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 		json200(w, map[string]any{"changed": false})
 		return
 	}
+	usage := s.readSessionUsage(in)
 	session, changed, err := s.db.ApplySessionEvent(db.SessionEvent{
 		Event: in.Event, SessionID: in.SessionID, TerminalID: in.TerminalID,
 		PermissionMode: in.PermissionMode, WaitingType: in.WaitingType,
 		Message: in.Message, Error: in.Error,
-		Model: in.Model, Role: in.Role, Overrides: in.Overrides, Usage: s.readSessionUsage(in),
+		Model: in.Model, Role: in.Role, Overrides: in.Overrides, Usage: usage,
 	}, time.Now())
 	// The event is valid, so what it ended is over whether or not the session row was updated.
 	s.closeWaitsForEvent(in.Event, in.SessionID, in.AgentID, in.ToolName)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, "record session event failed")
 		return
+	}
+	if usage != nil {
+		s.keepSessionUsage(session, in.Role, *usage)
 	}
 	if changed {
 		s.hub.BroadcastJSON("session_state", session)
@@ -141,6 +146,26 @@ func (s *Server) readSessionUsage(in sessionEventInput) *db.SessionUsage {
 		return nil
 	}
 	return &db.SessionUsage{TokensIn: u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens, TokensOut: u.OutputTokens}
+}
+
+// keepSessionUsage stores a usage read where it outlives the session row, with the session's
+// role, model and running flow. session is the session as the event left it; role is the
+// event's own, used when no row knew the session. Best-effort: a failure is logged.
+func (s *Server) keepSessionUsage(session db.ClaudeSession, role string, u db.SessionUsage) {
+	var flowID string
+	if s.flows != nil {
+		f, err := s.flows.RunningForSession(session.SessionID)
+		if err != nil {
+			log.Printf("sessions: flow of session %s: %v", session.SessionID, err)
+		} else if f != nil {
+			flowID = f.ID
+		}
+	}
+	row := db.SessionUsageRow{SessionID: session.SessionID, Role: cmp.Or(session.Role, role), Model: session.Model,
+		FlowID: flowID, TokensIn: u.TokensIn, TokensOut: u.TokensOut}
+	if err := s.db.UpsertSessionUsage(row, time.Now()); err != nil {
+		log.Printf("sessions: %v", err)
+	}
 }
 
 // claudeProjectsDir is where Claude Code keeps session transcripts: ~/.claude/projects.

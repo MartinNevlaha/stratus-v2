@@ -147,3 +147,72 @@ func TestResetTask_ReopensTask(t *testing.T) {
 		t.Errorf("task = %+v", st.Tasks[0])
 	}
 }
+
+// Claude Code writes one response as several lines, each repeating the response's usage.
+const splitMessageFixture = `{"type":"assistant","message":{"id":"msg_1","role":"assistant","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":20},"content":[{"type":"thinking","thinking":"plan"}]}}
+{"type":"assistant","message":{"id":"msg_1","role":"assistant","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":20},"content":[{"type":"text","text":"Reading the file"}]}}
+{"type":"assistant","message":{"id":"msg_1","role":"assistant","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":20},"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/repo/a.go"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}
+{"type":"assistant","message":{"id":"msg_2","role":"assistant","usage":{"input_tokens":7,"output_tokens":3},"content":[{"type":"tool_use","name":"Bash","input":{"command":"go test ./..."}}]}}
+`
+
+func writeTranscript(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestReadAgentTranscript_CountsEachMessageOnce(t *testing.T) {
+	steps, usage, err := readAgentTranscript(writeTranscript(t, splitMessageFixture), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// msg_1 once (its three lines repeat one usage) plus msg_2.
+	want := TranscriptUsage{InputTokens: 17, OutputTokens: 8, CacheReadTokens: 100, CacheCreationTokens: 20}
+	if usage != want {
+		t.Errorf("usage = %+v, want %+v", usage, want)
+	}
+	if len(steps) != 3 {
+		t.Errorf("steps = %+v, want the text and both tool calls", steps)
+	}
+}
+
+func TestReadAgentTranscript_LastLineOfAMessageWins(t *testing.T) {
+	content := `{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":4,"output_tokens":1},"content":[]}}
+{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":4,"output_tokens":9},"content":[]}}
+{"type":"assistant","message":{"usage":{"input_tokens":2,"output_tokens":2},"content":[]}}
+{"type":"assistant","message":{"usage":{"input_tokens":2,"output_tokens":2},"content":[]}}
+`
+	_, usage, err := readAgentTranscript(writeTranscript(t, content), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// msg_1's last line (4/9), plus each line without an id on its own (2/2 twice).
+	if usage.InputTokens != 8 || usage.OutputTokens != 13 {
+		t.Errorf("usage = %+v, want input 8 and output 13", usage)
+	}
+}
+
+func TestReadAgentTranscript_UsageOfTheWholeFileStepsOfItsTail(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"type":"assistant","message":{"id":"msg_early","usage":{"input_tokens":5,"output_tokens":1},"content":[{"type":"text","text":"early"}]}}` + "\n")
+	filler := `{"type":"user","message":{"role":"user","content":"` + strings.Repeat("x", 64<<10) + `"}}` + "\n"
+	for b.Len() < maxTranscriptBytes+(1<<20) {
+		b.WriteString(filler)
+	}
+	b.WriteString(`{"type":"assistant","message":{"id":"msg_late","usage":{"input_tokens":7,"output_tokens":3},"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}` + "\n")
+
+	steps, usage, err := readAgentTranscript(writeTranscript(t, b.String()), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.InputTokens != 12 || usage.OutputTokens != 4 {
+		t.Errorf("usage = %+v, want 12/4: the line before the last 8 MB counts too", usage)
+	}
+	if len(steps) != 1 || steps[0].Name != "Bash" {
+		t.Errorf("steps = %+v, want only the tail's Bash call", steps)
+	}
+}

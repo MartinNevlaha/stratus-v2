@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -45,8 +46,22 @@ func subagentTranscriptPath(sessionTranscript, agentID string) string {
 	return filepath.Join(base, "subagents", "agent-"+agentID+".jsonl")
 }
 
-// readAgentTranscript parses an agent JSONL transcript into its last `limit` steps (all when
-// limit <= 0) and the summed token usage. Unparseable lines are skipped.
+// add sums o into u.
+func (u *TranscriptUsage) add(o TranscriptUsage) {
+	u.InputTokens += o.InputTokens
+	u.OutputTokens += o.OutputTokens
+	u.CacheReadTokens += o.CacheReadTokens
+	u.CacheCreationTokens += o.CacheCreationTokens
+}
+
+// assistantMarker is in every assistant line; lines without it are skipped before parsing.
+var assistantMarker = []byte(`"assistant"`)
+
+// readAgentTranscript parses an agent or session JSONL transcript. The steps are the visible
+// actions in its last maxTranscriptBytes, the last `limit` of them (all when limit <= 0).
+// The usage is summed over the whole file, streamed line by line, each message once: Claude
+// Code writes one response as several lines that repeat its usage, so the last line of a
+// message id counts, and a line without an id counts on its own. Unparseable lines are skipped.
 func readAgentTranscript(path string, limit int) ([]TranscriptStep, TranscriptUsage, error) {
 	var usage TranscriptUsage
 	f, err := os.Open(path)
@@ -54,19 +69,27 @@ func readAgentTranscript(path string, limit int) ([]TranscriptStep, TranscriptUs
 		return nil, usage, fmt.Errorf("open transcript: %w", err)
 	}
 	defer f.Close()
+	var stepsFrom int64 // lines that start before this offset give usage but no steps
 	if st, err := f.Stat(); err == nil && st.Size() > maxTranscriptBytes {
-		if _, err := f.Seek(st.Size()-maxTranscriptBytes, 0); err != nil {
-			return nil, usage, fmt.Errorf("seek transcript: %w", err)
-		}
+		stepsFrom = st.Size() - maxTranscriptBytes
 	}
 
+	byID := map[string]TranscriptUsage{}
 	steps := []TranscriptStep{}
+	var offset int64
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), maxTranscriptBytes)
 	for sc.Scan() {
+		raw := sc.Bytes()
+		start := offset
+		offset += int64(len(raw)) + 1
+		if !bytes.Contains(raw, assistantMarker) {
+			continue
+		}
 		var line struct {
 			Type    string `json:"type"`
 			Message struct {
+				ID    string `json:"id"`
 				Usage struct {
 					Input         int `json:"input_tokens"`
 					Output        int `json:"output_tokens"`
@@ -76,14 +99,19 @@ func readAgentTranscript(path string, limit int) ([]TranscriptStep, TranscriptUs
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(sc.Bytes(), &line) != nil || line.Type != "assistant" {
+		if json.Unmarshal(raw, &line) != nil || line.Type != "assistant" {
 			continue
 		}
-		u := line.Message.Usage
-		usage.InputTokens += u.Input
-		usage.OutputTokens += u.Output
-		usage.CacheReadTokens += u.CacheRead
-		usage.CacheCreationTokens += u.CacheCreation
+		mu := line.Message.Usage
+		u := TranscriptUsage{InputTokens: mu.Input, OutputTokens: mu.Output, CacheReadTokens: mu.CacheRead, CacheCreationTokens: mu.CacheCreation}
+		if id := line.Message.ID; id != "" {
+			byID[id] = u
+		} else {
+			usage.add(u)
+		}
+		if start < stepsFrom {
+			continue
+		}
 
 		var blocks []struct {
 			Type  string         `json:"type"`
@@ -104,6 +132,9 @@ func readAgentTranscript(path string, limit int) ([]TranscriptStep, TranscriptUs
 				steps = append(steps, TranscriptStep{Kind: "tool", Name: b.Name, Summary: clip(toolInputSummary(b.Input), maxStepSummary)})
 			}
 		}
+	}
+	for _, u := range byID {
+		usage.add(u)
 	}
 	if limit > 0 && len(steps) > limit {
 		steps = steps[len(steps)-limit:]

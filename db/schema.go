@@ -384,6 +384,18 @@ CREATE TABLE IF NOT EXISTS claude_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_claude_sessions_terminal ON claude_sessions(terminal_id);
 
+-- Token usage of each session as last read from its transcript; kept after the session ends.
+CREATE TABLE IF NOT EXISTS session_usage (
+    session_id TEXT PRIMARY KEY,
+    role       TEXT NOT NULL DEFAULT '',
+    model      TEXT NOT NULL DEFAULT '',
+    flow_id    TEXT NOT NULL DEFAULT '',
+    tokens_in  INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_usage_updated ON session_usage(updated_at);
+
 CREATE TABLE IF NOT EXISTS flows (
     id           TEXT PRIMARY KEY,
     status       TEXT NOT NULL DEFAULT 'running',

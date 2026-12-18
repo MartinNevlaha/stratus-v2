@@ -436,3 +436,32 @@ func TestSessionUsage_ReadsOnlyTranscriptsUnderClaudeProjects(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionUsage_KeptAfterSessionEndWithRoleModelAndFlow(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	s.userHome = t.TempDir()
+	path := sessionTranscript(t, s.userHome)
+	w := doFlow(h, "POST", "/api/flows", `{"title":"Add search","reason":"new feature","session_id":"s1","steps":["plan","implement"]}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start flow = %d %s", w.Code, w.Body.String())
+	}
+	f := decodeFlow(t, w)
+
+	postSessionEvent(s, `{"event":"session_start","session_id":"s1","role":"lead","model":"claude-opus-5-5"}`)
+	postSessionEvent(s, `{"event":"session_end","session_id":"s1","role":"lead","transcript_path":"`+path+`"}`)
+
+	if _, ok, _ := s.db.GetClaudeSession("s1"); ok {
+		t.Fatal("the session row outlived session_end")
+	}
+	rows, err := s.db.ListSessionUsage(time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("usage rows = %+v, want one", rows)
+	}
+	r := rows[0]
+	if r.SessionID != "s1" || r.Role != "lead" || r.Model != "claude-opus-5-5" || r.FlowID != f.ID || r.TokensIn != 137 || r.TokensOut != 8 {
+		t.Errorf("usage row = %+v, want s1 lead claude-opus-5-5 in flow %s with 137/8", r, f.ID)
+	}
+}
