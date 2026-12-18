@@ -8,6 +8,8 @@ import (
 	"net/http"
 	neturl "net/url"
 	"strconv"
+	"strings"
+	"time"
 )
 
 // RegisterTools registers Stratus MCP tools on the server.
@@ -234,6 +236,27 @@ func RegisterTools(s *Server, apiBase string, httpClient *http.Client) {
 	})
 
 	s.Register(Tool{
+		Name:     "agents_status",
+		ReadOnly: true,
+		Description: "State of the agents of this session's flow or workflow, one line per agent: its role, what it works on, how long it runs, its last step and the id SendMessage needs. " +
+			"Use it when the user asks what the agents are doing.",
+		InputSchema: obj(
+			req("session_id", "string", "The session_id from the \"Stratus comms\" context line"),
+		),
+		Handler: func(args map[string]any) (any, error) {
+			sessionID, _ := args["session_id"].(string)
+			if sessionID == "" {
+				return nil, fmt.Errorf("session_id is required")
+			}
+			res, err := client.get("/api/workflow-agents", neturl.Values{"session_id": {sessionID}})
+			if err != nil {
+				return nil, fmt.Errorf("list agents of session: %w", err)
+			}
+			return agentsStatusText(res, time.Now()), nil
+		},
+	})
+
+	s.Register(Tool{
 		Name:        "get_workflow",
 		ReadOnly:    true,
 		Description: "Get current workflow state including phase, tasks, and delegation history.",
@@ -419,6 +442,83 @@ func approvalText(res any) any {
 	}
 	reason, _ := c["reason"].(string)
 	return "Plán je schválený, ale Koordinátor sa nespustil: " + reason + ". Realizuj plán sám skillom superpowers:subagent-driven-development."
+}
+
+// agentsStatusText is one line per agent of GET /api/workflow-agents, worded like the
+// dashboard's role line: role, plan tasks, difficulty, then how it stands.
+func agentsStatusText(res any, now time.Time) string {
+	body, _ := res.(map[string]any)
+	agents, _ := body["agents"].([]any)
+	if len(agents) == 0 {
+		return "Žiadni agenti tejto relácie nebežia."
+	}
+	lines := make([]string, 0, len(agents))
+	for _, raw := range agents {
+		a, _ := raw.(map[string]any)
+		lines = append(lines, agentStatusLine(a, now))
+	}
+	return strings.Join(lines, "\n")
+}
+
+var difficultyLabels = map[string]string{"simple": "jednoduchá", "normal": "bežná", "hard": "náročná"}
+
+func agentStatusLine(a map[string]any, now time.Time) string {
+	str := func(k string) string { v, _ := a[k].(string); return v }
+	label := str("role_label")
+	if label == "" {
+		label = str("agent_type")
+	}
+	parts := []string{label}
+	if final, _ := a["final"].(bool); final {
+		parts = append(parts, "záverečná kontrola")
+	} else if tasks, _ := a["tasks"].([]any); len(tasks) == 1 {
+		parts = append(parts, fmt.Sprintf("úloha %v", tasks[0]))
+	} else if len(tasks) > 1 {
+		nums := make([]string, len(tasks))
+		for i, t := range tasks {
+			nums[i] = fmt.Sprint(t)
+		}
+		parts = append(parts, "úlohy "+strings.Join(nums, ", "))
+	}
+	if d := difficultyLabels[str("difficulty")]; d != "" {
+		parts = append(parts, d)
+	}
+	switch str("status") {
+	case "done":
+		parts = append(parts, "hotovo")
+		if v := str("verdict"); v != "" {
+			parts = append(parts, v)
+		}
+	case "failed":
+		parts = append(parts, "zlyhal")
+	default:
+		idle, _ := a["idle"].(bool)
+		since, word := str("started_at"), "beží"
+		if idle {
+			since, word = str("last_activity"), "nečinný"
+		}
+		parts = append(parts, word+minutesSince(since, now))
+		if tool := str("last_tool"); tool != "" {
+			parts = append(parts, "posledný krok: "+tool)
+		}
+		if id := str("native_agent_id"); id != "" {
+			parts = append(parts, "id: "+id)
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+// minutesSince is " 4 min" for a timestamp four minutes back, " menej ako minútu" under one
+// minute, and empty when the timestamp does not parse.
+func minutesSince(ts string, now time.Time) string {
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		return ""
+	}
+	if m := int(now.Sub(t) / time.Minute); m > 0 {
+		return fmt.Sprintf(" %d min", m)
+	}
+	return " menej ako minútu"
 }
 
 // Schema helpers

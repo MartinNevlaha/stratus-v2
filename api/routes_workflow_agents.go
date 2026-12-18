@@ -303,7 +303,10 @@ func (s *Server) handleSkipTask(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListAllAgents lists agents of active workflows (mission control), optionally
-// filtered by ?status=running|idle|done|failed and ?type=<agent type>.
+// filtered by ?status=running|idle|done|failed, ?type=<agent type> and ?session_id=<id>.
+// A session sees the agents of its active workflow or running flow (a coordinator session
+// is joined to its flow, so its agents come with it); a session with neither sees the
+// agents recorded for it.
 func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 	active, err := s.coordinator.ListActive()
 	if err != nil {
@@ -324,6 +327,14 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	status, agentType := queryStr(r, "status"), queryStr(r, "type")
+	sessionID, recordedOnly := queryStr(r, "session_id"), false
+	if sessionID != "" {
+		if owner := s.agentOwnerForSession(sessionID); owner != nil {
+			owners = []agentOwner{*owner}
+		} else {
+			recordedOnly = true
+		}
+	}
 	type row struct {
 		agentRow
 		WorkflowTitle string `json:"workflow_title"`
@@ -344,6 +355,8 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			switch {
+			case recordedOnly && a.SessionID != sessionID:
+				continue
 			case agentType != "" && a.AgentType != agentType:
 				continue
 			case status == "idle" && !idle:

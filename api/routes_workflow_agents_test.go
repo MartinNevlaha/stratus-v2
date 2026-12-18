@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -601,5 +602,76 @@ func TestAgentResult_BeforeStartLinksTheLaunch(t *testing.T) {
 	}
 	if row := all["i2"]; row["tasks"] != nil || row["role"] != nil {
 		t.Errorf("i2 = %+v, want no role until its own result", row)
+	}
+}
+
+func agentIDsOf(t *testing.T, s *Server, query string) []string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	s.handleListAllAgents(w, httptest.NewRequest("GET", "/api/workflow-agents"+query, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s", query, w.Code, w.Body.String())
+	}
+	var out struct {
+		Agents []struct {
+			ID string `json:"id"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode %s: %v", w.Body.String(), err)
+	}
+	ids := []string{}
+	for _, a := range out.Agents {
+		ids = append(ids, a.ID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func TestListAllAgents_FilterBySessionUsesItsFlow(t *testing.T) {
+	s, flowA := flowAgentServer(t)
+	fb, err := s.flows.Observe(flow.Observation{SessionID: "s-b", Kind: "skill", Skill: "superpowers:writing-plans"})
+	if err != nil || fb == nil || fb.ID == flowA {
+		t.Fatalf("second flow: %+v %v", fb, err)
+	}
+	// The coordinator session joined flow A.
+	if err := s.db.AttachFlowSession(flowA, "coord-a"); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	for _, body := range []string{
+		`{"event":"start","session_id":"s-flow","agent_id":"a-lead","agent_type":"general-purpose"}`,
+		`{"event":"start","session_id":"coord-a","agent_id":"a-coord","agent_type":"general-purpose"}`,
+		`{"event":"start","session_id":"s-b","agent_id":"b-lead","agent_type":"general-purpose"}`,
+	} {
+		if w := postAgentEvent(t, s, body); w.Code != http.StatusOK {
+			t.Fatalf("%s -> %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	if got, want := agentIDsOf(t, s, "?session_id=coord-a"), []string{"a-coord", "a-lead"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("coordinator session agents = %v, want %v", got, want)
+	}
+	if got, want := agentIDsOf(t, s, "?session_id=s-b"), []string{"b-lead"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("session s-b agents = %v, want %v", got, want)
+	}
+	if got := agentIDsOf(t, s, "?session_id=nobody"); len(got) != 0 {
+		t.Errorf("unknown session agents = %v, want none", got)
+	}
+	if got := agentIDsOf(t, s, ""); len(got) != 3 {
+		t.Errorf("unfiltered agents = %v, want all three", got)
+	}
+	if got, want := agentIDsOf(t, s, "?session_id=coord-a&status=done"), []string{}; !reflect.DeepEqual(got, want) {
+		t.Errorf("status filter still applies: %v, want %v", got, want)
+	}
+}
+
+func TestListAllAgents_FilterBySessionWithoutFlowUsesRecordedSession(t *testing.T) {
+	s, flowA := flowAgentServer(t)
+	postAgentEvent(t, s, `{"event":"start","session_id":"s-flow","agent_id":"a-lead","agent_type":"general-purpose"}`)
+	// An agent recorded for another session of the same flow, which the flow no longer lists.
+	if err := s.db.StartWorkflowAgent(db.WorkflowAgent{ID: "a-old", WorkflowID: flowA, SessionID: "old-session", AgentType: "general-purpose", Status: "running"}); err != nil {
+		t.Fatalf("start agent: %v", err)
+	}
+	if got, want := agentIDsOf(t, s, "?session_id=old-session"), []string{"a-old"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("agents recorded for session = %v, want %v", got, want)
 	}
 }
