@@ -5,6 +5,9 @@ import { speak } from '../api'
 
 // The microphone stays muted for this long after the last sound, so the room echo is not heard.
 const TAIL_MS = 300
+// A playback that never ends (a suspended context, a lost device) is given up this long after
+// its audio's length, so the microphone is not muted for good.
+const END_GRACE_MS = 1000
 
 export interface Player {
   say(text: string): void
@@ -31,13 +34,23 @@ export function createPlayer(ctx: AudioContext, opts: PlayerOpts): Player {
     opts.onSpeaking(on)
   }
 
+  // Resolves true when the audio ended (or the player stopped it), false when it was given up.
   const play = (buffer: AudioBuffer) =>
-    new Promise<void>((resolve) => {
+    new Promise<boolean>((resolve) => {
       const source = ctx.createBufferSource()
       source.buffer = buffer
       source.connect(ctx.destination)
-      current = { source, done: resolve }
-      source.onended = () => resolve()
+      const giveUp = setTimeout(() => {
+        source.onended = null
+        source.stop()
+        resolve(false)
+      }, buffer.duration * 1000 + END_GRACE_MS)
+      const done = () => {
+        clearTimeout(giveUp)
+        resolve(true)
+      }
+      current = { source, done }
+      source.onended = done
       source.start()
     })
 
@@ -57,8 +70,9 @@ export function createPlayer(ctx: AudioContext, opts: PlayerOpts): Player {
       }
       if (gen !== generation) break
       setSpeaking(true)
-      await play(buffer)
+      const ended = await play(buffer)
       current = undefined
+      if (!ended && gen === generation) opts.onError?.(text)
     }
     if (gen !== generation) return
     running = false

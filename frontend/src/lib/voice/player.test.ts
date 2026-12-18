@@ -19,7 +19,8 @@ function setup(onError?: (text: string) => void) {
   const sources: FakeSource[] = []
   const ctx = {
     destination: {},
-    decodeAudioData: vi.fn((bytes: ArrayBuffer) => Promise.resolve({ bytes })),
+    // Every decoded text lasts 2 s.
+    decodeAudioData: vi.fn((bytes: ArrayBuffer) => Promise.resolve({ bytes, duration: 2 })),
     createBufferSource: vi.fn(() => {
       const s: FakeSource = {
         buffer: null,
@@ -137,6 +138,38 @@ describe('createPlayer', () => {
     await flush()
     expect(onError).toHaveBeenCalledTimes(1)
     expect(onError).toHaveBeenCalledWith('bad')
+  })
+
+  it('should give up a playback that never ends 1 s after its length, report it and go on', async () => {
+    const onError = vi.fn()
+    const { sources, player, onSpeaking } = setup(onError)
+    player.say('stuck')
+    player.say('next')
+    await flush()
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(sources[0].stop).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sources[0].stop).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('stuck')
+    expect(sources).toHaveLength(2)
+    expect(sources[1].start).toHaveBeenCalledTimes(1)
+
+    sources[1].onended!()
+    await flush()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(onSpeaking).toHaveBeenLastCalledWith(false)
+  })
+
+  it('should not stop or report a playback that ended in time', async () => {
+    const onError = vi.fn()
+    const { sources, player } = setup(onError)
+    player.say('one')
+    await flush()
+    sources[0].onended!()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sources[0].stop).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
   })
 
   it('should clear the queue and stop the current source on stop', async () => {
