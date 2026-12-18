@@ -424,3 +424,65 @@ func errorOf(t *testing.T, body []byte) string {
 	}
 	return out.Error
 }
+
+func TestOnTerminalExit_ForgetsTheCoordinatorTab(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	id := fake.createdID[0]
+	fake.infos = nil // the terminal has left the list
+	ch := listenHub(s.hub)
+
+	s.onTerminalExit(id)
+
+	got, _ := s.flows.Get(f.ID)
+	if got.Coordinator == nil || got.Coordinator.TerminalID != "" || got.Coordinator.Label != "" || got.Coordinator.StartedAt == "" {
+		t.Errorf("coordinator = %+v, want the tab forgotten and the start kept", got.Coordinator)
+	}
+	if h := lastHistory(*got); h != "Koordinátor skončil: záložka „Koordinátor“ sa zavrela." {
+		t.Errorf("last history = %q", h)
+	}
+	updated := false
+	for _, m := range drainHub(ch) {
+		updated = updated || m.Type == "flow_updated"
+	}
+	if !updated {
+		t.Error("no flow_updated broadcast")
+	}
+	// The card offers the start again, and the route starts a new one.
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/coordinator", ""); w.Code != http.StatusCreated {
+		t.Errorf("restart = %d %s, want 201", w.Code, w.Body.String())
+	}
+}
+
+func TestOnTerminalExit_LeadTerminalChangesNoFlow(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	before, _ := s.flows.Get(f.ID)
+	fake.infos = append(fake.infos, terminal.Info{ID: "lead-1", Kind: terminal.KindLead, Label: "Vedenie"})
+
+	s.onTerminalExit("lead-1")
+
+	got, _ := s.flows.Get(f.ID)
+	if got.UpdatedAt != before.UpdatedAt || len(got.History) != len(before.History) || got.Coordinator.Label != "Koordinátor" {
+		t.Errorf("flow changed on a lead exit: coordinator %+v, history %d → %d", got.Coordinator, len(before.History), len(got.History))
+	}
+}
+
+func TestOnTerminalExit_ClosedFlowUnchanged(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/close", ""); w.Code != http.StatusOK {
+		t.Fatalf("close = %d %s", w.Code, w.Body.String())
+	}
+	before, _ := s.flows.Get(f.ID)
+
+	s.onTerminalExit(fake.createdID[0])
+
+	got, _ := s.flows.Get(f.ID)
+	if got.UpdatedAt != before.UpdatedAt || len(got.History) != len(before.History) || got.Coordinator.Label != "Koordinátor" {
+		t.Errorf("closed flow changed: coordinator %+v, history %d → %d", got.Coordinator, len(before.History), len(got.History))
+	}
+}

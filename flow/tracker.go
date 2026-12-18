@@ -63,6 +63,8 @@ type Tracker struct {
 }
 
 const (
+	// maxRunningFlows bounds how many running flows CoordinatorExited looks through.
+	maxRunningFlows = 1000
 	// preFlowTTL is how long remembered pre-flow work stays valid.
 	preFlowTTL = 12 * time.Hour
 	// maxPreFlows caps how many sessions the pre-flow memory holds.
@@ -263,6 +265,38 @@ func (t *Tracker) SetCoordinator(id string, c CoordinatorInfo) (*Flow, error) {
 	}
 	t.publish(f, false)
 	return f, nil
+}
+
+// CoordinatorExited forgets the coordinator tab of the running flow whose coordinator ran in
+// terminalID, which has gone, so the flow can start another. It returns that flow, or nil when
+// no running flow had its coordinator there.
+func (t *Tracker) CoordinatorExited(terminalID string) (*Flow, error) {
+	if terminalID == "" {
+		return nil, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rows, err := t.store.ListFlows("running", maxRunningFlows)
+	if err != nil {
+		return nil, fmt.Errorf("coordinator exited: %w", err)
+	}
+	for _, r := range rows {
+		f, err := decodeRow(r)
+		if err != nil {
+			return nil, fmt.Errorf("coordinator exited: %w", err)
+		}
+		if f.Coordinator == nil || f.Coordinator.TerminalID != terminalID {
+			continue
+		}
+		at := t.stamp()
+		f.CoordinatorExited(at)
+		if err := t.save(f, at); err != nil {
+			return nil, fmt.Errorf("coordinator exited: %w", err)
+		}
+		t.publish(f, false)
+		return f, nil
+	}
+	return nil, nil
 }
 
 // SetWorktree records the worktree the coordinator prepared for a running flow: dir must be

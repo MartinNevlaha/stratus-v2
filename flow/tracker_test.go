@@ -1488,3 +1488,57 @@ func TestTrackerSetWorktree_Validates(t *testing.T) {
 		t.Errorf("unknown flow err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestTrackerCoordinatorExited_ForgetsTheTab(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := mustStart(t, tr, "Koniec záložky", "s1", "plan", "implement")
+	if _, err := tr.SetCoordinator(f.ID, CoordinatorInfo{TerminalID: "c1", Label: "Koordinátor 2", SessionID: "sess-c"}); err != nil {
+		t.Fatal(err)
+	}
+	before := storedFlow(t, s, f.ID)
+	notes := notified.Load()
+
+	got, err := tr.CoordinatorExited("c1")
+	if err != nil || got == nil || got.ID != f.ID {
+		t.Fatalf("CoordinatorExited(c1) = %+v, %v; want the flow", got, err)
+	}
+	st := storedFlow(t, s, f.ID)
+	c := st.Coordinator
+	if c.TerminalID != "" || c.Label != "" || c.SessionID != "sess-c" || c.StartedAt != before.Coordinator.StartedAt {
+		t.Errorf("coordinator = %+v, want the tab forgotten and the rest kept", c)
+	}
+	if last := st.History[len(st.History)-1]; last.By != "stratus" || last.Change != "Koordinátor skončil: záložka „Koordinátor 2“ sa zavrela." {
+		t.Errorf("history = %+v", last)
+	}
+	if notified.Load() != notes+1 {
+		t.Errorf("notified %d times, want %d", notified.Load(), notes+1)
+	}
+}
+
+func TestTrackerCoordinatorExited_OtherTerminalOrEndedFlowChangesNothing(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Bez zmeny", "s1", "plan", "implement")
+	if _, err := tr.SetCoordinator(f.ID, CoordinatorInfo{TerminalID: "c1", Label: "Koordinátor"}); err != nil {
+		t.Fatal(err)
+	}
+	saves := s.saveCount()
+	if got, err := tr.CoordinatorExited("lead-1"); got != nil || err != nil {
+		t.Errorf("CoordinatorExited(lead-1) = %+v, %v; want nil", got, err)
+	}
+	if s.saveCount() != saves {
+		t.Errorf("another terminal's exit saved: saves = %d, want %d", s.saveCount(), saves)
+	}
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	saves = s.saveCount()
+	if got, err := tr.CoordinatorExited("c1"); got != nil || err != nil {
+		t.Errorf("CoordinatorExited(c1) on an ended flow = %+v, %v; want nil", got, err)
+	}
+	if s.saveCount() != saves {
+		t.Errorf("saves = %d, want %d", s.saveCount(), saves)
+	}
+	if st := storedFlow(t, s, f.ID); st.Coordinator.Label != "Koordinátor" {
+		t.Errorf("ended flow coordinator = %+v, want it unchanged", st.Coordinator)
+	}
+}

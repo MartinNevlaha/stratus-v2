@@ -481,6 +481,16 @@ func (f *Flow) SetCoordinator(c CoordinatorInfo, at string) {
 	f.UpdatedAt = at
 }
 
+// CoordinatorExited forgets the tab of the coordinator, whose terminal has gone, and notes it.
+// Its start, session, nudges and error stay.
+func (f *Flow) CoordinatorExited(at string) {
+	label := f.Coordinator.Label
+	f.Coordinator.TerminalID, f.Coordinator.Label = "", ""
+	f.History = append(f.History, HistoryEntry{At: at, By: "stratus",
+		Change: "Koordinátor skončil: záložka „" + label + "“ sa zavrela."})
+	f.UpdatedAt = at
+}
+
 // SetWorktree records the checkout the coordinator prepared for the flow.
 func (f *Flow) SetWorktree(dir, branch, at string) {
 	f.Worktree, f.Branch = dir, branch

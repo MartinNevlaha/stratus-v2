@@ -354,8 +354,9 @@ func (s *Server) handleTerminalPreflight(w http.ResponseWriter, r *http.Request)
 	json200(w, map[string]any{"warnings": warnings, "next_lead_name": s.leadName(label)})
 }
 
-// onTerminalExit ends the sessions of a terminal that has gone and tells the dashboards. It is
-// idempotent: a repeated call finds no sessions left.
+// onTerminalExit ends the sessions of a terminal that has gone, forgets it as a flow's
+// coordinator tab and tells the dashboards. It is idempotent: a repeated call finds no
+// sessions and no coordinator left.
 func (s *Server) onTerminalExit(id string) {
 	ended, err := s.db.EndTerminalSessions(id)
 	if err != nil {
@@ -369,6 +370,12 @@ func (s *Server) onTerminalExit(id string) {
 	}
 	if s.waits != nil {
 		s.waits.CloseTerminal(id) // waits whose session row is already gone
+	}
+	if s.flows != nil {
+		// A flow whose coordinator ran here forgets the tab, so its card offers a new start.
+		if _, err := s.flows.CoordinatorExited(id); err != nil {
+			log.Printf("terminals: forget the coordinator of %s: %v", id, err)
+		}
 	}
 	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
 }
