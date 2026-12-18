@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/roles"
@@ -267,8 +268,15 @@ func (s *Server) attachCoordinatorSession(in sessionEventInput) {
 	}
 }
 
+// coordinatorWaitLimit is how long an agent of the coordinator may show no activity and still
+// count as running for the nudge. An agent whose stop was never reported (stopped, the server
+// restarted) would otherwise hold back reminders for the rest of the session; the limit is
+// longer than staleAgentAfter because one long command of an agent reports nothing while it runs.
+const coordinatorWaitLimit = time.Hour
+
 // handleNudgeCoordinator answers a stopping coordinator session whether to carry on, and why.
-// Only the flow's coordinator session is nudged.
+// Only the flow's coordinator session is nudged, and not while an agent it started still runs:
+// it stops to wait for that agent's result, which wakes it again.
 func (s *Server) handleNudgeCoordinator(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SessionID string `json:"session_id"`
@@ -293,6 +301,19 @@ func (s *Server) handleNudgeCoordinator(w http.ResponseWriter, r *http.Request) 
 	if f.Coordinator != nil && f.Coordinator.SessionID != "" && f.Coordinator.SessionID != in.SessionID {
 		json200(w, map[string]any{"nudge": false, "reason": ""})
 		return
+	}
+	agents, err := s.db.ListWorkflowAgents(id)
+	if err != nil {
+		log.Printf("nudge coordinator: list agents of flow %s: %v", id, err)
+		jsonErr(w, http.StatusInternalServerError, "list agents failed")
+		return
+	}
+	for _, a := range agents {
+		last, err := time.Parse("2006-01-02T15:04:05.000Z", a.LastActivity)
+		if a.Status == "running" && a.SessionID == in.SessionID && err == nil && time.Since(last) <= coordinatorWaitLimit {
+			json200(w, map[string]any{"nudge": false, "reason": ""})
+			return
+		}
 	}
 	reason, ok, err := s.flows.Nudge(id)
 	if err != nil {
