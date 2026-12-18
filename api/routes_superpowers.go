@@ -45,7 +45,8 @@ type superpowersInstall struct {
 	GitCommitSha      string `json:"git_commit_sha"`
 	MarketplaceOffers string `json:"marketplace_offers"`
 	MarketplaceBehind bool   `json:"marketplace_behind"`
-	// Enabled is what the settings file of the install's scope says in enabledPlugins.
+	// Enabled is the install's enabledPlugins value: the user settings' for a user install, the
+	// one its own project's sessions see (local over project over user) for a project or local one.
 	Enabled bool `json:"enabled"`
 }
 
@@ -156,18 +157,6 @@ func marketplaceSuperpowers(home, mkt string) (version, sha string) {
 	return "", ""
 }
 
-// installSettingsPath is the Claude Code settings file that enables or disables an install.
-func installSettingsPath(home string, in superpowersInstall) string {
-	switch in.Scope {
-	case "project":
-		return filepath.Join(in.ProjectPath, ".claude", "settings.json")
-	case "local":
-		return filepath.Join(in.ProjectPath, ".claude", "settings.local.json")
-	default:
-		return filepath.Join(home, ".claude", "settings.json")
-	}
-}
-
 // pluginSetting returns the enabledPlugins value of key in the settings file at path and whether
 // the file sets one. Anything but true counts as disabled.
 func pluginSetting(path, key string) (enabled, set bool) {
@@ -189,29 +178,33 @@ func pluginSetting(path, key string) (enabled, set bool) {
 	return ok && string(v) == "true", ok
 }
 
-// superpowersEnabledIn tells whether a session in root loads one of the installs: an install that
-// applies to root (user scope, or root's own project or local install) whose key the settings
-// enable, local settings over the project's over the user's.
-func superpowersEnabledIn(home, root string, installs []superpowersInstall) bool {
+// keyEnabledIn tells whether the settings a session in root sees enable key: local settings over
+// the project's over the user's; no setting means disabled.
+func keyEnabledIn(home, root, key string) bool {
 	if root == "" {
 		return false
 	}
-	paths := []string{
+	for _, path := range []string{
 		filepath.Join(root, ".claude", "settings.local.json"),
 		filepath.Join(root, ".claude", "settings.json"),
 		filepath.Join(home, ".claude", "settings.json"),
+	} {
+		if enabled, set := pluginSetting(path, key); set {
+			return enabled
+		}
 	}
+	return false
+}
+
+// superpowersEnabledIn tells whether a session in root loads one of the installs: an install that
+// applies to root (user scope, or root's own project or local install) whose key is enabled there.
+func superpowersEnabledIn(home, root string, installs []superpowersInstall) bool {
 	for _, in := range installs {
 		if in.Scope != "user" && filepath.Clean(in.ProjectPath) != filepath.Clean(root) {
 			continue
 		}
-		for _, path := range paths {
-			if enabled, set := pluginSetting(path, superpowersPluginKey+in.Marketplace); set {
-				if enabled {
-					return true
-				}
-				break
-			}
+		if keyEnabledIn(home, root, superpowersPluginKey+in.Marketplace) {
+			return true
 		}
 	}
 	return false
@@ -311,7 +304,11 @@ func (s *Server) handleSuperpowers(w http.ResponseWriter, r *http.Request) {
 				in.MarketplaceOffers = "commit " + m.Sha[:7]
 			}
 		}
-		in.Enabled, _ = pluginSetting(installSettingsPath(s.userHome, *in), superpowersPluginKey+in.Marketplace)
+		if in.Scope == "user" {
+			in.Enabled, _ = pluginSetting(filepath.Join(s.userHome, ".claude", "settings.json"), superpowersPluginKey+in.Marketplace)
+		} else {
+			in.Enabled = keyEnabledIn(s.userHome, in.ProjectPath, superpowersPluginKey+in.Marketplace)
+		}
 	}
 	st.UpdateAvailable = semverGT(latest, highest)
 	if s.cfg != nil {

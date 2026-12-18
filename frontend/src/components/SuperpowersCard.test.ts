@@ -217,3 +217,14 @@ it('should not warn when Superpowers is enabled in this project', async () => {
     expect(target.textContent).not.toContain('flow ich nemôže použiť')
   } finally { await cleanup() }
 })
+
+it('should name the project settings when they turn on Superpowers off', async () => {
+  getSuperpowers.mockResolvedValue(status({ installed: [install], enabled_here: false }))
+  const { target, cleanup } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('flow ich nemôže použiť'))
+    const note = [...target.querySelectorAll('.note')].find((n) => n.textContent?.includes('flow ich nemôže použiť'))
+    expect(note?.textContent).toContain('Vypína ich enabledPlugins v .claude/settings.json alebo .claude/settings.local.json tohto projektu.')
+    expect(note?.querySelectorAll('code').length).toBe(0)
+  } finally { await cleanup() }
+})

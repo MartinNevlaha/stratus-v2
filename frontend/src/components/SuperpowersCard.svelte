@@ -125,7 +125,9 @@
     {#if status.installed.length > 0 && !status.enabled_here}
       <div class="note warn" role="status">
         V tomto projekte sú Superpowers vypnuté, flow ich nemôže použiť.
-        {#if userInstall}
+        {#if userInstall?.enabled}
+          Vypína ich enabledPlugins v .claude/settings.json alebo .claude/settings.local.json tohto projektu.
+        {:else if userInstall}
           Zapni ich príkazom <code>claude plugin enable superpowers@{userInstall.marketplace} --scope user</code>.
         {:else}
           Pridaj marketplace príkazom <code>{MARKETPLACE_ADD}</code> a nainštaluj ich príkazom <code>{INSTALL}</code>.

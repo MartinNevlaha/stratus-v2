@@ -639,9 +639,9 @@ func TestSuperpowersStatus_EnabledState(t *testing.T) {
 	}{
 		{"enabled only in its project", `{}`, `{` + key + `: true}`, "", "/home/me/stratus-v2", false, true, true},
 		{"enabled only in another project", `{}`, `{` + key + `: true}`, "", "/home/me/other", false, true, false},
-		{"enabled for the user", `{` + key + `: true}`, "", "", "/home/me/other", true, false, true},
+		{"enabled for the user", `{` + key + `: true}`, "", "", "/home/me/other", true, true, true},
 		{"the project turns the user's off", `{` + key + `: true}`, `{` + key + `: false}`, "", "/home/me/stratus-v2", true, false, false},
-		{"local settings win over the project", `{}`, `{` + key + `: true}`, `{` + key + `: false}`, "/home/me/stratus-v2", false, true, false},
+		{"local settings win over the project", `{}`, `{` + key + `: true}`, `{` + key + `: false}`, "/home/me/stratus-v2", false, false, false},
 		{"no settings at all", "", "", "", "/home/me/stratus-v2", false, false, false},
 	}
 	for _, c := range cases {
