@@ -43,11 +43,6 @@ describe('routeSentence', () => {
     expect(routeSentence({ ...base, text: 'áno', waits })).toEqual({ kind: 'hold', reason: 'permission' })
   })
 
-  it('should hold while a release wait of the session is open', () => {
-    const waits = [wait({ kind: 'release' })]
-    expect(routeSentence({ ...base, text: 'áno', waits })).toEqual({ kind: 'hold', reason: 'permission' })
-  })
-
   it('should hold a sentence while a question wait is not held', () => {
     const waits = [wait({ state: 'terminal', questions: [q('Pokračovať?', ['Áno', 'Nie'])] })]
     expect(routeSentence({ ...base, text: 'áno', waits })).toEqual({ kind: 'hold', reason: 'permission' })

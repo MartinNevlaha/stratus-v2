@@ -167,7 +167,8 @@ it('should render the block counts of the last 30 days', async () => {
   const { target, cleanup } = await render()
   try {
     expect(target.textContent).toContain('Blokovania za 30 dní')
-    expect(target.textContent).toContain('Pravidlo 2 (zápisy rolí): 3 · Model a stupeň agenta: 1 · Pravidlo 3 (push a nasadenie): 0')
+    expect(target.textContent).toContain('Pravidlo 2 (zápisy rolí): 3 · Model a stupeň agenta: 1')
+    expect(target.textContent).not.toContain('Pravidlo 3')
   } finally { await cleanup() }
 })
 

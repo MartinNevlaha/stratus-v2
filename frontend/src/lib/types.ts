@@ -205,13 +205,6 @@ export interface FlowCoordinator {
   nudges?: number
 }
 
-// What rule 3 asks the user about.
-export type ReleaseKind = 'push' | 'merge-main' | 'pr-merge' | 'deploy'
-
-export interface FlowGrant {
-  at: string
-  by: string
-}
 
 export interface Flow {
   id: string
@@ -232,7 +225,6 @@ export interface Flow {
   worktree?: string
   approval?: FlowApproval
   coordinator?: FlowCoordinator
-  release_grants?: Partial<Record<ReleaseKind, FlowGrant>>
   tasks: FlowTask[]
   rulings: string[]
   warnings: string[]
@@ -254,11 +246,10 @@ export interface WaitQuestion {
   multiSelect: boolean
 }
 
-// Something Claude waits for: a question held for the window, a permission request, or a
-// release command held for the user's decision (rule 3).
+// Something Claude waits for: a question held for the window or a permission request.
 export interface Wait {
   id: string
-  kind: 'question' | 'permission' | 'release'
+  kind: 'question' | 'permission'
   session_id: string
   agent_id?: string
   terminal_id?: string
@@ -269,12 +260,6 @@ export interface Wait {
   state: 'held' | 'terminal'
   created_at: string
   questions?: WaitQuestion[]
-  // A permission request for a release command: its kind. A release wait: the kind a flow decision grants.
-  release_kind?: ReleaseKind
-  release_kinds?: ReleaseKind[] // a release wait: every kind of its command
-  command?: string // a release wait: the held command, cut at 64 KiB
-  command_truncated?: boolean // a release wait: the command was cut and ends with „… (skrátené)“
-  release_segments?: string[] // a release wait: the parts of the command that release
 }
 
 export interface DashboardState {

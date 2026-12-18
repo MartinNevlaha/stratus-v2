@@ -1,7 +1,7 @@
 <script lang="ts">
   import { closeFlow, setTaskDifficulty, startCoordinator } from '$lib/api'
   import { messageOf } from '$lib/apiMessage'
-  import { DIFFICULTY_LABELS, STEP_LABELS, grantedLabels, stepClass, taskProgress } from '$lib/flow'
+  import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
   import { listTerminals } from '$lib/terminals'
   import { wsClient } from '$lib/ws'
@@ -29,7 +29,6 @@
   let approved = $derived(!!flow.approval && !flow.approval.stale)
   let editable = $derived(flow.status === 'running' && !approved)
   let waiting = $derived(!!flow.plan_rel && !approved)
-  let granted = $derived(grantedLabels(flow))
   // The ids of the live terminals, null until known. The recorded coordinator terminal may have
   // ended while no server watched it (the window before its tab was recorded).
   let liveTerminals = $state<string[] | null>(null)
@@ -181,10 +180,6 @@
       <div><button class="start-coordinator" onclick={handleStartCoordinator} disabled={starting}>Spustiť Koordinátora</button></div>
     {/if}
 
-    {#if granted.length}
-      <div class="grant">Povolené do konca flow: {granted.join(', ')}</div>
-    {/if}
-
     {#if flow.branch}
       <div class="paths">Vetva {flow.branch}{flow.worktree ? ` · ${flow.worktree}` : ''}</div>
     {/if}
@@ -247,7 +242,6 @@
   .difficulty-note, .difficulty-reason { font-size: 11px; color: #8b949e; }
   .approval { font-size: 12px; color: #3fb950; }
   .approval.waiting { color: #d29922; }
-  .grant { font-size: 12px; color: #d29922; }
   .coordinator { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #c9d1d9; }
   .coordinator.failed { color: #d29922; }
   .link { background: none; border: none; color: #58a6ff; cursor: pointer; font-size: 12px; padding: 0; }
