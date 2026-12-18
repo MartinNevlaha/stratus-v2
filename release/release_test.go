@@ -198,6 +198,56 @@ func TestDetect_MergeMainFromAnotherCheckout(t *testing.T) {
 	}
 }
 
+func TestDetectAll_SubshellAndCdDash(t *testing.T) {
+	mergesIntoMain := func(cmd string, branchOf BranchOf) bool {
+		for _, k := range DetectAll(cmd, branchOf, nil) {
+			if k == MergeMain {
+				return true
+			}
+		}
+		return false
+	}
+	// The command runs on main; /feat is a feature checkout.
+	onMain := at(map[string]string{".": "main", "/feat": "feature"})
+	for cmd, want := range map[string]bool{
+		"(cd /feat && git status) && git merge feature": true,
+		"cd /feat && cd - && git merge feature":         true,
+		"x=$(cd /feat && pwd) && git merge feature":     true,
+		"cd /feat && cd && git merge feature":           true,
+		`cd /feat && cd "$OLDPWD" && git merge feature`: true,
+		"cd /feat | true; git merge feature":            true,
+		"cd /feat & git merge feature":                  true,
+		"pushd /feat && popd && git merge feature":      true,
+		"cd /feat && git merge x":                       false,
+		"(cd /feat && git merge x)":                     true, // a subshell ran: any main directory counts
+	} {
+		if got := mergesIntoMain(cmd, onMain); got != want {
+			t.Errorf("on main: DetectAll(%q) has merge-main = %v, want %v", cmd, got, want)
+		}
+	}
+	// The command runs on a feature branch; /src/main and ~/main are the main checkout.
+	onFeature := at(map[string]string{".": "feature", "/feat": "feature", "/src/main": "main", "~/main": "main", "../main": "main"})
+	for cmd, want := range map[string]bool{
+		`git checkout main && git -C "$PWD" merge feature`:         true,
+		`git checkout main && git -C "${PWD}" merge feature`:       true,
+		`git -C "$X" checkout main && git merge feature`:           true,
+		`cd "$HOME/main" && git merge feature`:                     true,
+		`git -C "${PWD}/../main" merge feature`:                    true,
+		"pushd /src/main && git merge feature":                     true,
+		"(cd /src/main && git status) && git merge x":              true, // conservative: a tracked directory is on main
+		"(cd /feat && git status) && git merge x":                  false,
+		`cd "$OTHER" && git merge x`:                               false,
+		"git checkout main && git checkout feature && git merge x": false,
+	} {
+		if got := mergesIntoMain(cmd, onFeature); got != want {
+			t.Errorf("on feature: DetectAll(%q) has merge-main = %v, want %v", cmd, got, want)
+		}
+	}
+	if got := Segments("(cd /feat && git status) && git merge feature", onMain, nil); !reflect.DeepEqual(got, []string{"git merge feature"}) {
+		t.Errorf("Segments = %q, want only the merge", got)
+	}
+}
+
 func TestDetect_TimeWithOptions(t *testing.T) {
 	for _, cmd := range []string{"time -p git push", "time -p -- git push"} {
 		if kind, _ := Detect(cmd, on("feature"), nil); kind != Push {
@@ -227,7 +277,7 @@ func TestDirect_GitGhOrDeployItself(t *testing.T) {
 	for _, seg := range []string{
 		"git push origin main", "git push --force-with-lease origin HEAD", "git -C ../x push",
 		"gh pr merge 3 --squash", "gh -R o/r pr merge 3", "git merge --no-ff feature",
-		"make release VERSION=1", "./deploy.sh prod", `git push origin "main"`,
+		"make release", "make release -j4", "./deploy.sh prod", `git push origin "main"`,
 	} {
 		if !Direct(seg, deploy) {
 			t.Errorf("Direct(%q) = false, want true", seg)
@@ -240,6 +290,10 @@ func TestDirect_GitGhOrDeployItself(t *testing.T) {
 		"git -c core.sshCommand=x push", "git --config-env=core.sshCommand=E push", "git --config-env core.sshCommand=E push",
 		"git --exec-path=/tmp/x push", "git push --receive-pack=x origin", "git push --receive-pack x origin",
 		"git push --exec=x origin", "git push --upload-pack=x", "git push --rec=x origin", `git push "--receive-pack=x" origin`,
+		"make release VERSION=1", "make release -f x.mk", "make release -fx.mk", "make release -sf x.mk",
+		"make release --file=x.mk", "make release --makefile x.mk", "make release --makef x.mk", "make release -C /tmp",
+		"make release --directory=/tmp", "make release --dir /tmp", "make release --eval 'x: ; touch y'",
+		"make release -E 'x: ; touch y'", "make release SHELL=/tmp/sh", "make release X!=id", "./deploy.sh --env=prod",
 		"echo hi", "",
 	} {
 		if Direct(seg, deploy) {

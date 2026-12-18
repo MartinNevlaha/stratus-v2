@@ -83,8 +83,21 @@ func releaseEnv(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("CLAUDE_PROJECT_DIR", dir)
+	t.Setenv("STRATUS_PROJECT_ROOT", "")
 	t.Setenv("STRATUS_PORT", "1")
 	return dir
+}
+
+// writeDeployEntries writes a .stratus.json with these release.deploy_commands into dir.
+func writeDeployEntries(t *testing.T, dir string, entries ...string) {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"release": map[string]any{"deploy_commands": entries}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".stratus.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func bashEvent(eventName, command, cwd string) HookEvent {
@@ -549,5 +562,118 @@ func TestReleaseGuard_ErrorStatusNamesServerError(t *testing.T) {
 	want := "Stratus server neodpovedá, preto push čaká. Spusti server (stratus serve) a príkaz zopakuj. (load flow failed)"
 	if got.Continue || got.Reason != want {
 		t.Fatalf("decision = %+v, want a block with the server-down text and the error", got)
+	}
+}
+
+func TestDeployEntries_FromProjectRootEnv(t *testing.T) {
+	releaseEnv(t)
+	// A coordinator works in a worktree nested in the project root, with no .stratus.json of
+	// its own; CLAUDE_PROJECT_DIR is the worktree.
+	root := t.TempDir()
+	worktree := filepath.Join(root, ".stratus", "worktrees", "f1")
+	if err := os.MkdirAll(filepath.Join(worktree, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeDeployEntries(t, root, "make release")
+	elsewhere := t.TempDir()
+	writeDeployEntries(t, elsewhere, "./other-deploy.sh")
+	t.Setenv("CLAUDE_PROJECT_DIR", worktree)
+
+	t.Setenv("STRATUS_PROJECT_ROOT", root)
+	for _, cwd := range []string{worktree, filepath.Join(worktree, "web"), elsewhere} {
+		if got := deployEntries(cwd); !reflect.DeepEqual(got, []string{"make release"}) {
+			t.Errorf("STRATUS_PROJECT_ROOT set, cwd %s: entries = %v, want the project root's", cwd, got)
+		}
+	}
+	srv, calls := releaseServer(t, `{"decision":"ask","reason":"r"}`, "")
+	releaseGuard(bashEvent("PreToolUse", "make release VERSION=1.2.3", worktree), srv.URL, "t1", &http.Client{})
+	if got := calls.checkedKinds(); !reflect.DeepEqual(got, []string{"deploy"}) {
+		t.Errorf("deploy from the coordinator's worktree: checked kinds = %v, want deploy", got)
+	}
+
+	// Without it: the nearest .stratus.json up from cwd, then CLAUDE_PROJECT_DIR's.
+	t.Setenv("STRATUS_PROJECT_ROOT", "")
+	t.Setenv("CLAUDE_PROJECT_DIR", elsewhere)
+	if got := deployEntries(filepath.Join(worktree, "web")); !reflect.DeepEqual(got, []string{"make release"}) {
+		t.Errorf("nested in the project: entries = %v, want the nearest .stratus.json's", got)
+	}
+	if got := deployEntries(t.TempDir()); !reflect.DeepEqual(got, []string{"./other-deploy.sh"}) {
+		t.Errorf("no .stratus.json up from cwd: entries = %v, want CLAUDE_PROJECT_DIR's", got)
+	}
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
+	if got := deployEntries(t.TempDir()); got != nil {
+		t.Errorf("no .stratus.json anywhere: entries = %v, want none", got)
+	}
+}
+
+func TestReleaseGuard_GrantRejectsRedirect(t *testing.T) {
+	dir := releaseEnv(t)
+	srv, calls := releaseServer(t, `{"decision":"allow","reason":"","wait_id":""}`, "")
+
+	for _, command := range []string{
+		"git push origin main > ~/.bashrc",
+		"git push origin main >> ~/.bashrc",
+		"git push origin main>~/.bashrc",
+		"git push origin main 2> err.log",
+		"git push origin main &> out.log",
+		"git push origin main < input",
+		"git push origin main <<< x",
+		"git push origin main > /dev/null/../../tmp/x",
+		"gh pr merge 3 > notes.md",
+	} {
+		calls.checked = nil
+		got := releaseGuard(bashEvent("PreToolUse", command, dir), srv.URL, "t1", &http.Client{})
+		if !got.Continue || got.PreToolUse != nil {
+			t.Errorf("%q with a grant: decision = %+v (%+v), want a plain continue", command, got, got.PreToolUse)
+		}
+		if kinds := calls.checkedKinds(); len(kinds) != 1 {
+			t.Errorf("%q: checked kinds = %v, want the release checked", command, kinds)
+		}
+	}
+	for _, command := range []string{
+		"git push origin main 2>&1",
+		"git push origin main >/dev/null",
+		"git push origin main 2>/dev/null",
+		"git push origin main > /dev/null 2>&1",
+		"gh pr merge 3 2>&1",
+	} {
+		got := releaseGuard(bashEvent("PreToolUse", command, dir), srv.URL, "t1", &http.Client{})
+		if got.PreToolUse == nil || got.PreToolUse.PermissionDecision != "allow" {
+			t.Errorf("%q with a grant: decision = %+v (%+v), want allow", command, got, got.PreToolUse)
+		}
+	}
+}
+
+func TestReleaseGuard_DeployGrantRejectsFileArgs(t *testing.T) {
+	dir := releaseEnv(t)
+	writeDeployEntries(t, dir, "make release")
+	srv, calls := releaseServer(t, `{"decision":"allow","reason":"","wait_id":""}`, "")
+
+	for _, command := range []string{
+		"make release -f x.mk",
+		"make release -fx.mk",
+		"make release --file=x.mk",
+		"make release --makefile x.mk",
+		"make release -C /tmp/other",
+		"make release --directory=/tmp/other",
+		"make release --eval 'x: ; touch y'",
+		"make release -E 'x: ; touch y'",
+		"make release SHELL=/tmp/sh",
+		"make release VERSION=1.2.3",
+	} {
+		calls.checked = nil
+		got := releaseGuard(bashEvent("PreToolUse", command, dir), srv.URL, "t1", &http.Client{})
+		if !got.Continue || got.PreToolUse != nil {
+			t.Errorf("%q with a deploy grant: decision = %+v (%+v), want a plain continue", command, got, got.PreToolUse)
+		}
+		if kinds := calls.checkedKinds(); !reflect.DeepEqual(kinds, []string{"deploy"}) {
+			t.Errorf("%q: checked kinds = %v, want deploy", command, kinds)
+		}
+	}
+	for _, command := range []string{"make release", "make release -j4"} {
+		got := releaseGuard(bashEvent("PreToolUse", command, dir), srv.URL, "t1", &http.Client{})
+		if got.PreToolUse == nil || got.PreToolUse.PermissionDecision != "allow" {
+			t.Errorf("%q with a deploy grant: decision = %+v (%+v), want allow", command, got, got.PreToolUse)
+		}
 	}
 }

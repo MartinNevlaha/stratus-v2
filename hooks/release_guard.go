@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -49,7 +50,7 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 	if cwd == "" {
 		cwd = mustGetwd()
 	}
-	branchOf, deploy := BranchResolver(cwd), deployCommands(event)
+	branchOf, deploy := BranchResolver(cwd), deployEntries(cwd)
 	kinds := release.DetectAll(command, branchOf, deploy)
 	if len(kinds) == 0 {
 		return allow
@@ -124,10 +125,14 @@ func releaseGuard(event HookEvent, base, terminalID string, client *http.Client)
 	return blockAudited(event, "release_guard", down, nil)
 }
 
+// stderrToStdoutRe matches 2>&1, which sends errors where the output goes and opens no file.
+var stderrToStdoutRe = regexp.MustCompile(`2>&1(\s|$)`)
+
 // wholeReleaseCommand reports whether the release segment is the whole command and runs
 // nothing else: git, gh or the deploy entry itself (release.Direct: no wrapper, no leading
-// assignment, no git option that runs a command), no command substitution ($(…), `…`) and
-// no process substitution (<(…), >(…)).
+// assignment, no git option that runs a command, no deploy argument that changes what the
+// entry runs), no command substitution ($(…), `…`), no process substitution (<(…), >(…)) and no
+// redirect that reads or writes a file (2>&1 and output discarded into /dev/null stay).
 func wholeReleaseCommand(segment, command string, deploy []string) bool {
 	if segment != strings.TrimSpace(command) || !release.Direct(segment, deploy) {
 		return false
@@ -137,7 +142,8 @@ func wholeReleaseCommand(segment, command string, deploy []string) bool {
 			return false
 		}
 	}
-	return true
+	rest := devNullRe.ReplaceAllString(stderrToStdoutRe.ReplaceAllString(segment, " "), " ")
+	return !strings.ContainsAny(rest, "<>")
 }
 
 // recordRelease notes a release command that ran in the session's flow. Best effort.
@@ -152,14 +158,22 @@ func recordRelease(event HookEvent, base string, client *http.Client, kind relea
 	}
 }
 
-// deployCommands reads release.deploy_commands from .stratus.json in the project root
-// (CLAUDE_PROJECT_DIR, else the event's cwd); none when the file cannot be read.
-func deployCommands(event HookEvent) []string {
-	root := os.Getenv("CLAUDE_PROJECT_DIR")
-	if root == "" {
-		root = event.Cwd
+// deployEntries reads release.deploy_commands from the project's .stratus.json: the one in
+// STRATUS_PROJECT_ROOT when that is set (a coordinator's worktree has none of its own), else
+// the nearest one up from cwd, else the one in CLAUDE_PROJECT_DIR; none when it cannot be
+// read.
+func deployEntries(cwd string) []string {
+	file := ""
+	if root := os.Getenv("STRATUS_PROJECT_ROOT"); root != "" {
+		file = filepath.Join(root, ".stratus.json")
+	} else if file = nearestStratusJSON(cwd); file == "" {
+		root := os.Getenv("CLAUDE_PROJECT_DIR")
+		if root == "" {
+			return nil
+		}
+		file = filepath.Join(root, ".stratus.json")
 	}
-	data, err := os.ReadFile(filepath.Join(root, ".stratus.json"))
+	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil
 	}
@@ -172,6 +186,23 @@ func deployCommands(event HookEvent) []string {
 		return nil
 	}
 	return cfg.Release.DeployCommands
+}
+
+// nearestStratusJSON returns the .stratus.json in dir or its nearest parent that has one,
+// or "" when there is none.
+func nearestStratusJSON(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	for dir = filepath.Clean(dir); ; dir = filepath.Dir(dir) {
+		file := filepath.Join(dir, ".stratus.json")
+		if info, err := os.Stat(file); err == nil && !info.IsDir() {
+			return file
+		}
+		if filepath.Dir(dir) == dir {
+			return ""
+		}
+	}
 }
 
 // BranchResolver returns the release.BranchOf of a command that runs in cwd: a ~ path is

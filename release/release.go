@@ -84,38 +84,80 @@ func Segments(command string, branchOf BranchOf, deploy []string) []string {
 }
 
 // eachRelease calls fn with the kind and text of every release segment of command, in
-// order, until fn returns false. A cd carries its directory to the segments after it, and
-// a checkout or switch carries the branch of its directory; git -C names the directory of
-// one git call.
+// order, until fn returns false. A cd or pushd carries its directory to the segments after
+// it, up to the ) that closes its subshell, and a checkout or switch carries the branch of
+// its directory; git -C names the directory of one git call.
+//
+// Once the command goes somewhere it cannot follow (cd alone, cd -, popd, pushd +N, a
+// directory the shell computes, a subshell, a pipeline or a background job), a later
+// merge counts as merge-main when the command's cwd or any directory it named so far is on
+// main, by a checkout of the command or on disk.
 func eachRelease(command string, branchOf BranchOf, deploy []string, fn func(Kind, string) bool) {
 	dir := "."                        // where the next segment runs, as cd named it
-	checkedOut := map[string]string{} // branches the command checked out, by directory
-	onMain := func(d string) bool {
-		b, ok := checkedOut[d]
-		if !ok && branchOf != nil {
-			b = branchOf(d)
+	var outer []string                // the directory to return to at the ) of each open subshell
+	unsure := false                   // the command may run somewhere dir does not name
+	named := []string{"."}            // every directory the command named so far
+	checkedOut := map[string]string{} // branches the command checked out, by resolved directory
+	isMain := func(b string) bool { return b == "main" || b == "master" }
+	onDisk := func(d string) string {
+		if branchOf == nil {
+			return ""
 		}
-		return b == "main" || b == "master"
+		return branchOf(d)
+	}
+	onMain := func(d string) bool {
+		if unsure {
+			for _, n := range named {
+				if isMain(checkedOut[n]) || isMain(onDisk(n)) {
+					return true
+				}
+			}
+			return false
+		}
+		b, ok := checkedOut[d]
+		if !ok {
+			b = onDisk(d)
+		}
+		return isMain(b)
 	}
 	for _, seg := range splitSegments(command) {
+		switch seg {
+		case "(":
+			outer, unsure = append(outer, dir), true
+			continue
+		case ")":
+			if n := len(outer); n > 0 {
+				dir, outer = outer[n-1], outer[:n-1]
+			}
+			unsure = true
+			continue
+		case "|", "&":
+			unsure = true
+			continue
+		}
 		words := tokenize(seg)
 		words = skipLeading(words)
 		if len(words) == 0 {
 			continue
 		}
 		var kind Kind
-		switch path.Base(words[0]) {
-		case "cd":
-			// cd alone, cd - and a directory the shell computes leave the command where it was.
-			if target, ok := firstPositional(words[1:]); ok && !strings.ContainsAny(target, "$`") {
-				dir = joinDir(dir, target)
+		switch name := path.Base(words[0]); name {
+		case "cd", "pushd", "popd":
+			target, ok := firstPositional(words[1:])
+			next, known := resolveDir(dir, target)
+			if !ok || !known || name == "popd" || strings.HasPrefix(target, "+") {
+				unsure = true
+			} else {
+				dir, named = next, append(named, next)
 			}
 		case "git":
 			dirs, sub, args := gitSubcommand(words[1:])
 			gitDir := dir
 			for _, d := range dirs {
-				gitDir = joinDir(gitDir, d)
+				next, known := resolveDir(gitDir, d)
+				gitDir, unsure = next, unsure || !known
 			}
+			named = append(named, gitDir)
 			switch sub {
 			case "push":
 				kind = Push
@@ -156,13 +198,28 @@ func joinDir(base, target string) string {
 	return path.Join(base, target)
 }
 
+// resolveDir is the directory a cd or git -C target names from base, and whether it is
+// known: a leading $PWD or $HOME (also ${PWD}, ${HOME}) is read as base or ~, and any other
+// expansion leaves the directory unknown.
+func resolveDir(base, target string) (string, bool) {
+	for _, v := range [...]struct{ name, dir string }{{"PWD", base}, {"HOME", "~"}} {
+		for _, ref := range []string{"$" + v.name, "${" + v.name + "}"} {
+			if rest, ok := strings.CutPrefix(target, ref); ok && (rest == "" || rest[0] == '/') {
+				return path.Join(v.dir, "."+rest), !strings.ContainsAny(rest, "$`")
+			}
+		}
+	}
+	return joinDir(base, target), !strings.ContainsAny(target, "$`")
+}
+
 // commandOptions are git options that make git run a command the caller chooses.
 var commandOptions = []string{"--config-env", "--exec-path", "--receive-pack", "--upload-pack", "--exec"}
 
 // Direct reports whether a release segment runs git, gh or a deploy entry itself: no
-// wrapper, keyword or assignment before it, and no git option that runs another command
+// wrapper, keyword or assignment before it, no git option that runs another command
 // (-c, --config-env, --exec-path, --receive-pack, --upload-pack, --exec, or a shortened
-// form of one of the long ones).
+// form of one of the long ones), and no deploy argument that changes what the entry runs
+// (see plainDeployArgs).
 func Direct(segment string, deploy []string) bool {
 	words := tokenize(segment)
 	if len(words) == 0 {
@@ -180,11 +237,43 @@ func Direct(segment string, deploy []string) bool {
 		return true
 	}
 	for _, entry := range deploy {
-		if hasWordPrefix(words, strings.Fields(entry)) {
+		fields := strings.Fields(entry)
+		if hasWordPrefix(words, fields) && plainDeployArgs(words[len(fields):]) {
 			return true
 		}
 	}
 	return false
+}
+
+// deployFileOptions are make's long options that pick another makefile, directory or code to
+// run; deployFileShorts are their short forms (-f, -C, -E).
+var deployFileOptions = []string{"--file", "--makefile", "--directory", "--eval"}
+
+const deployFileShorts = "fCE"
+
+// plainDeployArgs reports whether the arguments after a deploy entry leave it running what
+// it names: no word with = (VAR=value, any make assignment, --option=value) and none of
+// -f, --file, --makefile, -C, --directory, --eval or -E (a short one also inside a cluster
+// or with its value attached, a long one also shortened).
+func plainDeployArgs(args []string) bool {
+	for _, a := range args {
+		switch {
+		case strings.Contains(a, "="):
+			return false
+		case strings.HasPrefix(a, "--"):
+			if len(a) < 3 {
+				continue
+			}
+			for _, o := range deployFileOptions {
+				if strings.HasPrefix(o, a) {
+					return false
+				}
+			}
+		case strings.HasPrefix(a, "-") && strings.ContainsAny(a[1:], deployFileShorts):
+			return false
+		}
+	}
+	return true
 }
 
 // carriesCommand reports whether w is one of the commandOptions, whole or shortened, with or
@@ -337,6 +426,8 @@ func hasWordPrefix(words, prefix []string) bool {
 
 // splitSegments splits a shell command at &&, ||, ;, |, a lone &, parentheses and newlines
 // outside quotes. Heredoc bodies and comments are dropped: they are data, not commands.
+// Each parenthesis, pipe and lone & is also a segment of its own ("(", ")", "|", "&"): the
+// commands they enclose or join run in a subshell.
 func splitSegments(cmd string) []string {
 	var segs []string
 	var cur strings.Builder
@@ -379,6 +470,8 @@ func splitSegments(cmd string) []string {
 			flush()
 			if c == '|' && i+1 < len(rs) && rs[i+1] == '|' {
 				i++
+			} else if c != ';' {
+				segs = append(segs, string(c))
 			}
 		case c == '&':
 			prevRedirect := strings.HasSuffix(cur.String(), ">") || strings.HasSuffix(cur.String(), "<")
@@ -390,6 +483,8 @@ func splitSegments(cmd string) []string {
 			flush()
 			if i+1 < len(rs) && rs[i+1] == '&' {
 				i++
+			} else {
+				segs = append(segs, "&")
 			}
 		default:
 			cur.WriteRune(c)

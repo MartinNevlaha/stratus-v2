@@ -872,7 +872,7 @@ func inactiveRulesNote(projectRoot string) string {
 	rel := pluginDir + "/hooks/hooks.json"
 	data, _ := os.ReadFile(filepath.Join(projectRoot, rel)) // a missing file registers nothing
 	var guards, rules []string
-	for _, g := range []struct{ hook, rule string }{{"agent_guard", "1"}, {"release_guard", "3"}} {
+	for _, g := range []struct{ hook, rule string }{{"agent_guard", "1"}, {"phase_guard", "2"}, {"release_guard", "3"}} {
 		if !strings.Contains(string(data), "stratus hook "+g.hook) {
 			guards, rules = append(guards, g.hook), append(rules, g.rule)
 		}
@@ -884,7 +884,13 @@ func inactiveRulesNote(projectRoot string) string {
 		return fmt.Sprintf("note: %s does not register %s, so rule %s is not active until that file is updated or reset.", rel, guards[0], rules[0])
 	}
 	return fmt.Sprintf("note: %s does not register %s, so rules %s are not active until that file is updated or reset.",
-		rel, strings.Join(guards, " and "), strings.Join(rules, " and "))
+		rel, joinAnd(guards), joinAnd(rules))
+}
+
+// joinAnd lists two or more items as "a and b" or "a, b and c".
+func joinAnd(items []string) string {
+	last := len(items) - 1
+	return strings.Join(items[:last], ", ") + " and " + items[last]
 }
 
 // cmdUpdate updates the stratus binary via `go install`, then re-execs the new
