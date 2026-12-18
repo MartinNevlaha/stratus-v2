@@ -513,8 +513,9 @@ func TestVoiceConfig_EmptyEndpointTurnsItOff(t *testing.T) {
 
 	tr := httptest.NewRecorder()
 	s.handleSTTTranscribe(tr, sttRequest(t))
-	if tr.Code != http.StatusServiceUnavailable {
-		t.Errorf("transcribe while off = %d, want 503", tr.Code)
+	// The window tells "off" from a busy endpoint's own 503 by this text (frontend/src/lib/api.ts).
+	if tr.Code != http.StatusServiceUnavailable || !strings.Contains(tr.Body.String(), `"STT not configured"`) {
+		t.Errorf("transcribe while off = %d %s, want 503 STT not configured", tr.Code, tr.Body.String())
 	}
 	if sp := postSpeech(s, `{"text":"Ahoj"}`); sp.Code != http.StatusServiceUnavailable {
 		t.Errorf("speech while off = %d, want 503", sp.Code)

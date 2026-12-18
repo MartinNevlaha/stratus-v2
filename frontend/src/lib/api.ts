@@ -217,6 +217,9 @@ export const triggerUpdate = () => post<{ accepted: boolean }>('/system/update',
 export const getSttStatus = () => get<{ available: boolean; endpoint: string }>('/stt/status')
 
 // SttOffError: the server has no transcription endpoint (Settings → Hlas, an empty address).
+// The server says so with sttOffMessage; any other 503 is the endpoint's own.
+const sttOffMessage = 'STT not configured' // api/routes_dashboard.go handleSTTTranscribe
+
 export class SttOffError extends Error {
   constructor() {
     super('STT error: 503 (transcription is off)')
@@ -228,7 +231,7 @@ export async function transcribeAudio(blob: Blob, filename = 'recording.wav'): P
   form.append('file', blob, filename)
   form.append('model', 'whisper-1')
   const res = await fetch(BASE + '/stt/transcribe', { method: 'POST', body: form })
-  if (res.status === 503) throw new SttOffError()
+  if (res.status === 503 && (await res.json().catch(() => null))?.error === sttOffMessage) throw new SttOffError()
   if (!res.ok) throw new Error(`STT error: ${res.status}`)
   return res.json()
 }

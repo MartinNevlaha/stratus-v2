@@ -368,7 +368,13 @@ class VoiceMode {
       void this.stop()
       return
     }
-    if (t.session && !this.#ended.has(t.session.session_id)) this.#session ??= t.session
+    if (!t.session || this.#ended.has(t.session.session_id)) return
+    this.#session ??= t.session
+    // A session that started while its own report was missed (a reconnect) ends the wait too.
+    if (this.#betweenSessions) {
+      this.#betweenSessions = false
+      this.#releaseHeld()
+    }
   }
 
   // Announces each new wait of the session once, then retries the held sentences.

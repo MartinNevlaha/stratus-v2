@@ -107,6 +107,7 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
       await world.transcribing
       const text = world.transcripts.shift()
       if (text === OFF) return json({ error: 'STT not configured' }, 503)
+      if (text === BUSY) return json({ error: 'model is loading' }, 503)
       return text == null ? json({ error: 'stt down' }, 502) : json({ text })
     }
     case '/api/voice/sentences':
@@ -181,6 +182,8 @@ const startVoice = () => voiceMode.start('lead-1', () => term)
 
 // OFF as a transcript: the server has no transcription endpoint (503).
 const OFF = '\u0000off'
+// BUSY: a configured transcription endpoint answers 503 itself (a model still loading).
+const BUSY = '\u0000busy'
 
 function utter(text: string | null) {
   world.transcripts.push(text)
@@ -549,6 +552,28 @@ describe('a spoken sentence', () => {
     await startVoice()
     utter(OFF)
     await vi.waitFor(() => expect(voiceMode.error).toBe('Prepis je vypnutý: nastav jeho adresu v Nastaveniach → Hlas.'))
+  })
+
+  it('should not call a busy transcription endpoint off', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await startVoice()
+    utter(BUSY)
+    await vi.waitFor(() => expect(voiceMode.error).toBe('Prepis zlyhal.'))
+  })
+
+  it('should send a held sentence in the next session even when its start event was missed', async () => {
+    await startVoice()
+    emit('session_state', { session_id: 's1', state: 'ended' })
+    utter('Pridaj aj test.')
+    await vi.waitFor(() => expect(voiceMode.entries[0]?.state).toBe('Podržané, kým sa nezačne nová relácia'))
+
+    // The socket reconnected while s2 started: only the terminal list tells about s2.
+    world.terminals = [lead('lead-1', session({ session_id: 's2', state: 'idle' }))]
+    emit('terminals_changed', { id: 'lead-1' })
+    await vi.waitFor(() => expect(voiceMode.entries[0]?.state).toBe('Odoslané'))
+    expect(posted('/api/voice/sentences').map((c) => c.body)).toEqual([
+      { session_id: 's2', terminal_id: 'lead-1', text: 'Pridaj aj test.' },
+    ])
   })
 
   it('should say the transcription failed', async () => {
