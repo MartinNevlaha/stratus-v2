@@ -369,6 +369,7 @@ export interface LLMConfig {
   max_retries: number
   concurrency: number
   min_request_interval_ms?: number
+  context_tokens?: number
 }
 
 // Voice settings. Keys are write-only: the server answers has_key, never a key.

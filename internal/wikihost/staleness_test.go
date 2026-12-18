@@ -67,7 +67,7 @@ func TestCheckStartupStaleness_FirstRun_StoresCurrentHead(t *testing.T) {
 	sha := initGitRepo(t, dir)
 
 	database := setupTestDB(t)
-	h := New(database, testWikiCfg(), nil, dir)
+	h := New(database, testWikiCfg(), nil, dir, 0)
 
 	h.checkStartupStaleness(context.Background())
 
@@ -85,7 +85,7 @@ func TestCheckStartupStaleness_SameSha_NoUpdate(t *testing.T) {
 	sha := initGitRepo(t, dir)
 
 	database := setupTestDB(t)
-	h := New(database, testWikiCfg(), nil, dir)
+	h := New(database, testWikiCfg(), nil, dir, 0)
 
 	// Pre-store the current SHA so we simulate "same SHA at startup".
 	if err := database.SetBaseline("wiki_last_head_sha", sha); err != nil {
@@ -119,7 +119,7 @@ func TestCheckStartupStaleness_DifferentSha_BoostsStaleness(t *testing.T) {
 	newSHA := addFileCommit(t, dir, "foo.go", "package main")
 
 	database := setupTestDB(t)
-	h := New(database, testWikiCfg(), nil, dir)
+	h := New(database, testWikiCfg(), nil, dir, 0)
 
 	// Store the old SHA so the host sees a diff.
 	if err := database.SetBaseline("wiki_last_head_sha", oldSHA); err != nil {
@@ -169,7 +169,7 @@ func TestCheckStartupStaleness_StalenessClampedAt1(t *testing.T) {
 	addFileCommit(t, dir, "bar.go", "package main")
 
 	database := setupTestDB(t)
-	h := New(database, testWikiCfg(), nil, dir)
+	h := New(database, testWikiCfg(), nil, dir, 0)
 
 	if err := database.SetBaseline("wiki_last_head_sha", oldSHA); err != nil {
 		t.Fatalf("SetBaseline: %v", err)
@@ -208,7 +208,7 @@ func TestCheckStartupStaleness_NotGitRepo_Skips(t *testing.T) {
 	dir := t.TempDir() // no git init
 
 	database := setupTestDB(t)
-	h := New(database, testWikiCfg(), nil, dir)
+	h := New(database, testWikiCfg(), nil, dir, 0)
 
 	// Should not panic or return an error — just silently skip.
 	h.checkStartupStaleness(context.Background())

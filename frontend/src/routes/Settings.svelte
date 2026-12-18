@@ -451,6 +451,11 @@
           <input id="global-max-tokens" type="number" min="0" max="200000" bind:value={globalLLM.max_tokens} />
         </div>
         <div class="form-group">
+          <label for="global-context-tokens">Context window (tokens)</label>
+          <input id="global-context-tokens" type="number" min="0" max="4194304" step="1024" bind:value={globalLLM.context_tokens} />
+          <small>0 = unknown. Above 32768 the wiki and onboarding feed the model proportionally more text.</small>
+        </div>
+        <div class="form-group">
           <label for="global-temperature">Temperature</label>
           <input id="global-temperature" type="number" min="0" max="2" step="0.05" bind:value={globalLLM.temperature} />
         </div>

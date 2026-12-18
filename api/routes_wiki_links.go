@@ -154,7 +154,7 @@ func (s *Server) handleRebuildWikiLinks(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 
-		suggester := wiki_engine.NewLinkSuggester(store, s.llmClient)
+		suggester := wiki_engine.NewLinkSuggester(store, s.llmClient).WithContextTokens(s.cfg.LLM.ContextTokens)
 		for i := range pages {
 			if linkedIDs[pages[i].ID] {
 				continue

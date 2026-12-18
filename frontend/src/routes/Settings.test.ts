@@ -3,7 +3,7 @@ import { it, expect, vi, afterEach } from 'vitest'
 import { mount, unmount, flushSync } from 'svelte'
 import Settings from './Settings.svelte'
 
-const { updateQuestionsConfig, updateReleaseConfig } = vi.hoisted(() => ({ updateQuestionsConfig: vi.fn(), updateReleaseConfig: vi.fn() }))
+const { updateQuestionsConfig, updateReleaseConfig, updateLLMConfig } = vi.hoisted(() => ({ updateQuestionsConfig: vi.fn(), updateReleaseConfig: vi.fn(), updateLLMConfig: vi.fn() }))
 vi.mock('$lib/api', async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   getLLMConfig: async () => ({ provider: '', model: '', api_key: '', base_url: '', timeout: 0, max_tokens: 0, temperature: 0, max_retries: 0, concurrency: 0 }),
@@ -13,6 +13,7 @@ vi.mock('$lib/api', async (orig) => ({
   updateQuestionsConfig,
   getReleaseConfig: async () => ({ deploy_commands: ['make release', 'npm run deploy'] }),
   updateReleaseConfig,
+  updateLLMConfig,
 }))
 
 async function settle() { for (let i = 0; i < 30; i++) await Promise.resolve(); flushSync() }
@@ -60,7 +61,7 @@ function saveButton(target: Element): HTMLButtonElement {
   return [...section.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Uložiť')!
 }
 
-afterEach(() => { updateQuestionsConfig.mockReset(); updateReleaseConfig.mockReset(); voicePuts.length = 0; vi.unstubAllGlobals() })
+afterEach(() => { updateQuestionsConfig.mockReset(); updateReleaseConfig.mockReset(); updateLLMConfig.mockReset(); voicePuts.length = 0; vi.unstubAllGlobals() })
 
 it('should disable Uložiť when the question wait field is empty or not a whole number', async () => {
   const { target, cleanup } = await render()
@@ -216,5 +217,18 @@ it('should clear a stored key with Zmazať kľúč, shown only next to a stored 
     }])
     expect(clearButtons()).toHaveLength(0)
     expect(section.textContent).not.toContain('Kľúč je uložený')
+  } finally { await cleanup() }
+})
+
+it('should send the model context window typed in Global LLM with the LLM config', async () => {
+  updateLLMConfig.mockImplementation(async (c: unknown) => c)
+  const { target, cleanup } = await render()
+  try {
+    const section = [...target.querySelectorAll('section')].find(s => s.querySelector('h3')?.textContent === 'Global LLM')!
+    type(section.querySelector<HTMLInputElement>('#global-context-tokens')!, '1048576')
+    ;[...section.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Save Global LLM')!.click()
+    await settle()
+    expect(updateLLMConfig).toHaveBeenCalledTimes(1)
+    expect(updateLLMConfig.mock.calls[0][0]).toMatchObject({ context_tokens: 1048576 })
   } finally { await cleanup() }
 })

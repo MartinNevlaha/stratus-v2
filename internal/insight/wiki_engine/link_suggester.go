@@ -28,13 +28,25 @@ type StubSuggestion struct {
 // LinkSuggester asks the LLM which concepts in a page deserve their own wiki
 // page and creates draft stubs for those that don't exist yet.
 type LinkSuggester struct {
-	store     WikiStore
-	llmClient LLMClient
+	store         WikiStore
+	llmClient     LLMClient
+	contextTokens int // model context window; 0 = unknown
 }
+
+// defaultSuggestContentChars is how much of a page the suggester reads at a
+// model context window of llm.BaseContextTokens or less.
+const defaultSuggestContentChars = 8000
 
 // NewLinkSuggester returns a LinkSuggester.
 func NewLinkSuggester(store WikiStore, llmClient LLMClient) *LinkSuggester {
 	return &LinkSuggester{store: store, llmClient: llmClient}
+}
+
+// WithContextTokens sets the model context window the page excerpt grows
+// with (see llm.ScaleToContext) and returns s.
+func (s *LinkSuggester) WithContextTokens(n int) *LinkSuggester {
+	s.contextTokens = n
+	return s
 }
 
 // Suggest returns link candidates for a page without persisting anything.
@@ -44,8 +56,8 @@ func (s *LinkSuggester) Suggest(ctx context.Context, page *db.WikiPage) ([]StubS
 	}
 
 	content := page.Content
-	if len(content) > 8000 {
-		content = content[:8000]
+	if limit := llm.ScaleToContext(defaultSuggestContentChars, s.contextTokens); len(content) > limit {
+		content = content[:limit]
 	}
 	user := fmt.Sprintf("Title: %s\nPage type: %s\n\nContent:\n%s", page.Title, page.PageType, content)
 

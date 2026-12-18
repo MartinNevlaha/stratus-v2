@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -134,6 +135,8 @@ Commands:
 type llmAutodocEnricher struct {
 	client   llm.Client
 	language string
+	// maxTokens caps the rewritten page (wiki.max_page_size_tokens); 0 = 2048.
+	maxTokens int
 }
 
 func (e *llmAutodocEnricher) Enrich(ctx context.Context, w *orchestration.WorkflowState, base string) (string, error) {
@@ -169,7 +172,7 @@ func (e *llmAutodocEnricher) Enrich(ctx context.Context, w *orchestration.Workfl
 	resp, err := e.client.Complete(ctx, llm.CompletionRequest{
 		SystemPrompt: sys,
 		Messages:     []llm.Message{{Role: "user", Content: userMsg}},
-		MaxTokens:    2048,
+		MaxTokens:    cmp.Or(e.maxTokens, 2048),
 		Temperature:  0.3,
 	})
 	if err != nil {
@@ -237,7 +240,7 @@ func cmdServe() {
 			log.Printf("warning: wiki LLM client unavailable, wiki LLM jobs are off: %v", err)
 			wikiClient = nil
 		}
-		wikiHost = wikihost.New(database, cfg.Wiki, wikiClient, cfg.ProjectRoot)
+		wikiHost = wikihost.New(database, cfg.Wiki, wikiClient, cfg.ProjectRoot, cfg.LLM.ContextTokens)
 		wikiHost.Start(bgCtx)
 		srv.SetWikiHost(wikiHost)
 	}
@@ -261,7 +264,7 @@ func cmdServe() {
 			Effort:               cfg.LLM.Effort,
 		}.WithEnv()
 		if autodocClient, err := llm.NewClient(autodocCfg); err == nil {
-			coord.SetAutodocEnricher(&llmAutodocEnricher{client: autodocClient, language: cfg.Language})
+			coord.SetAutodocEnricher(&llmAutodocEnricher{client: autodocClient, language: cfg.Language, maxTokens: cfg.Wiki.MaxPageSizeTokens})
 			srv.SetLLMClient(autodocClient)
 			log.Printf("autodoc: using LLM enricher (provider=%s, model=%s)", autodocCfg.Provider, autodocCfg.Model)
 		} else {
@@ -1361,7 +1364,7 @@ func cmdOnboard() {
 	}
 
 	fmt.Println("  Scanning project...")
-	profile, err := onboarding.ScanProject(wd, depth)
+	profile, err := onboarding.ScanProject(wd, depth, cfg.LLM.ContextTokens)
 	if err != nil {
 		log.Fatalf("onboard: scan project: %v", err)
 	}

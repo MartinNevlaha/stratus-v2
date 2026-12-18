@@ -2,6 +2,7 @@ package wiki_engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/MartinNevlaha/stratus-v2/db"
@@ -310,5 +311,37 @@ func TestFilterSuggestions_CapsAndDedupes(t *testing.T) {
 			t.Errorf("duplicate %q", s.Title)
 		}
 		titles[s.Title] = true
+	}
+}
+
+// captureReq is an LLMClient that records the last request and returns body.
+type captureReq struct {
+	body string
+	req  llm.CompletionRequest
+}
+
+func (c *captureReq) Complete(_ context.Context, req llm.CompletionRequest) (*llm.CompletionResponse, error) {
+	c.req = req
+	return &llm.CompletionResponse{Content: c.body}, nil
+}
+func (c *captureReq) Provider() string { return "capture" }
+func (c *captureReq) Model() string    { return "capture" }
+
+func TestLinkSuggester_ContextTokensWidenPageExcerpt(t *testing.T) {
+	content := strings.Repeat("quokka ", 3000) // 21 000 chars
+	page := &db.WikiPage{ID: "src", Title: "Article", PageType: "concept", Content: content}
+	for _, tc := range []struct {
+		window   int
+		wantFull bool
+	}{{0, false}, {1048576, true}} {
+		lm := &captureReq{body: `{"links":[]}`}
+		ls := NewLinkSuggester(&memStore{}, lm).WithContextTokens(tc.window)
+		if _, err := ls.Suggest(context.Background(), page); err != nil {
+			t.Fatalf("window %d: Suggest: %v", tc.window, err)
+		}
+		got := strings.Contains(lm.req.Messages[0].Content, content)
+		if got != tc.wantFull {
+			t.Errorf("window %d: prompt carries the whole page = %v, want %v", tc.window, got, tc.wantFull)
+		}
 	}
 }

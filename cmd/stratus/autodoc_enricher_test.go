@@ -40,3 +40,16 @@ func TestLLMAutodocEnricher_Enrich_OmitsEmptyRunSummary(t *testing.T) {
 		t.Errorf("empty run summary was sent:\n%s", fake.req.Messages[0].Content)
 	}
 }
+
+func TestLLMAutodocEnricher_Enrich_CapsOutputAtMaxPageTokens(t *testing.T) {
+	for _, tc := range []struct{ set, want int }{{0, 2048}, {32768, 32768}} {
+		fake := &captureLLM{}
+		e := &llmAutodocEnricher{client: fake, maxTokens: tc.set}
+		if _, err := e.Enrich(context.Background(), &orchestration.WorkflowState{ID: "flow-x"}, "base"); err != nil {
+			t.Fatalf("Enrich: %v", err)
+		}
+		if fake.req.MaxTokens != tc.want {
+			t.Errorf("maxTokens %d: request MaxTokens = %d, want %d", tc.set, fake.req.MaxTokens, tc.want)
+		}
+	}
+}

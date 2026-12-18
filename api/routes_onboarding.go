@@ -99,9 +99,10 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 	maxPages := req.MaxPages
 	outputDir := req.OutputDir
 	projectRoot := s.projectRoot
+	contextTokens := s.cfg.LLM.ContextTokens
 
 	go func() {
-		profile, err := onboarding.ScanProject(projectRoot, depth)
+		profile, err := onboarding.ScanProject(projectRoot, depth, contextTokens)
 		if err != nil {
 			s.onboardingMu.Lock()
 			s.onboardingProgress.Status = "failed"
