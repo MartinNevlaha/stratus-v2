@@ -633,6 +633,23 @@ func TestNudgeRoute_WaitsWhileTheCoordinatorsAgentRuns(t *testing.T) {
 	}
 }
 
+func TestNudgeRoute_AnAgentSilentForAnHourNoLongerHoldsIt(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := nudgeFlow(t, s, h)
+	// Its SubagentStop never came (the agent was stopped, the server restarted): the row
+	// still says running, with no activity for longer than coordinatorWaitLimit.
+	if err := s.db.StartWorkflowAgent(db.WorkflowAgent{ID: "a1", WorkflowID: f.ID, SessionID: "coord-1", AgentType: "implementacia"}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-coordinatorWaitLimit - time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
+	if _, err := s.db.SQL().Exec(`UPDATE workflow_agents SET last_activity = ? WHERE id = 'a1'`, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := postNudge(t, h, f.ID, `{"session_id":"coord-1"}`, http.StatusOK); !got.Nudge {
+		t.Errorf("answer = %+v, want a nudge: an agent silent that long is taken as gone", got)
+	}
+}
+
 func TestNudgeRoute_OtherSessionIsNotNudged(t *testing.T) {
 	s, _, h := coordinatorTestServer(t)
 	f := nudgeFlow(t, s, h)
