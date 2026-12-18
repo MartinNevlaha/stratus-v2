@@ -1,4 +1,7 @@
 import type {
+  Flow,
+  Difficulty,
+  ReleaseKind,
   DashboardState,
   Event,
   SearchResult,
@@ -11,6 +14,7 @@ import type {
   WorkflowLog,
   ChangeSummary,
   VersionInfo,
+  SuperpowersStatus,
   AgentsResponse,
   AgentDetail,
   SkillsResponse,
@@ -31,6 +35,15 @@ import type {
   CommsMessage,
   VexorIndexStatus,
   SendMessageResult,
+  RolesResponse,
+  RolesTable,
+  RoleBlocks,
+  ClaudeSession,
+  SessionsCheckResponse,
+  UsageResponse,
+  VoiceConfig,
+  VoiceConfigUpdate,
+  Wait,
 } from './types'
 
 const BASE = '/api'
@@ -115,6 +128,36 @@ export const triggerReIndex = () => post<{ status: string }>('/retrieve/index')
 export const triggerVexorIndex = () => post<VexorIndexStatus>('/retrieve/vexor-index')
 
 // Workflows
+export const listFlows = (status: 'running' | 'done' | 'abandoned' | 'all' = 'running', limit = 20) =>
+  get<{ flows: Flow[] }>('/flows', { status, limit: String(limit) })
+export const closeFlow = (id: string) => post<Flow>(`/flows/${encodeURIComponent(id)}/close`)
+export const startCoordinator = (flowId: string) =>
+  post<{ terminal_id: string; label: string }>(`/flows/${encodeURIComponent(flowId)}/coordinator`)
+export const listWaits = () => get<{ waits: Wait[] }>('/waits')
+export const answerWait = (id: string, answers: Record<string, string>) =>
+  post<unknown>(`/waits/${encodeURIComponent(id)}/answer`, { answers })
+export const releaseWait = (id: string) => post<unknown>(`/waits/${encodeURIComponent(id)}/release`)
+export const decideWait = (id: string, decision: 'once' | 'flow' | 'deny') =>
+  post<unknown>(`/waits/${encodeURIComponent(id)}/decide`, { decision })
+export const grantRelease = (flowId: string, kind: ReleaseKind) =>
+  post<Flow>(`/flows/${encodeURIComponent(flowId)}/release-grant`, { kind })
+export const getReleaseConfig = () => get<{ deploy_commands: string[] }>('/config/release')
+export const updateReleaseConfig = (c: { deploy_commands: string[] }) =>
+  put<{ deploy_commands: string[] }>('/config/release', c)
+export const getQuestionsConfig = () => get<{ wait_seconds: number }>('/config/questions')
+export const updateQuestionsConfig = (c: { wait_seconds: number }) =>
+  put<{ wait_seconds: number }>('/config/questions', c)
+export const getVoiceConfig = () => get<VoiceConfig>('/config/voice')
+export const updateVoiceConfig = (body: VoiceConfigUpdate) => put<VoiceConfig>('/config/voice', body)
+export const getRoles = () => get<RolesResponse>('/roles')
+export const saveRoles = (scope: 'global' | 'project', table: RolesTable) =>
+  put<RolesResponse>(`/roles?scope=${scope}`, table)
+export const getRoleBlocks = () => get<RoleBlocks>('/roles/blocks')
+export const listClaudeSessions = () => get<{ sessions: ClaudeSession[] }>('/claude-sessions')
+export const getSessionsCheck = () => get<SessionsCheckResponse>('/sessions/check')
+export const getUsage = (days = 30) => get<UsageResponse>('/usage', { days: String(days) })
+export const setTaskDifficulty = (flowId: string, index: number, difficulty: Difficulty) =>
+  put<Flow>(`/flows/${encodeURIComponent(flowId)}/tasks/${index}/difficulty`, { difficulty })
 export const listWorkflows = () => get<WorkflowState[]>('/workflows')
 export const getWorkflowAgents = (id: string) =>
   get<WorkflowAgentsResponse>(`/workflows/${encodeURIComponent(id)}/agents`)
@@ -164,6 +207,8 @@ export const completeTask = (id: string, index: number) =>
 
 // System
 export const getVersion = () => get<VersionInfo>('/system/version')
+export const getSuperpowers = () => get<SuperpowersStatus>('/superpowers')
+export const updateSuperpowers = () => post<{ accepted: boolean }>('/superpowers/update')
 export const triggerUpdate = () => post<{ accepted: boolean }>('/system/update', {})
 
 // STT
@@ -176,6 +221,28 @@ export async function transcribeAudio(blob: Blob, filename = 'recording.wav'): P
   const res = await fetch(BASE + '/stt/transcribe', { method: 'POST', body: form })
   if (!res.ok) throw new Error(`STT error: ${res.status}`)
   return res.json()
+}
+
+// Speech: the server reads the text aloud through the configured endpoint and answers audio bytes.
+export async function speak(text: string): Promise<ArrayBuffer> {
+  const res = await fetch(BASE + '/voice/speech', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  })
+  if (!res.ok) throw new Error(`Speech error: ${res.status}`)
+  return res.arrayBuffer()
+}
+
+// A sentence the user spoke into a terminal: the server remembers it, so the hook can ask for a short answer.
+export async function recordVoiceSentence(sessionId: string, terminalId: string, text: string): Promise<string> {
+  const res = await fetch(BASE + '/voice/sentences', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, terminal_id: terminalId, text }),
+  })
+  if (!res.ok) throw new Error(`Voice sentence error: ${res.status}`)
+  return (await res.json()).id
 }
 
 // Terminal file upload (any type; the server answers the stored absolute path)

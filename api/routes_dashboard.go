@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/MartinNevlaha/stratus-v2/config"
+	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 )
 
@@ -49,11 +52,22 @@ func (s *Server) handleDashboardState(w http.ResponseWriter, r *http.Request) {
 		workflows = []*orchestration.WorkflowState{}
 	}
 
+	flows := []*flow.Flow{}
+	if s.flows != nil {
+		running, err := s.flows.List("running", 200)
+		if err != nil {
+			log.Printf("dashboard: list running flows: %v", err)
+		}
+		flows = blankedFlows(running)
+	}
+
 	recentEvents, _ := s.db.SearchEvents(searchEventsDefaults())
 	govStats, _ := s.db.GovernanceStats()
 
 	json200(w, map[string]any{
 		"workflows":       workflows,
+		"flows":           flows,
+		"waits":           s.openWaits(),
 		"recent_events":   nilSlice(recentEvents),
 		"governance":      govStats,
 		"vexor_available": s.vexor.Available(),
@@ -62,8 +76,23 @@ func (s *Server) handleDashboardState(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// sttSettings returns the transcription settings as they are now, read while no
+// config save runs, so a change in Settings applies to the next request.
+func (s *Server) sttSettings() config.STTConfig {
+	if s.cfg == nil {
+		return config.STTConfig{Endpoint: s.sttEndpoint, Model: s.sttModel}
+	}
+	var stt config.STTConfig
+	_ = config.WithWriteLock(func() error {
+		stt = s.cfg.STT
+		return nil
+	})
+	return stt
+}
+
 func (s *Server) handleSTTTranscribe(w http.ResponseWriter, r *http.Request) {
-	if s.sttEndpoint == "" {
+	stt := s.sttSettings()
+	if stt.Endpoint == "" {
 		jsonErr(w, http.StatusServiceUnavailable, "STT not configured")
 		return
 	}
@@ -93,20 +122,20 @@ func (s *Server) handleSTTTranscribe(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	_ = mw.WriteField("model", s.sttModel)
+	_ = mw.WriteField("model", stt.Model)
 	// Whisper's auto-detection often confuses Slovak with Czech.
-	if s.cfg != nil && s.cfg.STT.Language != "" {
-		_ = mw.WriteField("language", s.cfg.STT.Language)
+	if stt.Language != "" {
+		_ = mw.WriteField("language", stt.Language)
 	}
 	mw.Close()
 
-	resp, err := s.postSTT(r.Context(), buf.Bytes(), mw.FormDataContentType())
+	resp, err := s.postSTT(r.Context(), stt, buf.Bytes(), mw.FormDataContentType())
 	// The container is shared by every stratus on the machine and may be gone;
 	// start it again and resend rather than lose the recording. A timeout means
 	// speaches is up but slow, so resending would only double the wait.
 	var netErr net.Error
-	if err != nil && !(errors.As(err, &netErr) && netErr.Timeout()) && s.recoverSTT(r.Context()) {
-		resp, err = s.postSTT(r.Context(), buf.Bytes(), mw.FormDataContentType())
+	if err != nil && !(errors.As(err, &netErr) && netErr.Timeout()) && s.recoverSTT(r.Context(), stt.Endpoint) {
+		resp, err = s.postSTT(r.Context(), stt, buf.Bytes(), mw.FormDataContentType())
 	}
 	if err != nil {
 		jsonErr(w, http.StatusBadGateway, "STT endpoint unavailable: "+err.Error())
@@ -118,13 +147,16 @@ func (s *Server) handleSTTTranscribe(w http.ResponseWriter, r *http.Request) {
 	copyBody(w, resp.Body)
 }
 
-func (s *Server) postSTT(ctx context.Context, body []byte, contentType string) (*http.Response, error) {
+func (s *Server) postSTT(ctx context.Context, stt config.STTConfig, body []byte, contentType string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		s.sttEndpoint+"/v1/audio/transcriptions", bytes.NewReader(body))
+		stt.Endpoint+"/v1/audio/transcriptions", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
+	if stt.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+stt.APIKey)
+	}
 	client := &http.Client{Timeout: 60 * time.Second}
 	return client.Do(req)
 }
@@ -133,21 +165,23 @@ func (s *Server) postSTT(ctx context.Context, body []byte, contentType string) (
 // container to report healthy.
 var sttRecoverWait = 30 * time.Second
 
-// recoverSTT starts the STT container when its health check fails and waits
-// for it. It reports whether the endpoint is healthy afterwards.
-func (s *Server) recoverSTT(ctx context.Context) bool {
+// recoverSTT starts the STT container when the health check of endpoint fails
+// and waits for it. It reports whether the endpoint is healthy afterwards.
+func (s *Server) recoverSTT(ctx context.Context, endpoint string) bool {
 	if s.sttStart == nil {
 		return false
 	}
 	s.sttStartMu.Lock()
 	defer s.sttStartMu.Unlock()
-	if s.sttHealthy() { // a concurrent request already brought it back
+	if s.sttHealthy(endpoint) { // a concurrent request already brought it back
 		return true
 	}
-	s.sttStart()
+	if !s.sttStart() {
+		return false
+	}
 	deadline := time.Now().Add(sttRecoverWait)
 	for time.Now().Before(deadline) {
-		if s.sttHealthy() {
+		if s.sttHealthy(endpoint) {
 			return true
 		}
 		select {
@@ -159,9 +193,9 @@ func (s *Server) recoverSTT(ctx context.Context) bool {
 	return false
 }
 
-func (s *Server) sttHealthy() bool {
+func (s *Server) sttHealthy(endpoint string) bool {
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(s.sttEndpoint + "/health")
+	resp, err := client.Get(endpoint + "/health")
 	if err != nil {
 		return false
 	}
@@ -170,14 +204,15 @@ func (s *Server) sttHealthy() bool {
 }
 
 func (s *Server) handleSTTStatus(w http.ResponseWriter, r *http.Request) {
+	stt := s.sttSettings()
 	available := false
-	if s.sttEndpoint != "" {
+	if stt.Endpoint != "" {
 		client := &http.Client{Timeout: 2 * time.Second}
-		resp, err := client.Get(s.sttEndpoint + "/health")
+		resp, err := client.Get(stt.Endpoint + "/health")
 		if err == nil {
 			resp.Body.Close()
 			available = resp.StatusCode == http.StatusOK
 		}
 	}
-	json200(w, map[string]any{"available": available, "endpoint": s.sttEndpoint, "model": s.sttModel})
+	json200(w, map[string]any{"available": available, "endpoint": stt.Endpoint, "model": stt.Model})
 }

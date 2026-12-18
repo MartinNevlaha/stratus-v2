@@ -50,7 +50,8 @@ func sttRequest(t *testing.T) *http.Request {
 func TestSTTTranscribe_SendsConfiguredLanguage(t *testing.T) {
 	upstream, fields := sttUpstream(t)
 	cfg := config.Default()
-	s := &Server{sttEndpoint: upstream.URL, sttModel: "Systran/faster-whisper-large-v3", cfg: &cfg}
+	cfg.STT.Endpoint, cfg.STT.Model = upstream.URL, "Systran/faster-whisper-large-v3"
+	s := &Server{cfg: &cfg}
 
 	w := httptest.NewRecorder()
 	s.handleSTTTranscribe(w, sttRequest(t))
@@ -69,8 +70,8 @@ func TestSTTTranscribe_SendsConfiguredLanguage(t *testing.T) {
 func TestSTTTranscribe_EmptyLanguageOmitsField(t *testing.T) {
 	upstream, fields := sttUpstream(t)
 	cfg := config.Default()
-	cfg.STT.Language = ""
-	s := &Server{sttEndpoint: upstream.URL, sttModel: "m", cfg: &cfg}
+	cfg.STT.Endpoint, cfg.STT.Model, cfg.STT.Language = upstream.URL, "m", ""
+	s := &Server{cfg: &cfg}
 
 	w := httptest.NewRecorder()
 	s.handleSTTTranscribe(w, sttRequest(t))
@@ -121,11 +122,13 @@ func serveSpeachesOn(t *testing.T, addr string) {
 func TestSTTTranscribe_UpstreamDown_StartsContainerAndRetries(t *testing.T) {
 	addr := freeAddr(t)
 	cfg := config.Default()
+	cfg.STT.Endpoint, cfg.STT.Model = "http://"+addr, "m"
 	starts := 0
-	s := &Server{sttEndpoint: "http://" + addr, sttModel: "m", cfg: &cfg}
-	s.SetSTTStarter(func() {
+	s := &Server{cfg: &cfg}
+	s.SetSTTStarter(func() bool {
 		starts++
 		serveSpeachesOn(t, addr)
+		return true
 	})
 
 	w := httptest.NewRecorder()
@@ -148,9 +151,10 @@ func TestSTTTranscribe_StarterCannotRecover_Returns502(t *testing.T) {
 	t.Cleanup(func() { sttRecoverWait = old })
 
 	cfg := config.Default()
+	cfg.STT.Endpoint, cfg.STT.Model = "http://"+freeAddr(t), "m"
 	starts := 0
-	s := &Server{sttEndpoint: "http://" + freeAddr(t), sttModel: "m", cfg: &cfg}
-	s.SetSTTStarter(func() { starts++ })
+	s := &Server{cfg: &cfg}
+	s.SetSTTStarter(func() bool { starts++; return true })
 
 	w := httptest.NewRecorder()
 	s.handleSTTTranscribe(w, sttRequest(t))
@@ -160,5 +164,29 @@ func TestSTTTranscribe_StarterCannotRecover_Returns502(t *testing.T) {
 	}
 	if starts != 1 {
 		t.Errorf("starter called %d times, want 1", starts)
+	}
+}
+
+// An endpoint that is not the local container (or a machine without docker) has nothing to
+// start: the transcription fails at once instead of waiting for a container that never comes.
+func TestSTTTranscribe_NothingToStart_FailsWithoutWaiting(t *testing.T) {
+	cfg := config.Default()
+	cfg.STT.Endpoint, cfg.STT.Model = "http://"+freeAddr(t), "m"
+	starts := 0
+	s := &Server{cfg: &cfg}
+	s.SetSTTStarter(func() bool { starts++; return false })
+
+	began := time.Now()
+	w := httptest.NewRecorder()
+	s.handleSTTTranscribe(w, sttRequest(t))
+
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502, body = %s", w.Code, w.Body.String())
+	}
+	if starts != 1 {
+		t.Errorf("starter called %d times, want 1", starts)
+	}
+	if waited := time.Since(began); waited > 5*time.Second {
+		t.Errorf("waited %s for a container that was not started", waited)
 	}
 }

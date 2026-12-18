@@ -16,6 +16,7 @@ type HookEvent struct {
 	SessionID     string         `json:"session_id"`
 	Cwd           string         `json:"cwd,omitempty"`
 	ToolName      string         `json:"tool_name,omitempty"`
+	ToolUseID     string         `json:"tool_use_id,omitempty"`
 	ToolInput     map[string]any `json:"tool_input,omitempty"`
 	AgentID       string         `json:"agent_id,omitempty"`
 	AgentType     string         `json:"agent_type,omitempty"`
@@ -24,33 +25,56 @@ type HookEvent struct {
 	// LastAssistantMessage is the final message of a subagent. Claude Code does not send it
 	// on SubagentStop; AgentTranscriptPath is what carries the report.
 	LastAssistantMessage string `json:"last_assistant_message,omitempty"`
-	// StopHookActive is true when the agent is already continuing because an earlier
-	// Stop hook told it to (Stop events).
-	StopHookActive bool `json:"stop_hook_active,omitempty"`
 	// Message and NotificationType come with Notification events (permission or idle prompts).
 	Message          string `json:"message,omitempty"`
 	NotificationType string `json:"notification_type,omitempty"`
+	// Prompt is the text the user submitted (UserPromptSubmit).
+	Prompt string `json:"prompt,omitempty"`
 	// PermissionMode is the session's current permission mode, sent with every event.
 	PermissionMode string `json:"permission_mode,omitempty"`
 	// Error is the failure kind of a StopFailure event (for example "rate_limit") or the
 	// free-text error of a PostToolUseFailure event.
 	Error string `json:"error,omitempty"`
 	// AgentTranscriptPath is the subagent's own JSONL transcript (SubagentStop).
-	AgentTranscriptPath string         `json:"agent_transcript_path,omitempty"`
-	Extra               map[string]any `json:"-"`
+	AgentTranscriptPath string `json:"agent_transcript_path,omitempty"`
+	// Model is the model id of the session (SessionStart; absent when Claude Code does not say).
+	Model string `json:"model,omitempty"`
+	// FromModel and ToModel are the models of a PostModelSwitch.
+	FromModel string `json:"from_model,omitempty"`
+	ToModel   string `json:"to_model,omitempty"`
+	// Source is why a SessionStart (startup, resume, clear, compact, fork) or a
+	// PostModelSwitch (command, picker, sdk, auto, resume) happened.
+	Source string `json:"source,omitempty"`
+	// ToolResponse is the result of the tool call (PostToolUse); its shape depends on the tool.
+	ToolResponse json.RawMessage `json:"tool_response,omitempty"`
+	// Effort is the effort level the hook runs at: the session's, or in an agent's context the
+	// agent's (PreToolUse, PostToolUse, Stop, SubagentStop and other tool-use events).
+	Effort EffortLevel    `json:"effort"`
+	Extra  map[string]any `json:"-"`
+}
+
+// EffortLevel is the effort object of a hook event; Level is low, medium, high, xhigh or max.
+type EffortLevel struct {
+	Level string `json:"level"`
 }
 
 // Decision is the output written back to Claude Code.
 type Decision struct {
 	Continue bool   `json:"continue"`
 	Reason   string `json:"reason,omitempty"`
-	// Nudge redirects the agent instead of stopping it: Claude Code injects Reason
-	// into the agent's conversation and lets it keep working. Only meaningful for
-	// stop-like events (Stop); PreToolUse guards deny with Continue=false,
-	// which Block turns into exit 2 with the reason on stderr.
-	Nudge bool `json:"-"`
 	// Context is text added to the agent's context (SessionStart); the event goes on.
 	Context string `json:"-"`
+	// PreToolUse, when set, answers a PreToolUse event with a permission decision (and
+	// optionally rewritten tool input) instead of the plain allow/block output.
+	PreToolUse *PreToolUseOutput `json:"-"`
+}
+
+// PreToolUseOutput is the hookSpecificOutput of a PreToolUse hook: permissionDecision
+// "allow" runs the tool with updatedInput in place of the model's input.
+type PreToolUseOutput struct {
+	PermissionDecision       string         `json:"permissionDecision"`
+	PermissionDecisionReason string         `json:"permissionDecisionReason,omitempty"`
+	UpdatedInput             map[string]any `json:"updatedInput,omitempty"`
 }
 
 // Handler is a function that processes a hook event.
@@ -91,22 +115,6 @@ func writeBlock(stdout, stderr io.Writer, reason string) {
 	}
 }
 
-// Nudge writes a stop-hook "block" decision and exits 0: Claude Code feeds reason
-// back into the agent's conversation as a message and the agent keeps working.
-//
-// This deliberately does not reuse Block. Claude Code reads `{"continue": false}`
-// as preventContinuation — it would stop the agent dead, which is the opposite of
-// redirecting it — and exit 2 is the plain blocking-error path.
-func Nudge(reason string) {
-	fmt.Println(string(nudgePayload(reason)))
-	os.Exit(0)
-}
-
-func nudgePayload(reason string) []byte {
-	data, _ := json.Marshal(map[string]string{"decision": "block", "reason": reason})
-	return data
-}
-
 // writeContext emits additionalContext for the event, the documented way for a hook
 // to add text the agent reads without blocking anything.
 func writeContext(w io.Writer, eventName, context string) {
@@ -116,17 +124,35 @@ func writeContext(w io.Writer, eventName, context string) {
 	fmt.Fprintln(w, string(data))
 }
 
+// writePreToolUse emits a PreToolUse permission decision as the hookSpecificOutput object alone.
+func writePreToolUse(w io.Writer, out PreToolUseOutput) {
+	data, _ := json.Marshal(map[string]any{
+		"hookSpecificOutput": struct {
+			HookEventName string `json:"hookEventName"`
+			PreToolUseOutput
+		}{"PreToolUse", out},
+	})
+	fmt.Fprintln(w, string(data))
+}
+
 func writeDecision(d Decision) {
 	data, _ := json.Marshal(d)
 	fmt.Println(string(data))
 }
+
+// strictHooks enforce a rule. When their input cannot be read they block the call: letting it
+// through unchecked would make the rule optional. Every other hook only observes, so it fails open.
+var strictHooks = map[string]bool{"phase_guard": true, "agent_guard": true, "release_guard": true}
 
 // Run is the main hook dispatch function.
 // name must match the hook name passed as the first CLI arg (e.g., "phase_guard").
 func Run(name string, handlers map[string]Handler) {
 	event, err := ReadEvent()
 	if err != nil {
-		// Best-effort: never block on error
+		if strictHooks[name] {
+			Block(fmt.Sprintf("Stratus: vstup hooku %s sa nedá prečítať, akcia sa preto zablokovala.", name))
+			return
+		}
 		Allow()
 		return
 	}
@@ -139,8 +165,9 @@ func Run(name string, handlers map[string]Handler) {
 
 	decision := h(event)
 	switch {
-	case decision.Nudge:
-		Nudge(decision.Reason)
+	case decision.PreToolUse != nil:
+		writePreToolUse(os.Stdout, *decision.PreToolUse)
+		os.Exit(0)
 	case decision.Context != "":
 		writeContext(os.Stdout, event.HookEventName, decision.Context)
 		os.Exit(0)

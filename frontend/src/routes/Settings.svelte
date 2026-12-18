@@ -5,12 +5,20 @@
     updateLLMConfig,
     getWikiConfig,
     updateWikiConfig,
+    getQuestionsConfig,
+    updateQuestionsConfig,
+    getReleaseConfig,
+    updateReleaseConfig,
+    getVoiceConfig,
+    updateVoiceConfig,
     getLanguage,
     setLanguage,
   } from '$lib/api'
-  import type { Language, LLMConfig, WikiConfig } from '$lib/types'
+  import { messageOf } from '$lib/apiMessage'
+  import type { Language, LLMConfig, VoiceConfig, WikiConfig } from '$lib/types'
   import { appState } from '$lib/store.svelte'
   import VexorIndexStatus from '../components/VexorIndexStatus.svelte'
+  import SuperpowersCard from '../components/SuperpowersCard.svelte'
 
   const emptyLLM = (): LLMConfig => ({
     provider: '',
@@ -53,16 +61,47 @@
   let wikiSaveMsg = $state<string | null>(null)
   let wikiSaveError = $state<string | null>(null)
 
+  let questionWaitSeconds = $state<number | null>(0)
+  // An empty field binds to null and a decimal is no whole number of seconds: the server would reject both.
+  let questionWaitValid = $derived(Number.isInteger(questionWaitSeconds))
+  let questionsSaving = $state(false)
+  let questionsSaveMsg = $state<string | null>(null)
+  let questionsSaveError = $state<string | null>(null)
+
+  // Deploy commands (rule 3), one per line.
+  let deployText = $state('')
+  let deploySaving = $state(false)
+  let deploySaveMsg = $state<string | null>(null)
+  let deploySaveError = $state<string | null>(null)
+
+  // Voice settings. The server never sends a key back; a key typed here is sent once and the field is cleared.
+  let voice = $state<VoiceConfig>({
+    stt: { endpoint: '', model: '', language: '', has_key: false },
+    tts: { endpoint: '', model: '', voice: '', has_key: false },
+    silence_ms: 800,
+  })
+  let sttKey = $state('')
+  let ttsKey = $state('')
+  let voiceSaving = $state(false)
+  let voiceSaveMsg = $state<string | null>(null)
+  let voiceSaveError = $state<string | null>(null)
+
   onMount(async () => {
     try {
-      const [llmCfg, wCfg, langRes] = await Promise.all([
+      const [llmCfg, wCfg, langRes, qCfg, rCfg, vCfg] = await Promise.all([
         getLLMConfig(),
         getWikiConfig(),
         getLanguage(),
+        getQuestionsConfig(),
+        getReleaseConfig(),
+        getVoiceConfig(),
       ])
       globalLLM = llmCfg
       wikiCfg = wCfg
       language = langRes.language as Language
+      questionWaitSeconds = qCfg.wait_seconds
+      deployText = rCfg.deploy_commands.join('\n')
+      voice = vCfg
     } catch (e) {
       loadError = 'Failed to load config'
     } finally {
@@ -99,6 +138,77 @@
       wikiSaveError = e instanceof Error ? e.message : 'Save failed'
     } finally {
       wikiSaving = false
+    }
+  }
+
+  async function saveQuestions() {
+    questionsSaving = true
+    questionsSaveMsg = null
+    questionsSaveError = null
+    try {
+      const saved = await updateQuestionsConfig({ wait_seconds: questionWaitSeconds as number })
+      questionWaitSeconds = saved.wait_seconds
+      questionsSaveMsg = 'Uložené'
+      setTimeout(() => { questionsSaveMsg = null }, 3000)
+    } catch (e) {
+      questionsSaveError = messageOf(e) || 'Uloženie zlyhalo'
+    } finally {
+      questionsSaving = false
+    }
+  }
+
+  async function saveDeployCommands() {
+    deploySaving = true
+    deploySaveMsg = null
+    deploySaveError = null
+    try {
+      const commands = deployText.split('\n').map(c => c.trim()).filter(c => c !== '')
+      const saved = await updateReleaseConfig({ deploy_commands: commands })
+      deployText = saved.deploy_commands.join('\n')
+      deploySaveMsg = 'Uložené'
+      setTimeout(() => { deploySaveMsg = null }, 3000)
+    } catch (e) {
+      deploySaveError = messageOf(e) || 'Uloženie zlyhalo'
+    } finally {
+      deploySaving = false
+    }
+  }
+
+  // A key field left empty keeps the stored key; a cleared key is sent as ''.
+  function keyOf(typed: string, clear: boolean): { api_key?: string } {
+    if (clear) return { api_key: '' }
+    return typed ? { api_key: typed } : {}
+  }
+
+  // Saves the card; clear names the key Zmazať kľúč removes.
+  async function saveVoice(clear?: 'stt' | 'tts') {
+    voiceSaving = true
+    voiceSaveMsg = null
+    voiceSaveError = null
+    try {
+      voice = await updateVoiceConfig({
+        stt: {
+          endpoint: voice.stt.endpoint,
+          model: voice.stt.model,
+          language: voice.stt.language,
+          ...keyOf(sttKey, clear === 'stt'),
+        },
+        tts: {
+          endpoint: voice.tts.endpoint,
+          model: voice.tts.model,
+          voice: voice.tts.voice,
+          ...keyOf(ttsKey, clear === 'tts'),
+        },
+        silence_ms: voice.silence_ms,
+      })
+      sttKey = ''
+      ttsKey = ''
+      voiceSaveMsg = 'Uložené'
+      setTimeout(() => { voiceSaveMsg = null }, 3000)
+    } catch (e) {
+      voiceSaveError = messageOf(e) || 'Uloženie zlyhalo'
+    } finally {
+      voiceSaving = false
     }
   }
 
@@ -154,6 +264,132 @@
       {#if langSaveError}
         <span class="err-msg">{langSaveError}</span>
       {/if}
+    </section>
+
+    <section class="card">
+      <h3>Superpowers</h3>
+      <p class="section-desc">
+        Stratus vedie flow podľa skillov a súborov pluginu Superpowers; tu vidíš nainštalovanú verziu a môžeš ju aktualizovať.
+      </p>
+      <SuperpowersCard />
+    </section>
+
+    <section class="card">
+      <h3>Otázky od Clauda</h3>
+      <p class="section-desc">Koľko sekúnd čaká otázka na odpoveď v okne; 0 = hneď do terminálu.</p>
+
+      <div class="form-group">
+        <label for="question-wait-seconds">Čakanie na odpoveď (s)</label>
+        <input id="question-wait-seconds" type="number" min="0" max="600" bind:value={questionWaitSeconds} />
+      </div>
+
+      <div class="actions">
+        <button class="btn-primary" onclick={saveQuestions} disabled={questionsSaving || !questionWaitValid}>
+          {questionsSaving ? 'Ukladá sa…' : 'Uložiť'}
+        </button>
+        {#if questionsSaveMsg}
+          <span class="ok-msg">{questionsSaveMsg}</span>
+        {/if}
+        {#if questionsSaveError}
+          <span class="err-msg">{questionsSaveError}</span>
+        {/if}
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Príkazy na nasadenie</h3>
+      <p class="section-desc">Stratus sa pred každým z nich opýta (pravidlo 3). Napríklad make release.</p>
+
+      <div class="form-group">
+        <label for="deploy-commands">Jeden príkaz na riadok</label>
+        <textarea id="deploy-commands" rows="4" bind:value={deployText}></textarea>
+      </div>
+
+      <div class="actions">
+        <button class="btn-primary" onclick={saveDeployCommands} disabled={deploySaving}>
+          {deploySaving ? 'Ukladá sa…' : 'Uložiť'}
+        </button>
+        {#if deploySaveMsg}
+          <span class="ok-msg">{deploySaveMsg}</span>
+        {/if}
+        {#if deploySaveError}
+          <span class="err-msg">{deploySaveError}</span>
+        {/if}
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Hlas</h3>
+      <p class="section-desc">
+        Prepis reči a hlas, ktorý číta odpovede nahlas. Kľúč zostane na serveri; okno ho už neukáže.
+      </p>
+
+      <div class="form-group">
+        <label for="voice-stt-endpoint">Prepis: adresa</label>
+        <input id="voice-stt-endpoint" type="url" bind:value={voice.stt.endpoint} />
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="voice-stt-model">Prepis: model</label>
+          <input id="voice-stt-model" type="text" bind:value={voice.stt.model} />
+        </div>
+        <div class="form-group">
+          <label for="voice-stt-language">Prepis: jazyk</label>
+          <input id="voice-stt-language" type="text" bind:value={voice.stt.language} />
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="voice-stt-key">Prepis: kľúč</label>
+        <input id="voice-stt-key" type="password" autocomplete="off" bind:value={sttKey} />
+        {#if voice.stt.has_key}
+          <div class="key-stored">
+            <span class="hint">Kľúč je uložený</span>
+            <button class="btn-secondary" onclick={() => saveVoice('stt')} disabled={voiceSaving}>Zmazať kľúč</button>
+          </div>
+        {/if}
+      </div>
+
+      <div class="form-group">
+        <label for="voice-tts-endpoint">Hlas: adresa</label>
+        <input id="voice-tts-endpoint" type="url" bind:value={voice.tts.endpoint} />
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="voice-tts-model">Hlas: model</label>
+          <input id="voice-tts-model" type="text" bind:value={voice.tts.model} />
+        </div>
+        <div class="form-group">
+          <label for="voice-tts-voice">Hlas: hlas</label>
+          <input id="voice-tts-voice" type="text" bind:value={voice.tts.voice} />
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="voice-tts-key">Hlas: kľúč</label>
+        <input id="voice-tts-key" type="password" autocomplete="off" bind:value={ttsKey} />
+        {#if voice.tts.has_key}
+          <div class="key-stored">
+            <span class="hint">Kľúč je uložený</span>
+            <button class="btn-secondary" onclick={() => saveVoice('tts')} disabled={voiceSaving}>Zmazať kľúč</button>
+          </div>
+        {/if}
+      </div>
+
+      <div class="form-group">
+        <label for="voice-silence-ms">Pauza na konci vety (ms)</label>
+        <input id="voice-silence-ms" type="number" min="300" max="3000" bind:value={voice.silence_ms} />
+      </div>
+
+      <div class="actions">
+        <button class="btn-primary" onclick={() => saveVoice()} disabled={voiceSaving}>
+          {voiceSaving ? 'Ukladá sa…' : 'Uložiť'}
+        </button>
+        {#if voiceSaveMsg}
+          <span class="ok-msg">{voiceSaveMsg}</span>
+        {/if}
+        {#if voiceSaveError}
+          <span class="err-msg">{voiceSaveError}</span>
+        {/if}
+      </div>
     </section>
 
     <section class="card">
@@ -369,6 +605,7 @@
   input[type="url"],
   input[type="password"],
   input[type="number"],
+  textarea,
   select {
     background: #0d1117;
     border: 1px solid #30363d;
@@ -381,7 +618,10 @@
     box-sizing: border-box;
   }
 
+  textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+
   input:focus,
+  textarea:focus,
   select:focus {
     border-color: #58a6ff;
   }
@@ -410,6 +650,21 @@
 
   .btn-primary:hover:not(:disabled) { background: #2ea043; }
   .btn-primary:disabled { opacity: 0.5; cursor: default; }
+
+  .key-stored { display: flex; align-items: center; gap: 12px; }
+
+  .btn-secondary {
+    background: transparent;
+    color: #c9d1d9;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 2px 10px;
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+
+  .btn-secondary:hover:not(:disabled) { border-color: #8b949e; }
+  .btn-secondary:disabled { opacity: 0.5; cursor: default; }
 
   .ok-msg { color: #3fb950; font-size: 0.82rem; }
   .err-msg { color: #f85149; font-size: 0.82rem; }

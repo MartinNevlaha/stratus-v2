@@ -12,10 +12,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 )
 
@@ -23,6 +25,7 @@ import (
 type terminalControl interface {
 	CreateWith(id string, opts terminal.CreateOptions) (*terminal.Session, error)
 	List() []terminal.Info
+	LiveForFlow(flowID string) (terminal.Info, bool)
 	Close(id string) error
 }
 
@@ -34,7 +37,7 @@ const (
 )
 
 // leadModes are the permission modes a lead terminal may start in.
-var leadModes = []string{"default", "acceptEdits", "plan", "auto", "bypassPermissions"}
+var leadModes = roles.Modes
 
 // rcBlockers are the environment variables that stop Remote Control from working.
 // ANTHROPIC_BASE_URL blocks it too unless it points at api.anthropic.com; see blocksRemoteControl.
@@ -67,9 +70,13 @@ func blocksRemoteControl(name, value string) bool {
 }
 
 // leadCommand is the command line of a lead terminal.
-func leadCommand(claudeBin, rcName, mode string) []string {
-	return []string{claudeBin, "--model", "opus", "--effort", "high", "--permission-mode", mode,
-		"--allow-dangerously-skip-permissions", "--remote-control", rcName, "--name", rcName}
+func leadCommand(claudeBin, rcName, mode string, lead roles.Setting) []string {
+	cmd := []string{claudeBin, "--model", lead.Model}
+	if lead.Effort != "" {
+		cmd = append(cmd, "--effort", lead.Effort)
+	}
+	return append(cmd, "--permission-mode", mode,
+		"--allow-dangerously-skip-permissions", "--remote-control", rcName, "--name", rcName)
 }
 
 // leadUnset returns the variables of env that a lead terminal must not get.
@@ -191,6 +198,21 @@ func (s *Server) leadLaunch() (unset, warnings []string) {
 	return leadUnset(env), remoteControlWarnings(env, home, s.projectRoot)
 }
 
+// leadName is the Remote Control and session name of the lead in the terminal with the label.
+func (s *Server) leadName(label string) string {
+	return label + " · " + filepath.Base(s.projectRoot)
+}
+
+// sessionEnv is the environment that tells a lead or coordinator session its role and how to
+// reach this server.
+func (s *Server) sessionEnv(role string) []string {
+	return []string{
+		"STRATUS_ROLE=" + role,
+		"STRATUS_PORT=" + strconv.Itoa(s.cfg.Port),
+		"STRATUS_PROJECT_ROOT=" + s.projectRoot,
+	}
+}
+
 // liveOfKind returns the live terminals of the kind.
 func liveOfKind(live []terminal.Info, kind string) []terminal.Info {
 	var out []terminal.Info
@@ -250,7 +272,8 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	var opts terminal.CreateOptions
 	var warnings []string
-	if in.Kind == terminal.KindLead && !slices.Contains(leadModes, in.PermissionMode) {
+	// A lead request without a mode starts in the mode of the roles table; one that names a mode keeps it.
+	if in.Kind == terminal.KindLead && in.PermissionMode != "" && !slices.Contains(leadModes, in.PermissionMode) {
 		jsonErr(w, http.StatusBadRequest, "permission_mode must be one of "+strings.Join(leadModes, ", "))
 		return
 	}
@@ -270,11 +293,23 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	live := s.terminals.List()
 	if in.Kind == terminal.KindLead {
 		label := nextLabel(leadLabel, liveOfKind(live, terminal.KindLead))
-		rcName := label + " · " + filepath.Base(s.projectRoot)
+		rcName := s.leadName(label)
 		var unset []string
 		unset, warnings = s.leadLaunch()
-		opts = terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: in.PermissionMode,
-			Command: leadCommand(claude, rcName, in.PermissionMode), Unset: unset}
+		lead := *roles.Default().Lead
+		if table, err := s.effectiveRoles(); err != nil {
+			log.Printf("terminals: %v", err)
+			warnings = append(warnings, "Tabuľku rolí sa nepodarilo načítať, Vedenie beží s predvoleným modelom.")
+		} else {
+			lead = *table.Lead
+		}
+		mode := in.PermissionMode
+		if mode == "" {
+			mode = lead.Mode
+		}
+		opts = terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: mode,
+			Command: leadCommand(claude, rcName, mode, lead), Unset: unset, Env: s.sessionEnv("lead"),
+			Model: lead.Model, Effort: lead.Effort}
 	} else {
 		opts = terminal.CreateOptions{Kind: terminal.KindShell, Label: nextLabel(shellLabel, liveOfKind(live, terminal.KindShell))}
 	}
@@ -317,11 +352,12 @@ func (s *Server) handleTerminalPreflight(w http.ResponseWriter, r *http.Request)
 		warnings = []string{}
 	}
 	label := nextLabel(leadLabel, liveOfKind(s.terminals.List(), terminal.KindLead))
-	json200(w, map[string]any{"warnings": warnings, "next_lead_name": label + " · " + filepath.Base(s.projectRoot)})
+	json200(w, map[string]any{"warnings": warnings, "next_lead_name": s.leadName(label)})
 }
 
-// onTerminalExit ends the sessions of a terminal that has gone and tells the dashboards. It is
-// idempotent: a repeated call finds no sessions left.
+// onTerminalExit ends the sessions of a terminal that has gone, forgets it as a flow's
+// coordinator tab and tells the dashboards. It is idempotent: a repeated call finds no
+// sessions and no coordinator left.
 func (s *Server) onTerminalExit(id string) {
 	ended, err := s.db.EndTerminalSessions(id)
 	if err != nil {
@@ -329,6 +365,47 @@ func (s *Server) onTerminalExit(id string) {
 	}
 	for _, se := range ended {
 		s.hub.BroadcastJSON("session_state", se)
+		if s.waits != nil {
+			s.waits.CloseSession(se.SessionID)
+		}
+	}
+	if s.waits != nil {
+		s.waits.CloseTerminal(id) // waits whose session row is already gone
+	}
+	if s.flows != nil {
+		// A flow whose coordinator ran here forgets the tab, so its card offers a new start.
+		if _, err := s.flows.CoordinatorExited(id); err != nil {
+			log.Printf("terminals: forget the coordinator of %s: %v", id, err)
+		}
 	}
 	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
+}
+
+// maxRunningFlows bounds how many running flows forgetGoneCoordinators looks through.
+const maxRunningFlows = 1000
+
+// forgetGoneCoordinators forgets the coordinator tab of every running flow whose terminal is
+// not in live. Such a terminal ended while no server watched (a reboot, a restart for an
+// update, an exit before the tab was recorded), so the flow's card offers a new start.
+func (s *Server) forgetGoneCoordinators(live []terminal.Info) {
+	if s.flows == nil {
+		return
+	}
+	alive := make(map[string]bool, len(live))
+	for _, in := range live {
+		alive[in.ID] = true
+	}
+	running, err := s.flows.List("running", maxRunningFlows)
+	if err != nil {
+		log.Printf("terminals: forget coordinators of gone terminals: %v", err)
+		return
+	}
+	for _, f := range running {
+		if f.Coordinator == nil || f.Coordinator.TerminalID == "" || alive[f.Coordinator.TerminalID] {
+			continue
+		}
+		if _, err := s.flows.CoordinatorExited(f.Coordinator.TerminalID); err != nil {
+			log.Printf("terminals: forget the coordinator of %s: %v", f.Coordinator.TerminalID, err)
+		}
+	}
 }

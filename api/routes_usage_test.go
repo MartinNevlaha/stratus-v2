@@ -1,0 +1,115 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/db"
+)
+
+// usageTestServer is a flow server that also serves GET /api/usage.
+func usageTestServer(t *testing.T) (*Server, http.Handler) {
+	t.Helper()
+	s, _ := flowTestServer(t)
+	mux := http.NewServeMux()
+	s.registerFlowRoutes(mux)
+	s.registerUsageRoutes(mux)
+	return s, mux
+}
+
+func TestUsage_GroupsByFlowRoleDifficultyModel(t *testing.T) {
+	s, h := usageTestServer(t)
+	w := doFlow(h, "POST", "/api/flows", `{"title":"Add search","reason":"new feature","session_id":"s1","steps":["plan"]}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start flow = %d %s", w.Code, w.Body.String())
+	}
+	f := decodeFlow(t, w)
+
+	agent := func(id, wf, role, difficulty, model string, in, out int) {
+		t.Helper()
+		if err := s.db.StartWorkflowAgent(db.WorkflowAgent{ID: id, WorkflowID: wf, AgentType: "x", Role: role, Difficulty: difficulty, Model: model}); err != nil {
+			t.Fatalf("start %s: %v", id, err)
+		}
+		if err := s.db.SetWorkflowAgentUsage(id, in, out); err != nil {
+			t.Fatalf("usage %s: %v", id, err)
+		}
+	}
+	agent("i1", f.ID, "implement", "normal", "claude-sonnet-4-6", 100, 10)
+	agent("i2", f.ID, "implement", "normal", "claude-sonnet-4-6", 50, 5)
+	agent("k1", f.ID, "review", "hard", "claude-opus-4-7", 1000, 100)
+	agent("e1", "spec-x", "", "", "claude-haiku-4-5", 1, 1)
+	agent("old", f.ID, "implement", "normal", "claude-sonnet-4-6", 9000, 900)
+	old := time.Now().Add(-40 * 24 * time.Hour)
+	if _, err := s.db.SQL().Exec(`UPDATE workflow_agents SET started_at = ? WHERE id = 'old'`, old.UTC().Format("2006-01-02T15:04:05.000Z")); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	for _, u := range []struct {
+		row db.SessionUsageRow
+		at  time.Time
+	}{
+		{db.SessionUsageRow{SessionID: "lead", Role: "lead", Model: "claude-opus-4-7", TokensIn: 500, TokensOut: 50}, now},
+		{db.SessionUsageRow{SessionID: "c1", Role: "coordinator", Model: "claude-opus-4-7", FlowID: f.ID, TokensIn: 300, TokensOut: 30}, now},
+		{db.SessionUsageRow{SessionID: "c2", Role: "coordinator", Model: "claude-opus-4-7", FlowID: f.ID, TokensIn: 100, TokensOut: 10}, now},
+		{db.SessionUsageRow{SessionID: "gone", Role: "lead", Model: "claude-opus-4-7", TokensIn: 7000, TokensOut: 700}, old},
+	} {
+		if err := s.db.UpsertSessionUsage(u.row, u.at); err != nil {
+			t.Fatalf("session usage: %v", err)
+		}
+	}
+
+	w = doFlow(h, "GET", "/api/usage", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("usage = %d %s", w.Code, w.Body.String())
+	}
+	var got struct {
+		Agents   []map[string]any `json:"agents"`
+		Sessions []map[string]any `json:"sessions"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", w.Body.String(), err)
+	}
+	wantAgents := []map[string]any{
+		{"flow_id": f.ID, "flow_title": "Add search", "role": "review", "difficulty": "hard", "model": "claude-opus-4-7", "count": 1.0, "tokens_in": 1000.0, "tokens_out": 100.0},
+		{"flow_id": f.ID, "flow_title": "Add search", "role": "implement", "difficulty": "normal", "model": "claude-sonnet-4-6", "count": 2.0, "tokens_in": 150.0, "tokens_out": 15.0},
+		{"flow_id": "spec-x", "flow_title": "", "role": "", "difficulty": "", "model": "claude-haiku-4-5", "count": 1.0, "tokens_in": 1.0, "tokens_out": 1.0},
+	}
+	if !reflect.DeepEqual(got.Agents, wantAgents) {
+		t.Errorf("agents =\n%v\nwant\n%v", got.Agents, wantAgents)
+	}
+	wantSessions := []map[string]any{
+		{"role": "lead", "model": "claude-opus-4-7", "flow_id": "", "tokens_in": 500.0, "tokens_out": 50.0},
+		{"role": "coordinator", "model": "claude-opus-4-7", "flow_id": f.ID, "tokens_in": 400.0, "tokens_out": 40.0},
+	}
+	if !reflect.DeepEqual(got.Sessions, wantSessions) {
+		t.Errorf("sessions =\n%v\nwant\n%v", got.Sessions, wantSessions)
+	}
+}
+
+func TestUsage_EmptyListsAreArrays(t *testing.T) {
+	_, h := usageTestServer(t)
+	w := doFlow(h, "GET", "/api/usage?days=7", "")
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"agents":[],"sessions":[]}` {
+		t.Errorf("usage = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestUsage_DaysBounds400(t *testing.T) {
+	_, h := usageTestServer(t)
+	for _, days := range []string{"0", "366", "-1", "abc", "1.5"} {
+		w := doFlow(h, "GET", "/api/usage?days="+days, "")
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "days must be a whole number from 1 to 365") {
+			t.Errorf("days=%s = %d %s, want 400 naming the bounds", days, w.Code, w.Body.String())
+		}
+	}
+	for _, days := range []string{"1", "365"} {
+		if w := doFlow(h, "GET", "/api/usage?days="+days, ""); w.Code != http.StatusOK {
+			t.Errorf("days=%s = %d %s, want 200", days, w.Code, w.Body.String())
+		}
+	}
+}

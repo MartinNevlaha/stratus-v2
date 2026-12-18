@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -220,9 +221,15 @@ func (s *Server) refreshAndReexec(bin string, fail func(string)) {
 		}
 	}
 
-	if out, err := runRefresh(bin, s.projectRoot); err != nil {
+	out, err := runRefresh(bin, s.projectRoot)
+	if err != nil {
 		fail(fmt.Sprintf("refresh failed: %v\n%s", err, string(out)))
 		return
+	}
+	// Refresh names the files it kept because the user changed them; nobody reads its
+	// output on this path, so it goes to the server log.
+	if msg := strings.TrimSpace(string(out)); msg != "" {
+		log.Printf("refresh: %s", msg)
 	}
 
 	s.hub.BroadcastJSON("update_complete", map[string]string{"msg": "Restarting server with new binary…"})

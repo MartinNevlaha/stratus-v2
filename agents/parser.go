@@ -13,12 +13,16 @@ type AgentDef struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Tools       []string `json:"tools"`
-	Model       string   `json:"model,omitempty"`
-	Effort      string   `json:"effort,omitempty"`
-	Color       string   `json:"color,omitempty"`
-	Skills      []string `json:"skills"`
-	Body        string   `json:"body"`
-	FilePath    string   `json:"file_path"`
+	// DisallowedTools and Isolation are frontmatter keys Claude Code reads; they are kept so a
+	// rewrite of the agent does not drop them.
+	DisallowedTools []string `json:"disallowed_tools,omitempty"`
+	Isolation       string   `json:"isolation,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	Effort          string   `json:"effort,omitempty"`
+	Color           string   `json:"color,omitempty"`
+	Skills          []string `json:"skills"`
+	Body            string   `json:"body"`
+	FilePath        string   `json:"file_path"`
 }
 
 type SkillDef struct {
@@ -72,6 +76,14 @@ func parseClaudeCodeFrontmatter(fm string, agent *AgentDef) {
 					agent.Tools = append(agent.Tools, t)
 				}
 			}
+		} else if strings.HasPrefix(line, "disallowedTools:") {
+			for _, t := range strings.Split(strings.TrimPrefix(line, "disallowedTools:"), ",") {
+				if t = strings.TrimSpace(t); t != "" {
+					agent.DisallowedTools = append(agent.DisallowedTools, t)
+				}
+			}
+		} else if strings.HasPrefix(line, "isolation:") {
+			agent.Isolation = strings.TrimSpace(strings.TrimPrefix(line, "isolation:"))
 		} else if strings.HasPrefix(line, "model:") {
 			agent.Model = strings.TrimSpace(strings.TrimPrefix(line, "model:"))
 		} else if strings.HasPrefix(line, "effort:") {
@@ -171,6 +183,12 @@ func WriteAgentClaudeCode(dir string, agent *AgentDef) error {
 	fm.WriteString(fmt.Sprintf("description: %q\n", agent.Description))
 	if toolsStr != "" {
 		fm.WriteString(fmt.Sprintf("tools: %s\n", toolsStr))
+	}
+	if len(agent.DisallowedTools) > 0 {
+		fm.WriteString(fmt.Sprintf("disallowedTools: %s\n", strings.Join(agent.DisallowedTools, ", ")))
+	}
+	if agent.Isolation != "" {
+		fm.WriteString(fmt.Sprintf("isolation: %s\n", agent.Isolation))
 	}
 	if agent.Model != "" {
 		fm.WriteString(fmt.Sprintf("model: %s\n", agent.Model))

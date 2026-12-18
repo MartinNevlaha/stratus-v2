@@ -1,11 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -122,6 +125,45 @@ func TestHandleRestart_RefreshesThenReexecsSameBinary(t *testing.T) {
 	}
 	if f.refDir != f.s.projectRoot {
 		t.Errorf("refresh dir = %q, want %q", f.refDir, f.s.projectRoot)
+	}
+}
+
+// lockedBuffer is a bytes.Buffer safe for the log writes of other goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestHandleRestart_LogsRefreshOutput(t *testing.T) {
+	f := newRestartFixture(t)
+	kept := "Kept 1 files you changed; delete them yourself if you no longer need them:\n  .claude/rules/workflow-governance.md\n"
+	f.s.runRefresh = func(bin, dir string) ([]byte, error) { return []byte(kept), nil }
+	logs := &lockedBuffer{}
+	log.SetOutput(logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	if w := postRestart(f.s); w.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", w.Code)
+	}
+	select {
+	case <-f.execDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reexec was not called")
+	}
+	if got := logs.String(); !strings.Contains(got, ".claude/rules/workflow-governance.md") || !strings.Contains(got, "Kept 1 files") {
+		t.Fatalf("server log lacks the refresh output: %q", got)
 	}
 }
 

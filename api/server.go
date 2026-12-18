@@ -7,20 +7,26 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/events"
+	"github.com/MartinNevlaha/stratus-v2/flow"
 	insightllm "github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 	"github.com/MartinNevlaha/stratus-v2/internal/insight/onboarding"
 	wiki_engine "github.com/MartinNevlaha/stratus-v2/internal/insight/wiki_engine"
 	"github.com/MartinNevlaha/stratus-v2/internal/wikihost"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
+	"github.com/MartinNevlaha/stratus-v2/voice"
+	"github.com/MartinNevlaha/stratus-v2/waits"
 )
 
 const emitEventTimeout = 5 * time.Second
@@ -30,19 +36,48 @@ type Server struct {
 	// does not toast every time; its zero value is ready to use.
 	idleThrottle waitingThrottle
 
-	db            *db.DB
-	coordinator   *orchestration.Coordinator
-	vexor         *vexor.Client
-	hub           *Hub
-	terminal      *terminal.Manager
-	terminals     terminalControl        // termMgr, or a fake in tests; nil without a manager
-	terminalsMu   sync.Mutex             // one terminal create at a time, so labels stay unique
-	lookClaude    func() (string, error) // finds the claude binary for a lead terminal
-	projectRoot   string
-	sttEndpoint   string
-	sttModel      string
-	sttStart      func()     // starts the shared STT container; nil disables recovery
-	sttStartMu    sync.Mutex // one recovery at a time
+	db          *db.DB
+	coordinator *orchestration.Coordinator
+	vexor       *vexor.Client
+	hub         *Hub
+	flows       *flow.Tracker
+	waits       *waits.Store // open questions and permission requests
+	voice       *voice.Store // sentences the user spoke into the window
+	// voicePollEvery is how often a session's transcript is read for answers to its spoken
+	// sentences; 0 means voicePollInterval (a test seam).
+	voicePollEvery time.Duration
+	clientCount    func() int // dashboards connected; nil means hub.ClientCount (a test seam)
+	// awaitCheck is how often a held await looks for a dashboard; 0 means awaitClientCheck (a test seam).
+	awaitCheck  time.Duration
+	terminal    *terminal.Manager
+	terminals   terminalControl        // termMgr, or a fake in tests; nil without a manager
+	terminalsMu sync.Mutex             // one terminal create at a time, so labels stay unique
+	lookClaude  func() (string, error) // finds the claude binary for a lead terminal
+	executable  func() (string, error) // the stratus binary a coordinator terminal runs
+	projectRoot string
+
+	// rolesCatalog reads the model catalog; nil means asking claude. modelCatalog keeps a
+	// successful answer for an hour and a failed one for a minute.
+	rolesCatalog  func(ctx context.Context) ([]roles.Model, error)
+	rolesMu       sync.Mutex
+	rolesCached   []roles.Model
+	rolesCachedAt time.Time
+	rolesFailErr  string
+	rolesFailedAt time.Time
+
+	// roleLaunches are the newest allowed launches of role agents, oldest first.
+	roleLaunchesMu sync.Mutex
+	roleLaunches   []RoleLaunch
+
+	// usageReads are, by session id, when each session's transcript was last read for its usage.
+	usageReadsMu sync.Mutex
+	usageReads   map[string]usageReadState
+
+	sttEndpoint   string             // used only when cfg is nil; the STT proxy reads cfg.STT per request
+	sttModel      string             // used only when cfg is nil
+	sttStart      func() bool        // starts the shared STT container; nil disables recovery
+	sttStartMu    sync.Mutex         // one recovery at a time
+	modelInstall  func(model string) // installs a model in the shared local container; nil installs nothing
 	staticFiles   fs.FS
 	version       string
 	syncedVersion string         // version when assets were last refreshed to disk
@@ -63,6 +98,15 @@ type Server struct {
 	// `<bin> refresh` run and syscall.Exec.
 	runRefresh func(bin, dir string) ([]byte, error)
 	reexec     func(bin string) error
+
+	// Superpowers version and update. userHome is where ~/.claude lives; runCommand and the release
+	// URL and client are test seams (nil/empty mean the real claude, GitHub and a 5 s client).
+	userHome              string
+	superpowersCache      superpowersLatest
+	superpowersUpdating   atomic.Bool
+	superpowersReleaseURL string
+	superpowersClient     *http.Client
+	runCommand            func(name string, args []string, dir string, onLine func(string)) error
 
 	onboardingMu       sync.Mutex
 	onboardingProgress *onboarding.OnboardingProgress
@@ -101,7 +145,16 @@ func NewServer(
 		cfg:           cfg,
 		vaultSync:     newVaultSyncForConfig(cfg, database),
 		lookClaude:    defaultLookClaude,
+		executable:    os.Executable,
 	}
+	if home, err := os.UserHomeDir(); err == nil {
+		s.userHome = home
+	} else {
+		log.Printf("superpowers: home directory: %v", err)
+	}
+	s.initFlows()
+	s.initWaits()
+	s.voice = voice.NewStore(time.Now)
 	if termMgr != nil {
 		s.terminals = termMgr
 		// First the callback, then the cleanup: exits while no server ran are never reported.
@@ -114,6 +167,7 @@ func NewServer(
 		if _, err := database.DeleteSessionsNotInTerminals(ids); err != nil {
 			log.Printf("terminals: drop sessions of gone terminals: %v", err)
 		}
+		s.forgetGoneCoordinators(live)
 	}
 	s.indexSched = newIndexScheduler(
 		cfg.Vexor.IndexInterval(),
@@ -164,9 +218,16 @@ func (s *Server) SetWikiHost(h *wikihost.Host) {
 }
 
 // SetSTTStarter sets how a transcription that finds the STT endpoint down
-// starts it again.
-func (s *Server) SetSTTStarter(start func()) {
+// starts it again. start reports whether the container is starting or running;
+// false (nothing to start) fails the transcription at once.
+func (s *Server) SetSTTStarter(start func() bool) {
 	s.sttStart = start
+}
+
+// SetModelInstaller sets how a model newly chosen in Settings for an endpoint that points at
+// the shared local container is installed there; install must not block.
+func (s *Server) SetModelInstaller(install func(model string)) {
+	s.modelInstall = install
 }
 
 // SetLLMClient injects the shared LLM client used for wiki link suggestions.
@@ -270,16 +331,35 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/workflow-agents/events", s.handleWorkflowAgentEvent)
 	mux.HandleFunc("POST /api/claude-sessions/events", s.handleSessionEvent)
 	mux.HandleFunc("GET /api/claude-sessions", s.handleListClaudeSessions)
+	s.registerSessionCheckRoutes(mux)
+	s.registerUsageRoutes(mux)
 	mux.HandleFunc("PUT /api/workflow-agents/{id}/status", s.handleSetWorkflowAgentStatus)
+
+	// Flows
+	s.registerFlowRoutes(mux)
+	s.registerRolesRoutes(mux)
+	s.registerRoleBlocksRoutes(mux)
+	s.registerRolesCheckRoutes(mux)
+
+	// Waits: open questions and permission requests
+	s.registerWaitsRoutes(mux)
+	s.registerReleaseRoutes(mux)
 
 	// System
 	mux.HandleFunc("GET /api/system/version", s.handleVersion)
 	mux.HandleFunc("POST /api/system/update", s.handleUpdate)
 	mux.HandleFunc("POST /api/system/restart", s.handleRestart)
 
+	// Superpowers
+	mux.HandleFunc("GET /api/superpowers", s.handleSuperpowers)
+	mux.HandleFunc("POST /api/superpowers/update", s.handleSuperpowersUpdate)
+
 	// STT
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)
 	mux.HandleFunc("GET /api/stt/status", s.handleSTTStatus)
+	mux.HandleFunc("POST /api/voice/speech", s.handleVoiceSpeech)
+	mux.HandleFunc("POST /api/voice/sentences", s.handleVoiceSentence)
+	mux.HandleFunc("POST /api/voice/prompt", s.handleVoicePrompt)
 
 	// Agents
 	mux.HandleFunc("GET /api/agents", s.handleListAgents)
@@ -337,6 +417,14 @@ func (s *Server) Handler() http.Handler {
 	// Global config
 	mux.HandleFunc("GET /api/config/language", s.handleGetLanguage)
 	mux.HandleFunc("PUT /api/config/language", s.handlePutLanguage)
+	mux.HandleFunc("GET /api/config/questions", s.handleGetQuestionsConfig)
+	mux.HandleFunc("PUT /api/config/questions", s.handlePutQuestionsConfig)
+	mux.HandleFunc("GET /api/config/release", s.handleGetReleaseConfig)
+	mux.HandleFunc("PUT /api/config/release", s.handlePutReleaseConfig)
+	mux.HandleFunc("GET /api/config/worktree", s.handleGetWorktreeConfig)
+	mux.HandleFunc("PUT /api/config/worktree", s.handlePutWorktreeConfig)
+	mux.HandleFunc("GET /api/config/voice", s.handleGetVoiceConfig)
+	mux.HandleFunc("PUT /api/config/voice", s.handlePutVoiceConfig)
 
 	// LLM config, status, usage, and connectivity test
 	mux.HandleFunc("GET /api/llm/config", s.handleGetLLMConfig)

@@ -1,66 +1,62 @@
-// What the HUD shows, worked out from Stratus API payloads: which workflow
-// is this session's, a workflow's phases in order, and the denials worth a toast.
+// What the HUD shows, worked out from Stratus API payloads: which flow is this
+// session's, how it reads on the band, and the denials worth a toast.
 
-import type { Denial, Workflow } from '../types'
+import type { Denial, Flow } from '../types'
 
-// Phase order per workflow, mirroring validTransitions in orchestration/state.go.
-// A complex spec plans twice: once before discovery, once after governance.
-const PHASES = {
-  spec: ['plan', 'implement', 'verify', 'learn'],
-  specComplex: ['plan', 'discovery', 'design', 'governance', 'plan', 'implement', 'verify', 'learn'],
-  bug: ['analyze', 'fix', 'review'],
+// Slovak names of the flow steps, as flow/catalog.go labels them; the API sends the keys only.
+const STEP_LABELS: Record<string, string> = {
+  clarify: 'Ujasnenie',
+  diagnose: 'Príčina',
+  plan: 'Plán',
+  implement: 'Realizácia',
+  finish: 'Zlúčenie',
 }
 
-export type Step = { name: string; isCurrent: boolean }
+export const stepLabel = (key: string) => STEP_LABELS[key] ?? key
 
-const isActive = (wf: Workflow) => !wf.aborted && wf.phase !== 'complete'
+const DIFFICULTY_LABELS: Record<string, string> = { simple: 'jednoduchá', normal: 'bežná', hard: 'náročná' }
 
-// A workflow is this session's when it names this session or none: one started in another
-// session is shown, but its toasts and actions stay there.
-export const isOwn = (wf: Workflow, sessionId: string) => !wf.session_id || wf.session_id === sessionId
+// A task without a level, or with one this HUD does not know, counts as normal, as the server does.
+export const difficultyLabel = (difficulty: string) => DIFFICULTY_LABELS[difficulty] ?? DIFFICULTY_LABELS.normal
 
-// Whether a complex spec went through design, so its plan is the second one. Not every
-// coordinator stores the design document, so an agent delegated in those phases counts too.
-const isPastDesign = (wf: Workflow) =>
-  !!wf.design_content || ['discovery', 'design', 'governance'].some(p => (wf.delegated_agents?.[p]?.length ?? 0) > 0)
+const updatedAt = (f: Flow) => Date.parse(f.updated_at) || 0
 
-// This session's active workflow, else the first active one (as the statusline does).
-export function pickWorkflow(list: readonly Workflow[], sessionId: string): Workflow | null {
-  const active = list.filter(isActive)
-  return active.find(wf => wf.session_id === sessionId) ?? active[0] ?? null
+// This session's running flow; of several, the most recently updated. Another session's flow is never shown.
+export function pickFlow(flows: readonly Flow[], sessionId: string): Flow | null {
+  let picked: Flow | null = null
+  for (const f of flows) {
+    if (f.status !== 'running' || !f.sessions.includes(sessionId)) continue
+    if (picked === null || updatedAt(f) > updatedAt(picked)) picked = f
+  }
+  return picked
 }
 
-export function steps(wf: Workflow): Step[] {
-  const phases =
-    wf.type === 'bug' ? PHASES.bug
-    : wf.complexity === 'complex' ? PHASES.specComplex
-    : PHASES.spec
-  // accept is the legacy name of the second plan
-  const phase = wf.phase === 'accept' ? 'plan' : wf.phase
-  const at = isPastDesign(wf) ? phases.lastIndexOf(phase) : phases.indexOf(phase)
-  return phases.map((name, i) => ({ name, isCurrent: i === at }))
+// What the plan's approval stands at; null while the flow has no plan.
+export function approvalLabel(f: Flow): string | null {
+  if (!f.plan_rel) return null
+  if (!f.approval) return 'čaká na schválenie'
+  return f.approval.stale ? 'schválenie neplatí' : 'plán schválený'
 }
 
-export function taskCount(wf: Workflow): { done: number; total: number } {
-  const tasks = wf.tasks ?? []
-  return { done: tasks.filter(t => t.status === 'done').length, total: wf.total_tasks || tasks.length }
+// A long title leaves the rest room on the band. Counted in code points, not UTF-16 units.
+const TITLE_MAX = 40
+const clip = (text: string) => {
+  const points = [...text]
+  return points.length > TITLE_MAX ? `${points.slice(0, TITLE_MAX).join('')}…` : text
 }
 
-// Phases a workflow may move to, mirroring validTransitions in orchestration/state.go,
-// with accept (the legacy name of plan) left out.
-const NEXT: Record<string, Record<string, string[]>> = {
-  spec: { design: ['governance', 'plan'], discovery: ['design'], governance: ['plan'], accept: ['implement'], implement: ['verify'], verify: ['implement', 'learn'], learn: ['complete'] },
-  bug: { analyze: ['fix'], fix: ['review'], review: ['fix', 'complete'] },
-}
-
-export function nextPhases(wf: Workflow): string[] {
-  // a spec's plan leads to discovery only before a complex one's design, else to implement
-  if (wf.type === 'spec' && wf.phase === 'plan') return wf.complexity === 'complex' && !isPastDesign(wf) ? ['discovery'] : ['implement']
-  return NEXT[wf.type]?.[wf.phase] ?? []
-}
-
-export function agentsNow(wf: Workflow): string[] {
-  return wf.delegated_agents?.[wf.phase] ?? []
+// ◆ title · running step (else last done) · úlohy 1/3 · plán schválený
+export function flowBand(f: Flow): string {
+  const steps = f.steps ?? []
+  const step = steps.find(s => s.status === 'running') ?? steps.filter(s => s.status === 'done').at(-1)
+  const tasks = f.tasks ?? []
+  const approval = approvalLabel(f)
+  return [
+    `◆ ${clip(f.title)}`,
+    ...(step ? [stepLabel(step.key)] : []),
+    ...(tasks.length > 0 ? [`úlohy ${tasks.filter(t => t.status === 'done').length}/${tasks.length}`] : []),
+    ...(approval ? [approval] : []),
+  ].join(' · ')
 }
 
 type DenialEvent = { id: number; ts: string; refs?: Record<string, unknown> | null }
@@ -90,21 +86,4 @@ const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
 
 export function parseClean<T>(text: string): T {
   return JSON.parse(text, (_key, value: unknown) => (typeof value === 'string' ? value.replace(CONTROL, '') : value)) as T
-}
-
-// The /goal that keeps a workflow running to completion: the same condition the coordinator
-// skills offer once their approval step is done. The evaluator only reads the conversation,
-// so the condition names evidence Claude prints (get_workflow and the review verdict)
-// and the coordinator instructions to continue with when they are not loaded yet.
-export function goalCondition(wf: Workflow): string {
-  const skill = wf.complexity === 'complex' ? 'spec-complex' : 'resume'
-  return `/goal Stratus workflow ${wf.id} is complete: the latest mcp__stratus__get_workflow output for ${wf.id} ` +
-    `in this conversation (or the same fields from GET /api/workflows/${wf.id} when that tool is unavailable) ` +
-    `shows phase "complete" and every task done, and the last code review shown has verdict PASS. Work through the remaining ` +
-    `phases in order; if the coordinator instructions for this workflow are not in this conversation, read ` +
-    `.claude/skills/${skill}/SKILL.md and continue ${wf.id} from its current phase as it describes. ` +
-    `Do not skip phases or weaken tests to make them pass. When a step needs my decision, ask me with ` +
-    `AskUserQuestion. This goal is also met, and you must then stop, when you cannot make progress without ` +
-    `me: your last message names exactly what is needed (a decision, a missing mcp__stratus tool, a failing ` +
-    `guard); do not retry a blocked step in later turns. Stop after 40 turns.`
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Sentinel errors for config validation.
@@ -160,12 +162,100 @@ type Config struct {
 	LLM                      LLMConfig   `json:"llm"`
 	Vexor                    VexorConfig `json:"vexor"`
 	STT                      STTConfig   `json:"stt"`
+	Voice                    VoiceConfig `json:"voice"`
 	SyncState                *SyncState  `json:"sync_state,omitempty"`
 	MetricsBroadcastInterval int         `json:"metrics_broadcast_interval"`
 	Wiki                     WikiConfig  `json:"wiki"`
 	// DailyTokenBudget caps LLM tokens per day across all subsystems.
 	DailyTokenBudget int         `json:"daily_token_budget"`
 	Learn            LearnConfig `json:"learn"`
+	// Questions configures how Claude's questions to the user are held for the dashboard.
+	Questions QuestionsConfig `json:"questions"`
+	// Release configures rule 3: which commands deploy the project.
+	Release ReleaseConfig `json:"release"`
+	// Worktree configures the dependency setup of a flow's worktree.
+	Worktree WorktreeConfig `json:"worktree"`
+}
+
+// Bounds of ReleaseConfig.DeployCommands.
+const (
+	MaxDeployCommands     = 20
+	MaxDeployCommandRunes = 200
+)
+
+// ReleaseConfig configures the commands rule 3 holds for the user's permission besides
+// push and merge.
+type ReleaseConfig struct {
+	// DeployCommands are command prefixes (for example "make release") that deploy. Default none.
+	DeployCommands []string `json:"deploy_commands"`
+}
+
+// ValidateReleaseConfig rejects more than 20 deploy commands, an entry with a line break, and
+// an entry that is empty or longer than 200 characters after trimming.
+func ValidateReleaseConfig(r ReleaseConfig) error {
+	if len(r.DeployCommands) > MaxDeployCommands {
+		return fmt.Errorf("deploy_commands may list at most %d commands, got %d", MaxDeployCommands, len(r.DeployCommands))
+	}
+	for i, c := range r.DeployCommands {
+		if strings.ContainsAny(c, "\r\n") {
+			return fmt.Errorf("deploy_commands[%d] must be a single line", i)
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(c)); n < 1 || n > MaxDeployCommandRunes {
+			return fmt.Errorf("deploy_commands[%d] must be 1 to %d characters, got %d", i, MaxDeployCommandRunes, n)
+		}
+	}
+	return nil
+}
+
+// Bounds of WorktreeConfig.SetupCommands.
+const (
+	MaxSetupCommands     = 10
+	MaxSetupCommandRunes = 300
+)
+
+// WorktreeConfig configures how a flow's worktree is prepared.
+type WorktreeConfig struct {
+	// SetupCommands run in the worktree root after it is created, in place of the detected
+	// dependency installs. Default none: Stratus detects them from lock files.
+	SetupCommands []string `json:"setup_commands"`
+}
+
+// ValidateWorktreeConfig rejects more than 10 setup commands, an entry with a line break, and
+// an entry that is empty or longer than 300 characters after trimming.
+func ValidateWorktreeConfig(w WorktreeConfig) error {
+	if len(w.SetupCommands) > MaxSetupCommands {
+		return fmt.Errorf("setup_commands may list at most %d commands, got %d", MaxSetupCommands, len(w.SetupCommands))
+	}
+	for i, c := range w.SetupCommands {
+		if strings.ContainsAny(c, "\r\n") {
+			return fmt.Errorf("setup_commands[%d] must be a single line", i)
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(c)); n < 1 || n > MaxSetupCommandRunes {
+			return fmt.Errorf("setup_commands[%d] must be 1 to %d characters, got %d", i, MaxSetupCommandRunes, n)
+		}
+	}
+	return nil
+}
+
+// Bounds of QuestionsConfig.WaitSeconds.
+const (
+	MinQuestionsWaitSeconds = 0
+	MaxQuestionsWaitSeconds = 600
+)
+
+// QuestionsConfig configures the open questions Claude asks the user.
+type QuestionsConfig struct {
+	// WaitSeconds is how long a hook holds a question for the dashboard before the
+	// terminal shows it. 0 never holds. Default 60, max 600.
+	WaitSeconds int `json:"wait_seconds"`
+}
+
+// ValidateQuestionsConfig rejects a wait_seconds outside 0..600.
+func ValidateQuestionsConfig(q QuestionsConfig) error {
+	if q.WaitSeconds < MinQuestionsWaitSeconds || q.WaitSeconds > MaxQuestionsWaitSeconds {
+		return fmt.Errorf("wait_seconds must be between %d and %d", MinQuestionsWaitSeconds, MaxQuestionsWaitSeconds)
+	}
+	return nil
 }
 
 // ValidLanguage returns true if s is a supported UI language code.
@@ -197,6 +287,109 @@ type STTConfig struct {
 	Model    string `json:"model"`
 	// Language is the ISO-639-1 code sent to Whisper; empty means auto-detect.
 	Language string `json:"language"`
+	// APIKey is sent as a Bearer token. It is write-only: no API answer contains it.
+	APIKey string `json:"api_key,omitempty"`
+}
+
+// VoiceConfig configures voice mode: the OpenAI-compatible speech endpoint that reads
+// replies aloud and the pause that ends a spoken sentence.
+type VoiceConfig struct {
+	TTSEndpoint string `json:"tts_endpoint"`
+	TTSModel    string `json:"tts_model"`
+	TTSVoice    string `json:"tts_voice"`
+	// TTSAPIKey is sent as a Bearer token. It is write-only: no API answer contains it.
+	TTSAPIKey string `json:"tts_api_key,omitempty"`
+	// SilenceMS is the pause in milliseconds that ends a spoken sentence. Default 800, 300..3000.
+	SilenceMS int `json:"silence_ms"`
+}
+
+// Bounds of the transcription and speech settings.
+const (
+	MaxVoiceEndpointRunes = 300
+	MaxVoiceNameRunes     = 200
+	MaxVoiceKeyRunes      = 500
+	MinVoiceSilenceMS     = 300
+	MaxVoiceSilenceMS     = 3000
+)
+
+var voiceLanguagePattern = regexp.MustCompile(`^[a-z]{2}$`)
+
+// ValidateVoiceSettings checks the transcription and speech settings and names the field it
+// rejects as the voice settings API does (stt.endpoint, tts.voice, silence_ms, ...): an
+// endpoint must be an absolute http(s) URL of at most 300 characters; a model and the voice
+// 1 to 200 characters on one line; the language "" (auto-detect) or two lowercase letters;
+// a key at most 500 characters; silence_ms 300..3000.
+func ValidateVoiceSettings(stt STTConfig, voice VoiceConfig) error {
+	for _, err := range []error{
+		validateVoiceEndpoint("stt.endpoint", stt.Endpoint),
+		validateVoiceName("stt.model", stt.Model),
+		validateVoiceLanguage(stt.Language),
+		validateVoiceKey("stt.api_key", stt.APIKey),
+		validateVoiceEndpoint("tts.endpoint", voice.TTSEndpoint),
+		validateVoiceName("tts.model", voice.TTSModel),
+		validateVoiceName("tts.voice", voice.TTSVoice),
+		validateVoiceKey("tts.api_key", voice.TTSAPIKey),
+	} {
+		if err != nil {
+			return err
+		}
+	}
+	if voice.SilenceMS < MinVoiceSilenceMS || voice.SilenceMS > MaxVoiceSilenceMS {
+		return fmt.Errorf("silence_ms must be between %d and %d", MinVoiceSilenceMS, MaxVoiceSilenceMS)
+	}
+	return nil
+}
+
+func validateVoiceEndpoint(field, endpoint string) error {
+	if n := utf8.RuneCountInString(endpoint); n > MaxVoiceEndpointRunes {
+		return fmt.Errorf("%s must be at most %d characters, got %d", field, MaxVoiceEndpointRunes, n)
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%s must be an absolute http or https URL", field)
+	}
+	return nil
+}
+
+func validateVoiceName(field, name string) error {
+	if strings.ContainsAny(name, "\r\n") {
+		return fmt.Errorf("%s must be a single line", field)
+	}
+	if n := utf8.RuneCountInString(strings.TrimSpace(name)); n < 1 || n > MaxVoiceNameRunes {
+		return fmt.Errorf("%s must be 1 to %d characters, got %d", field, MaxVoiceNameRunes, n)
+	}
+	return nil
+}
+
+func validateVoiceLanguage(language string) error {
+	if language != "" && !voiceLanguagePattern.MatchString(language) {
+		return errors.New(`stt.language must be "" (auto-detect) or two lowercase letters`)
+	}
+	return nil
+}
+
+func validateVoiceKey(field, key string) error {
+	if utf8.RuneCountInString(key) > MaxVoiceKeyRunes {
+		return fmt.Errorf("%s must be at most %d characters", field, MaxVoiceKeyRunes)
+	}
+	return nil
+}
+
+// localSTTPort is the host port of the shared speaches container that serve starts.
+const localSTTPort = "8011"
+
+// PointsAtLocalSTT reports whether endpoint is the shared local speaches container: host
+// localhost, 127.0.0.1 or ::1 and port 8011.
+func PointsAtLocalSTT(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Port() != localSTTPort {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }
 
 func Default() Config {
@@ -225,6 +418,12 @@ func Default() Config {
 			Model:    "matoog/whisper-large-v3-turbo-sk-ct2",
 			Language: "sk",
 		},
+		Voice: VoiceConfig{
+			TTSEndpoint: "http://localhost:8011",
+			TTSModel:    "speaches-ai/piper-sk_SK-lili-medium",
+			TTSVoice:    "lili",
+			SilenceMS:   800,
+		},
 		MetricsBroadcastInterval: 30,
 		Wiki: WikiConfig{
 			Enabled:            false,
@@ -252,6 +451,7 @@ func Default() Config {
 		Learn: LearnConfig{
 			PipelineTimeoutSec: 180,
 		},
+		Questions: QuestionsConfig{WaitSeconds: 60},
 	}
 }
 
@@ -302,6 +502,103 @@ func (c *Config) SaveLocked(path string) error {
 		}
 	}
 	return WriteFileAtomic(path, data)
+}
+
+// SaveSection rewrites one top-level key of the JSON object at path and keeps
+// every other key, in its order. It takes the write lock. A nil or empty value
+// removes the key; removing a key of a missing file creates nothing. A file
+// that is not a JSON object is an error and stays untouched. Use it for a
+// section Config does not own, such as "roles"; SaveLocked keeps those.
+func SaveSection(path, key string, value json.RawMessage) error {
+	value = bytes.TrimSpace(value)
+	if len(value) > 0 && !json.Valid(value) {
+		return fmt.Errorf("save section %q of %s: value is not valid JSON", key, path)
+	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+
+	names, sections, err := readSections(path)
+	if err != nil {
+		return fmt.Errorf("save section %q: %w", key, err)
+	}
+	_, present := sections[key]
+	switch {
+	case len(value) == 0 && !present:
+		return nil
+	case len(value) == 0:
+		delete(sections, key)
+		for i, name := range names {
+			if name == key {
+				names = append(names[:i], names[i+1:]...)
+				break
+			}
+		}
+	case !present:
+		names = append(names, key)
+		sections[key] = value
+	default:
+		sections[key] = value
+	}
+
+	var out bytes.Buffer
+	out.WriteString("{")
+	for i, name := range names {
+		encoded, err := json.Marshal(name)
+		if err != nil {
+			return fmt.Errorf("save section %q: encode key %q: %w", key, name, err)
+		}
+		if i > 0 {
+			out.WriteString(",")
+		}
+		out.WriteString("\n  ")
+		out.Write(encoded)
+		out.WriteString(": ")
+		if err := json.Indent(&out, sections[name], "  ", "  "); err != nil {
+			return fmt.Errorf("save section %q: indent %q: %w", key, name, err)
+		}
+	}
+	if len(names) > 0 {
+		out.WriteString("\n")
+	}
+	out.WriteString("}")
+	return WriteFileAtomic(path, out.Bytes())
+}
+
+// readSections reads the top-level keys of the JSON object at path, in file
+// order, with their raw values. A missing or empty file has none.
+func readSections(path string) ([]string, map[string]json.RawMessage, error) {
+	sections := map[string]json.RawMessage{}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && len(bytes.TrimSpace(raw)) == 0) {
+		return nil, sections, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, nil, fmt.Errorf("%s is not a JSON object", path)
+	}
+	var names []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		name, _ := tok.(string)
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		if _, dup := sections[name]; !dup {
+			names = append(names, name)
+		}
+		sections[name] = value
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return names, sections, nil
 }
 
 // ownedKeys returns the lower-cased json names of Config's top-level fields.

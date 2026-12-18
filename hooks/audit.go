@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// denialLogName is the JSONL file every guard denial is appended to.
-const denialLogName = "hook_denials.jsonl"
+// DenialLogName is the JSONL file every guard denial is appended to, in the data directory.
+const DenialLogName = "hook_denials.jsonl"
 
 // auditDenial records a blocked tool call. Without it a denial reached only the agent:
 // when the agent answered by ending its turn, the coordinator never learned which command
@@ -35,6 +35,9 @@ func auditDenial(event HookEvent, hookName, reason string, refs map[string]any) 
 	}
 	if path, _ := event.ToolInput["file_path"].(string); path != "" {
 		record["file_path"] = path
+	}
+	if event.Cwd != "" {
+		record["cwd"] = event.Cwd
 	}
 	for k, v := range refs {
 		if s, ok := v.(string); ok && s == "" {
@@ -63,7 +66,7 @@ func appendDenialLine(record map[string]any) {
 	if err != nil {
 		return
 	}
-	f, err := os.OpenFile(filepath.Join(dir, denialLogName), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(filepath.Join(dir, DenialLogName), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -397,5 +398,96 @@ func TestSave_NonObjectFileWritesStructOnly(t *testing.T) {
 				t.Errorf("got %s, want the struct only", got)
 			}
 		})
+	}
+}
+
+func TestSaveSection_ReplacesOnlyThatKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".stratus.json")
+	original := `{"port": 41777, "roles": {"old": true}, "stt": {"x": [1, 2]}, "language": "sk"}`
+	if err := os.WriteFile(path, []byte(original), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSection(path, "roles", json.RawMessage(`{"lead":{"model":"opus","effort":"high"}}`)); err != nil {
+		t.Fatalf("SaveSection: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeObject(t, raw)
+	want := decodeObject(t, []byte(original))
+	want["roles"] = json.RawMessage(`{"lead":{"model":"opus","effort":"high"}}`)
+	if len(got) != len(want) {
+		t.Fatalf("keys = %d, want %d:\n%s", len(got), len(want), raw)
+	}
+	for key, value := range want {
+		if !sameJSON(t, got[key], value) {
+			t.Errorf("%s = %s, want %s", key, got[key], value)
+		}
+	}
+	if strings.Index(string(raw), `"port"`) > strings.Index(string(raw), `"stt"`) {
+		t.Errorf("key order changed:\n%s", raw)
+	}
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0o640 {
+		t.Errorf("mode = %v, want 0640", info.Mode().Perm())
+	}
+}
+
+func TestSaveSection_AddsKeyAndCreatesFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".stratus.json")
+	if err := SaveSection(path, "roles", json.RawMessage(`{"a":1}`)); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := SaveSection(path, "other", json.RawMessage(`2`)); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	raw, _ := os.ReadFile(path)
+	got := decodeObject(t, raw)
+	if len(got) != 2 || !sameJSON(t, got["roles"], json.RawMessage(`{"a":1}`)) || !sameJSON(t, got["other"], json.RawMessage(`2`)) {
+		t.Errorf("unexpected file:\n%s", raw)
+	}
+}
+
+func TestSaveSection_EmptyRemovesKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".stratus.json")
+	if err := os.WriteFile(path, []byte(`{"port": 1, "roles": {"a": 1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSection(path, "roles", nil); err != nil {
+		t.Fatalf("SaveSection: %v", err)
+	}
+	raw, _ := os.ReadFile(path)
+	got := decodeObject(t, raw)
+	if _, ok := got["roles"]; ok || len(got) != 1 {
+		t.Errorf("want only port left:\n%s", raw)
+	}
+}
+
+func TestSaveSection_EmptyOnMissingFileCreatesNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".stratus.json")
+	if err := SaveSection(path, "roles", nil); err != nil {
+		t.Fatalf("SaveSection: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("file exists after removing a key of a missing file: %v", err)
+	}
+}
+
+func TestSaveSection_RejectsInvalidValueAndNonObjectFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".stratus.json")
+	if err := os.WriteFile(path, []byte(`[1, 2]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSection(path, "roles", json.RawMessage(`{}`)); err == nil {
+		t.Error("non-object file: want an error")
+	}
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSection(path, "roles", json.RawMessage(`{bad`)); err == nil {
+		t.Error("invalid value: want an error")
+	}
+	if raw, _ := os.ReadFile(path); string(raw) != `{}` {
+		t.Errorf("file changed by failed saves: %s", raw)
 	}
 }

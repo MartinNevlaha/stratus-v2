@@ -315,7 +315,13 @@ CREATE TABLE IF NOT EXISTS workflow_agents (
     should_fix      INTEGER NOT NULL DEFAULT 0,
     suggestion      INTEGER NOT NULL DEFAULT 0,
     tokens_in       INTEGER NOT NULL DEFAULT 0,
-    tokens_out      INTEGER NOT NULL DEFAULT 0
+    tokens_out      INTEGER NOT NULL DEFAULT 0,
+    role            TEXT NOT NULL DEFAULT '',
+    difficulty      TEXT NOT NULL DEFAULT '',
+    model           TEXT NOT NULL DEFAULT '',
+    effort          TEXT NOT NULL DEFAULT '',
+    tool_use_id     TEXT NOT NULL DEFAULT '',
+    reported_effort TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_workflow_agents_workflow ON workflow_agents(workflow_id);
@@ -375,7 +381,45 @@ CREATE TABLE IF NOT EXISTS claude_sessions (
     error           TEXT NOT NULL DEFAULT '',
     permission_mode TEXT NOT NULL DEFAULT '',
     started_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
+    updated_at      TEXT NOT NULL,
+    model           TEXT NOT NULL DEFAULT '',
+    role            TEXT NOT NULL DEFAULT '',
+    overrides       TEXT NOT NULL DEFAULT '',
+    tokens_in       INTEGER NOT NULL DEFAULT 0,
+    tokens_out      INTEGER NOT NULL DEFAULT 0,
+    effort          TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_claude_sessions_terminal ON claude_sessions(terminal_id);
+
+-- Token usage of each session as last read from its transcript; kept after the session ends.
+CREATE TABLE IF NOT EXISTS session_usage (
+    session_id TEXT PRIMARY KEY,
+    role       TEXT NOT NULL DEFAULT '',
+    model      TEXT NOT NULL DEFAULT '',
+    flow_id    TEXT NOT NULL DEFAULT '',
+    tokens_in  INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_usage_updated ON session_usage(updated_at);
+
+CREATE TABLE IF NOT EXISTS flows (
+    id           TEXT PRIMARY KEY,
+    status       TEXT NOT NULL DEFAULT 'running',
+    lead_session TEXT NOT NULL DEFAULT '',
+    plan_rel     TEXT NOT NULL DEFAULT '',
+    design_rel   TEXT NOT NULL DEFAULT '',
+    state_json   TEXT NOT NULL DEFAULT '{}',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_flows_status ON flows(status);
+
+CREATE TABLE IF NOT EXISTS flow_sessions (
+    flow_id     TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    attached_at TEXT NOT NULL,
+    PRIMARY KEY (flow_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_flow_sessions_session ON flow_sessions(session_id);
 `

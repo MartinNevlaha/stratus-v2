@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { mount, unmount } from 'svelte'
 import TerminalTabs from './TerminalTabs.svelte'
 import type { TerminalInfo } from '$lib/terminals'
+import { appState } from '$lib/store'
+import type { Wait } from '$lib/types'
 
 vi.mock('./Terminal.svelte')
 
@@ -17,6 +19,8 @@ interface StubOptions {
   preflightStatus?: number
   postStatus?: number
   postBody?: unknown
+  rolesLeadMode?: string
+  rolesDelayMs?: number
 }
 
 function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
@@ -26,6 +30,10 @@ function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
     const method = init?.method ?? 'GET'
     calls.push({ url, method, body: init?.body as string | undefined })
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+    if (url.endsWith('/api/roles')) {
+      if (opts.rolesDelayMs) await new Promise((r) => setTimeout(r, opts.rolesDelayMs))
+      return json({ table: { lead: { model: 'opus', effort: 'high', mode: opts.rolesLeadMode ?? 'default' } } })
+    }
     if (url.endsWith('/api/terminals/preflight')) {
       if (opts.preflightStatus) return json({ error: 'preflight exploded' }, opts.preflightStatus)
       return json({ warnings: [], next_lead_name: 'Vedenie 2' })
@@ -34,6 +42,14 @@ function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
       return json(opts.postBody ?? { id: 'lead-2', label: 'Vedenie 2', warnings: [] }, opts.postStatus ?? 201)
     }
     if (url.endsWith('/api/terminals')) return json({ terminals })
+    if (url.endsWith('/api/waits')) return json({ waits: [] })
+    if (url.endsWith('/api/config/voice')) {
+      return json({
+        stt: { endpoint: '', model: '', language: 'sk', has_key: false },
+        tts: { endpoint: '', model: '', voice: '', has_key: false },
+        silence_ms: 800,
+      })
+    }
     if (method === 'DELETE') return new Response(null, { status: 204 })
     return json({})
   }))
@@ -93,6 +109,26 @@ it('should render a red bez povolení badge for a lead in bypassPermissions', as
   }
 })
 
+it('should show the mode badge and the Remote Control icon on a coordinator tab, not on a shell', async () => {
+  stubFetch([
+    lead({ id: 'coord-1', kind: 'coordinator', label: 'Koordinátor', permission_mode: 'bypassPermissions' }),
+    lead({ id: 'shell-1', kind: 'shell', label: 'Terminál', permission_mode: '' }),
+  ])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelectorAll('.tab')).toHaveLength(2))
+    const [coordinator, shell] = [...target.querySelectorAll('.tab')] as HTMLElement[]
+    const badge = coordinator.querySelector('.mode-badge') as HTMLElement | null
+    expect(badge?.textContent).toBe('bez povolení')
+    expect(badge?.classList.contains('bypass')).toBe(true)
+    expect(coordinator.querySelector('[aria-label="Remote Control"]')).not.toBeNull()
+    expect(shell.querySelector('.mode-badge')).toBeNull()
+    expect(shell.querySelector('[aria-label="Remote Control"]')).toBeNull()
+  } finally {
+    await unmount(app)
+  }
+})
+
 it('should post kind lead with the chosen mode when Spustiť Vedenie is clicked', async () => {
   stubFetch([lead()])
   const { target, app } = await render()
@@ -105,6 +141,55 @@ it('should post kind lead with the chosen mode when Spustiť Vedenie is clicked'
     await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
     const post = calls.find((c) => c.method === 'POST')!
     expect(JSON.parse(post.body!)).toEqual({ kind: 'lead', permission_mode: 'plan' })
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should preselect the lead mode of the roles table when the menu opens', async () => {
+  stubFetch([lead()], { rolesLeadMode: 'acceptEdits' })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    const menu = target.querySelector('.menu') as HTMLElement
+    await vi.waitFor(() => expect(button(menu, 'prijímať úpravy').getAttribute('aria-pressed')).toBe('true'))
+    expect(button(menu, 'predvolený').getAttribute('aria-pressed')).toBe('false')
+    button(target, 'Spustiť Vedenie').click()
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(JSON.parse(calls.find((c) => c.method === 'POST')!.body!)).toEqual({ kind: 'lead', permission_mode: 'acceptEdits' })
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should keep the mode the user picked when the roles table answers later', async () => {
+  stubFetch([lead()], { rolesLeadMode: 'acceptEdits', rolesDelayMs: 300 })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    // Picked before the roles answer arrives.
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    const menu = target.querySelector('.menu') as HTMLElement
+    button(menu, 'plán').click()
+    await new Promise((r) => setTimeout(r, 450))
+    expect(button(menu, 'plán').getAttribute('aria-pressed')).toBe('true')
+    expect(button(menu, 'prijímať úpravy').getAttribute('aria-pressed')).toBe('false')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should post no mode from the empty-state button so that the server uses the table', async () => {
+  stubFetch([])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Žiadny terminál.'))
+    button(target, 'Nové Vedenie').click()
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(JSON.parse(calls.find((c) => c.method === 'POST')!.body!)).toEqual({ kind: 'lead' })
   } finally {
     await unmount(app)
   }
@@ -289,5 +374,125 @@ it('should select the tab of a lead whose mode badge is clicked', async () => {
     await vi.waitFor(() => expect(tabs()[1].getAttribute('aria-selected')).toBe('true'))
   } finally {
     await unmount(app)
+  }
+})
+
+it('should show only the waits of the active terminal above it', async () => {
+  stubFetch([lead({ id: 'lead-1' }), lead({ id: 'lead-2', label: 'Vedenie 2' })])
+  const wait = (id: string, terminal_id: string, flow_title: string) =>
+    ({ id, kind: 'permission', session_id: 's1', terminal_id, flow_title, tool_name: 'Bash', state: 'terminal', created_at: '' }) as Wait
+  appState.dashboard = { waits: [wait('w1', 'lead-1', 'Prvý flow'), wait('w2', 'lead-2', 'Druhý flow')] } as never
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Prvý flow'))
+    expect(target.textContent).not.toContain('Druhý flow')
+  } finally {
+    await unmount(app)
+    appState.dashboard = null
+  }
+})
+
+// A microphone and Web Audio without hardware: each getUserMedia call answers a stream with one track.
+function stubAudio(opts: { denied?: boolean } = {}): { stop: Mock }[] {
+  const tracks: { stop: Mock }[] = []
+  class FakeAudioContext {
+    state = 'running'
+    sampleRate = 16000
+    destination = {}
+    resume = vi.fn(() => Promise.resolve())
+    close = vi.fn(() => Promise.resolve())
+    createMediaStreamSource() {
+      return { connect: vi.fn(), disconnect: vi.fn() }
+    }
+    createScriptProcessor() {
+      return { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null }
+    }
+  }
+  vi.stubGlobal('AudioContext', FakeAudioContext)
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      getUserMedia: vi.fn(async () => {
+        if (opts.denied) throw new Error('NotAllowedError')
+        const track = { stop: vi.fn() }
+        tracks.push(track)
+        return { getTracks: () => [track] }
+      }),
+    },
+  })
+  return tracks
+}
+
+const voiceToggles = (target: HTMLElement) =>
+  [...target.querySelectorAll('button[title="Hlasový režim"]')] as HTMLButtonElement[]
+
+it('should show the voice toggle on lead and coordinator tabs, not on a shell', async () => {
+  stubFetch([
+    lead(),
+    lead({ id: 'coord-1', kind: 'coordinator', label: 'Koordinátor' }),
+    lead({ id: 'shell-1', kind: 'shell', label: 'Terminál', permission_mode: '' }),
+  ])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelectorAll('.tab')).toHaveLength(3))
+    const tabs = [...target.querySelectorAll('.tab')]
+    expect(tabs.map((t) => t.querySelector('button[title="Hlasový režim"]') !== null)).toEqual([true, true, false])
+    expect(voiceToggles(target).map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'false'])
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should turn voice mode off on one tab when it is turned on for another', async () => {
+  const tracks = stubAudio()
+  stubFetch([lead(), lead({ id: 'lead-2', label: 'Vedenie 2' })])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(voiceToggles(target)).toHaveLength(2))
+    voiceToggles(target)[0].click()
+    await vi.waitFor(() => expect(voiceToggles(target)[0].getAttribute('aria-pressed')).toBe('true'))
+    await vi.waitFor(() => expect(tracks).toHaveLength(1))
+
+    voiceToggles(target)[1].click()
+    await vi.waitFor(() => expect(voiceToggles(target)[1].getAttribute('aria-pressed')).toBe('true'))
+    expect(voiceToggles(target)[0].getAttribute('aria-pressed')).toBe('false')
+    await vi.waitFor(() => expect(tracks[0].stop).toHaveBeenCalled())
+    await vi.waitFor(() => expect(tracks).toHaveLength(2))
+    expect(tracks[1].stop).not.toHaveBeenCalled()
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should stop the microphone tracks when voice mode is turned off', async () => {
+  const tracks = stubAudio()
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(voiceToggles(target)).toHaveLength(1))
+    voiceToggles(target)[0].click()
+    await vi.waitFor(() => expect(calls.some((c) => c.url.endsWith('/api/waits'))).toBe(true))
+    expect(tracks[0].stop).not.toHaveBeenCalled()
+
+    voiceToggles(target)[0].click()
+    await vi.waitFor(() => expect(tracks[0].stop).toHaveBeenCalled())
+    expect(voiceToggles(target)[0].getAttribute('aria-pressed')).toBe('false')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should say so when the microphone cannot be turned on', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  stubAudio({ denied: true })
+  stubFetch([lead()])
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(voiceToggles(target)).toHaveLength(1))
+    voiceToggles(target)[0].click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Mikrofón sa nepodarilo zapnúť.'))
+    expect(voiceToggles(target)[0].getAttribute('aria-pressed')).toBe('false')
+  } finally {
+    await unmount(app)
+    vi.restoreAllMocks()
   }
 })

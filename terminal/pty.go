@@ -245,6 +245,9 @@ func (m *Manager) CreateWith(id string, opts CreateOptions) (*Session, error) {
 		Kind:           cmp.Or(opts.Kind, KindShell),
 		Label:          cmp.Or(opts.Label, defaultLabel),
 		PermissionMode: opts.PermissionMode,
+		FlowID:         opts.FlowID,
+		Model:          opts.Model,
+		Effort:         opts.Effort,
 		CreatedAt:      time.Now().UTC(),
 	}
 	if err := writeSidecar(sock, info); err != nil {
@@ -280,7 +283,8 @@ func (m *Manager) start(sock, id string, opts CreateOptions) (*Session, error) {
 	if base == nil {
 		base = os.Environ()
 	}
-	cmd.Env = holderEnv(base, id, opts.Unset)
+	// opts.Env comes last: exec keeps the last value of a repeated name.
+	cmd.Env = append(holderEnv(base, id, opts.Unset), opts.Env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, errFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err = cmd.Start()
@@ -406,6 +410,21 @@ func (m *Manager) List() []Info {
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
 	return list
+}
+
+// LiveForFlow returns the coordinator terminal of flowID that has not exited.
+func (m *Manager) LiveForFlow(flowID string) (Info, bool) {
+	if flowID == "" {
+		return Info{}, false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, s := range m.sessions {
+		if s.info.Kind == KindCoordinator && s.info.FlowID == flowID {
+			return s.info, true
+		}
+	}
+	return Info{}, false
 }
 
 // Close ends terminal id as Session.Close does. It returns ErrNotFound when no

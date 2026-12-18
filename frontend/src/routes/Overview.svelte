@@ -2,12 +2,13 @@
   import { onMount } from 'svelte'
   import { continuationText } from '$lib/runtime'
   import { appState, dismissUpdate } from '$lib/store'
-  import { listWorkflows, deleteWorkflow, listPastItems } from '$lib/api'
+  import { listWorkflows, deleteWorkflow, listPastItems, listFlows } from '$lib/api'
   import PhaseTimeline from '../components/PhaseTimeline.svelte'
   import WorkflowActivity from '../components/WorkflowActivity.svelte'
   import WorkflowDetail from '../components/WorkflowDetail.svelte'
-  import MissionControl from '../components/MissionControl.svelte'
-  import type { WorkflowState, PastItem } from '$lib/types'
+  import FlowCard from '../components/FlowCard.svelte'
+  import WaitCard from '../components/WaitCard.svelte'
+  import type { WorkflowState, PastItem, Flow } from '$lib/types'
 
   let allWorkflows = $state<WorkflowState[]>([])
   let confirmDelete = $state<string | null>(null)
@@ -29,6 +30,11 @@
   // A focused workflow may already be finished: its agents and tasks stay inspectable.
   let visibleWfs = $derived(focusId ? allWorkflows.filter(w => w.id === focusId) : activeWfs)
 
+  let waits = $derived(appState.dashboard?.waits ?? [])
+  let runningFlows = $derived(appState.dashboard?.flows ?? [])
+  let doneFlows = $state<Flow[]>([])
+  let visibleDoneFlows = $derived(doneFlows.filter(f => !runningFlows.some(r => r.id === f.id)))
+
   let pastItems = $state<PastItem[]>([])
   let pastTotal = $state(0)
   let pastOffset = $state(0)
@@ -49,6 +55,13 @@
   async function loadWorkflows() {
     try {
       allWorkflows = await listWorkflows()
+    } catch { /* ignore */ }
+  }
+
+  async function loadDoneFlows() {
+    try {
+      const res = await listFlows('all', 20)
+      doneFlows = res.flows.filter(f => f.status !== 'running')
     } catch { /* ignore */ }
   }
 
@@ -112,6 +125,7 @@
   onMount(() => {
     loadWorkflows()
     loadPastItems()
+    loadDoneFlows()
     const onHash = () => { focusId = readFocusId() }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
@@ -120,6 +134,7 @@
   $effect(() => {
     const _ = appState.dashboard
     loadWorkflows()
+    loadDoneFlows()
   })
 </script>
 
@@ -160,9 +175,31 @@
     </div>
   {/if}
 
-  <!-- Active workflows -->
+  <!-- Waits -->
+  {#if !focusId && waits.length > 0}
+    <div class="section-title">Čaká na teba</div>
+    {#each waits as wait (wait.id)}
+      <WaitCard {wait} />
+    {/each}
+  {/if}
+
+  <!-- Flows -->
   {#if !focusId}
-    {#if activeWfs.length > 0}<MissionControl />{/if}
+    <div class="section-title">Flowy</div>
+    {#if runningFlows.length > 0}
+      {#each runningFlows as flow (flow.id)}
+        <FlowCard {flow} />
+      {/each}
+    {:else}
+      <div class="empty">Žiadny bežiaci flow. Väčšiu zmenu začni v relácii Vedenia, Stratus ju sleduje sám.</div>
+    {/if}
+
+    {#if visibleDoneFlows.length > 0}
+      <div class="section-title">Hotové flowy</div>
+      {#each visibleDoneFlows as flow (flow.id)}
+        <FlowCard {flow} collapsed />
+      {/each}
+    {/if}
   {/if}
   {#if focusId}
     <a class="focus-back" href="#/" onclick={() => { focusId = null }}>← All workflows</a>
@@ -170,9 +207,9 @@
   {#if focusId && visibleWfs.length === 1}
     <WorkflowDetail wf={visibleWfs[0]} />
   {:else if visibleWfs.length === 0}
-    <div class="empty">
-      {#if focusId}Workflow <code>{focusId}</code> was not found.{:else}No active workflows. Use <code>/spec</code> or <code>/bug</code> to start one.{/if}
-    </div>
+    {#if focusId}
+      <div class="empty">Workflow <code>{focusId}</code> was not found.</div>
+    {/if}
   {:else}
     {#each visibleWfs as wf (wf.id)}
       <div class="workflow-card">

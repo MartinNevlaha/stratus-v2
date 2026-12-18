@@ -10,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"sort"
+
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
 // protocolVersions are the MCP revisions this server speaks, newest first. A client is
@@ -18,12 +20,13 @@ import (
 var protocolVersions = []string{"2025-06-18", "2024-11-05"}
 
 // instructions reach the model with the tool list (Claude Code shows them as server
-// instructions), so they say when to use which tool, not how each one works.
-const instructions = `Stratus tracks this project's spec/bug workflows, memory, governance docs, and wiki.
-- Register a workflow with register_workflow before delegating to any delivery-* agent, and pass its workflow_id with every delegation.
-- Move between phases only with transition_phase; the server rejects transitions the workflow's state machine does not allow.
+// instructions), so they say when to use which tool, not how each one works. They carry the
+// role instruction with the default table; the SessionStart hook gives the effective one.
+var instructions = `Stratus tracks this project's flows (larger changes done with Superpowers skills), memory, governance docs, and wiki.
+- For a larger change, call flow_start once with a title, the steps you chose and why; when you change the steps, call flow_steps with the reason. Stratus follows the rest from the skills you run and the files they write.
+- In the plan, give each task a line ` + "`**Náročnosť:** jednoduchá|bežná|náročná — <reason in one line>`" + ` (simple: 1–2 files with exact steps; normal: several files fitting into existing code; hard: design decisions, concurrency, security or data migration). When the plan is written, call flow_approve with the flow id (or your session_id) and a one-sentence summary before implementing; Claude Code asks the user to approve it.
 - Before planning, implementing or reviewing, use retrieve for code, governance and wiki context; search, timeline and get_observations recall past decisions.
-` + commsInstructions
+` + roles.Instruction(roles.Default()) + "\n" + commsInstructions
 
 // Server handles MCP JSON-RPC communication over stdio.
 type Server struct {
@@ -40,7 +43,10 @@ type Tool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 	// ReadOnly marks a tool that only reads Stratus state (annotated readOnlyHint).
 	ReadOnly bool
-	Handler  func(args map[string]any) (any, error)
+	// Meta is listed as the tool's _meta when set; Claude Code reads
+	// "anthropic/requiresUserInteraction" from it to ask the user before the call.
+	Meta    map[string]any
+	Handler func(args map[string]any) (any, error)
 }
 
 // New creates a new MCP server reading from stdin and writing to stdout.
@@ -148,6 +154,9 @@ func (s *Server) handle(req jsonRPCRequest) {
 			if t.ReadOnly {
 				entry["annotations"] = map[string]any{"readOnlyHint": true}
 			}
+			if t.Meta != nil {
+				entry["_meta"] = t.Meta
+			}
 			list = append(list, entry)
 		}
 		sort.Slice(list, func(i, j int) bool { return list[i]["name"].(string) < list[j]["name"].(string) })
@@ -175,9 +184,14 @@ func (s *Server) handle(req jsonRPCRequest) {
 			})
 			return
 		}
-		text, _ := json.Marshal(result)
+		// A string result is the text itself; anything else is sent as JSON.
+		text, ok := result.(string)
+		if !ok {
+			raw, _ := json.Marshal(result)
+			text = string(raw)
+		}
 		s.send(req.ID, map[string]any{
-			"content": []map[string]any{{"type": "text", "text": string(text)}},
+			"content": []map[string]any{{"type": "text", "text": text}},
 		})
 
 	default:

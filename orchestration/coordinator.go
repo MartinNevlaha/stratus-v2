@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
 // ErrWorkflowNotFound is returned when a workflow ID does not exist in the database.
@@ -188,6 +190,15 @@ func validatePhaseReadiness(state *WorkflowState, to Phase) []string {
 	return warnings
 }
 
+// isReviewer reports whether a delegated agent reviews: the review role agent, or the
+// delivery-code-reviewer a workflow started before the role agents recorded.
+func isReviewer(agent string) bool {
+	if role, ok := roles.RoleForAgent(agent); ok {
+		return role == roles.Review
+	}
+	return agent == "delivery-code-reviewer"
+}
+
 func validateSpecPhaseReadiness(state *WorkflowState, to Phase) []string {
 	var warnings []string
 
@@ -226,13 +237,7 @@ func validateSpecPhaseReadiness(state *WorkflowState, to Phase) []string {
 			if phaseDelegations == nil {
 				phaseDelegations = []string{}
 			}
-			hasReviewer := false
-			for _, agent := range phaseDelegations {
-				if agent == "delivery-code-reviewer" {
-					hasReviewer = true
-					break
-				}
-			}
+			hasReviewer := slices.ContainsFunc(phaseDelegations, isReviewer)
 			if !hasReviewer {
 				warnings = append(warnings,
 					"transitioning to learn without code review delegation")
@@ -282,13 +287,7 @@ func validateBugPhaseReadiness(state *WorkflowState, to Phase) []string {
 			if phaseDelegations == nil {
 				phaseDelegations = []string{}
 			}
-			hasReviewer := false
-			for _, agent := range phaseDelegations {
-				if agent == "delivery-code-reviewer" {
-					hasReviewer = true
-					break
-				}
-			}
+			hasReviewer := slices.ContainsFunc(phaseDelegations, isReviewer)
 			if !hasReviewer {
 				warnings = append(warnings,
 					"transitioning to complete without code review delegation")
@@ -325,17 +324,28 @@ func (c *Coordinator) Transition(id string, to Phase) (*WorkflowState, error) {
 	}
 
 	if to == PhaseComplete && from == PhaseLearn {
-		snapshot := *state
-		go RunLearnPipeline(context.Background(), LearnPipelineDeps{
-			State:      &snapshot,
-			WikiStore:  c.wikiStore,
-			Enricher:   c.enricher,
-			EventStore: c.learnEventStore,
-			Timeout:    c.learnPipelineTimeout,
-		})
+		c.startLearnPipeline(state)
 	}
 
 	return state, nil
+}
+
+// DocumentFlow writes the Wiki page of a flow that has ended, in the background and
+// the same way the learn→complete transition does. The caller keeps its pointer.
+func (c *Coordinator) DocumentFlow(w *WorkflowState) {
+	c.startLearnPipeline(w)
+}
+
+// startLearnPipeline runs the learn pipeline on a copy of state in its own goroutine.
+func (c *Coordinator) startLearnPipeline(state *WorkflowState) {
+	snapshot := *state
+	go RunLearnPipeline(context.Background(), LearnPipelineDeps{
+		State:      &snapshot,
+		WikiStore:  c.wikiStore,
+		Enricher:   c.enricher,
+		EventStore: c.learnEventStore,
+		Timeout:    c.learnPipelineTimeout,
+	})
 }
 
 // trackBugFixTasks gives a bug workflow a task per fix attempt, so the dashboard can show

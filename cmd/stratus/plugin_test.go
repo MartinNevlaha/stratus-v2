@@ -19,10 +19,10 @@ func TestInitClaudeCode_WritesProjectAssetsAndHooksPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("project skill missing: %v", err)
 	}
-	if !strings.Contains(string(review), "agent: delivery-code-reviewer\n") {
+	if !strings.Contains(string(review), "agent: kontrola\n") {
 		t.Errorf("forked skill should name the project agent by its bare name:\n%s", review)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".claude", "agents", "delivery-code-reviewer.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".claude", "agents", "kontrola.md")); err != nil {
 		t.Errorf("project agent missing: %v", err)
 	}
 	for _, rel := range []string{".claude/skills/stratus/.claude-plugin/plugin.json", ".claude/skills/stratus/hooks/hooks.json"} {
@@ -52,51 +52,51 @@ func TestRefreshClaudeCode_UpdatesAnOlderInstallInPlace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	older("skills/spec/SKILL.md", ".claude/skills/spec/SKILL.md", "an older spec skill\n")
-	older("agents/delivery-debugger.md", ".claude/agents/delivery-debugger.md", "an older debugger\n")
-	older("skills/bug/SKILL.md", ".claude/skills/bug/SKILL.md", "an older bug skill\n")
-	if err := os.WriteFile(filepath.Join(root, ".claude", "skills", "bug", "SKILL.md"), []byte("my own bug workflow\n"), 0o644); err != nil {
+	older("skills/code-review/SKILL.md", ".claude/skills/code-review/SKILL.md", "an older code-review skill\n")
+	older("agents/kontrola.md", ".claude/agents/kontrola.md", "an older kontrola\n")
+	older("skills/find-bugs/SKILL.md", ".claude/skills/find-bugs/SKILL.md", "an older find-bugs skill\n")
+	if err := os.WriteFile(filepath.Join(root, ".claude", "skills", "find-bugs", "SKILL.md"), []byte("my own bug hunt\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	skipped := refreshClaudeCode(root, stored, map[string]string{})
 
-	spec, _ := skillsFS.ReadFile("skills/spec/SKILL.md")
-	if got, _ := os.ReadFile(filepath.Join(root, ".claude", "skills", "spec", "SKILL.md")); string(got) != string(spec) {
+	review, _ := skillsFS.ReadFile("skills/code-review/SKILL.md")
+	if got, _ := os.ReadFile(filepath.Join(root, ".claude", "skills", "code-review", "SKILL.md")); string(got) != string(review) {
 		t.Errorf("an unchanged older skill was not updated in place")
 	}
-	debugger, _ := agentsFS.ReadFile("agents/delivery-debugger.md")
-	if got, _ := os.ReadFile(filepath.Join(root, ".claude", "agents", "delivery-debugger.md")); string(got) != string(debugger) {
+	agent, _ := agentsFS.ReadFile("agents/kontrola.md")
+	if got, _ := os.ReadFile(filepath.Join(root, ".claude", "agents", "kontrola.md")); string(got) != string(agent) {
 		t.Errorf("an unchanged older agent was not updated in place")
 	}
-	if got, _ := os.ReadFile(filepath.Join(root, ".claude", "skills", "bug", "SKILL.md")); string(got) != "my own bug workflow\n" {
+	if got, _ := os.ReadFile(filepath.Join(root, ".claude", "skills", "find-bugs", "SKILL.md")); string(got) != "my own bug hunt\n" {
 		t.Errorf("a customized skill was overwritten: %q", got)
 	}
-	if !slices.Contains(skipped, "skills/bug/SKILL.md") {
-		t.Errorf("skipped = %v, want the customized bug skill reported", skipped)
+	if !slices.Contains(skipped, "skills/find-bugs/SKILL.md") {
+		t.Errorf("skipped = %v, want the customized find-bugs skill reported", skipped)
 	}
 }
 
 // A file whose new content is already on disk is no customization to report.
 func TestWriteAssetsTo_FileAlreadyCurrentIsNotSkipped(t *testing.T) {
 	root := t.TempDir()
-	data, err := rulesFS.ReadFile("rules/workflow-governance.md")
+	data, err := rulesFS.ReadFile("rules/error-handling.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "workflow-governance.md"), data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "error-handling.md"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stored := map[string]string{"rules/workflow-governance.md": "hash-of-an-older-version"}
+	stored := map[string]string{"rules/error-handling.md": "hash-of-an-older-version"}
 
 	res, err := writeAssetsTo(rulesFS, "rules", root, stored)
 	if err != nil {
 		t.Fatalf("writeAssetsTo: %v", err)
 	}
-	if slices.Contains(res.skipped, "rules/workflow-governance.md") {
+	if slices.Contains(res.skipped, "rules/error-handling.md") {
 		t.Fatalf("a file already holding the new content was reported as customized")
 	}
-	if res.hashes["rules/workflow-governance.md"] != sha256hex(data) {
+	if res.hashes["rules/error-handling.md"] != sha256hex(data) {
 		t.Fatalf("the current hash was not recorded")
 	}
 }
@@ -122,5 +122,62 @@ func TestWriteAssetsTo_KeepsSomeoneElsesFile(t *testing.T) {
 	}
 	if !slices.Contains(res.skipped, "mods/mdview/LICENSE") {
 		t.Fatalf("skipped = %v, want mods/mdview/LICENSE", res.skipped)
+	}
+}
+
+func TestInactiveRulesNote_NamesMissingGuards(t *testing.T) {
+	root := t.TempDir()
+	initClaudeCode(root, map[string]string{})
+	if note := inactiveRulesNote(root); note != "" {
+		t.Fatalf("shipped hooks.json: note = %q, want none", note)
+	}
+	hooksJSON := filepath.Join(root, ".claude", "skills", "stratus", "hooks", "hooks.json")
+	write := func(content string) {
+		if err := os.WriteFile(hooksJSON, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const file = ".claude/skills/stratus/hooks/hooks.json"
+	for content, want := range map[string]string{
+		`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"stratus hook phase_guard"}]}]}}`: "note: " + file +
+			" does not register agent_guard and release_guard, so rules 1 and 3 are not active until that file is updated or reset.",
+		`{"hooks":{"PreToolUse":[{"matcher":"Agent|Task","hooks":[{"type":"command","command":"stratus hook agent_guard"}]}]}}`: "note: " + file +
+			" does not register phase_guard and release_guard, so rules 2 and 3 are not active until that file is updated or reset.",
+		`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"stratus hook release_guard"}]}]}}`: "note: " + file +
+			" does not register agent_guard and phase_guard, so rules 1 and 2 are not active until that file is updated or reset.",
+	} {
+		write(content)
+		if note := inactiveRulesNote(root); note != want {
+			t.Errorf("hooks.json %s:\nnote = %q\nwant %q", content, note, want)
+		}
+	}
+	if err := os.Remove(hooksJSON); err != nil {
+		t.Fatal(err)
+	}
+	if note := inactiveRulesNote(root); !strings.Contains(note, "rules 1, 2 and 3 are not active") {
+		t.Errorf("no hooks.json: note = %q, want rules 1, 2 and 3 named", note)
+	}
+}
+
+func TestInactiveRulesNote_PhaseGuard(t *testing.T) {
+	root := t.TempDir()
+	hooksJSON := filepath.Join(root, ".claude", "skills", "stratus", "hooks", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(hooksJSON), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const file = ".claude/skills/stratus/hooks/hooks.json"
+	for content, want := range map[string]string{
+		`{"hooks":{"PreToolUse":[{"matcher":"Agent|Task","hooks":[{"type":"command","command":"stratus hook agent_guard"}]},` +
+			`{"matcher":"Bash","hooks":[{"type":"command","command":"stratus hook release_guard"}]}]}}`: "note: " + file +
+			" does not register phase_guard, so rule 2 is not active until that file is updated or reset.",
+		`{"hooks":{}}`: "note: " + file +
+			" does not register agent_guard, phase_guard and release_guard, so rules 1, 2 and 3 are not active until that file is updated or reset.",
+	} {
+		if err := os.WriteFile(hooksJSON, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if note := inactiveRulesNote(root); note != want {
+			t.Errorf("hooks.json %s:\nnote = %q\nwant %q", content, note, want)
+		}
 	}
 }

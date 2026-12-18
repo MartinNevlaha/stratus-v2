@@ -2,9 +2,13 @@
   import { onMount } from 'svelte'
   import Terminal from './Terminal.svelte'
   import ModeMenu from './ModeMenu.svelte'
-  import { setActiveTab } from '$lib/store'
+  import WaitCard from './WaitCard.svelte'
+  import VoicePanel from './VoicePanel.svelte'
+  import { appState, setActiveTab } from '$lib/store'
   import { wsClient } from '$lib/ws'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
+  import { getRoles } from '$lib/api'
+  import { voiceMode, type VoiceTerminal } from '$lib/voice/controller.svelte'
   import {
     listTerminals,
     createTerminal,
@@ -34,6 +38,8 @@
   let selected = $state<string | null>(loadSelected())
   let menuOpen = $state(false)
   let menuMode = $state<PermissionMode>('default')
+  // Whether the user pressed a mode chip since the menu opened; until then the lead's mode of the roles table is preselected.
+  let modePicked = false
   let preflight = $state<{ warnings: string[]; next_lead_name: string }>({ warnings: [], next_lead_name: '' })
   let launching = $state(false)
   let error = $state<string | null>(null)
@@ -44,7 +50,8 @@
   let pending = $state<Record<string, PendingMode>>({})
   let mismatch = $state<Record<string, { expected: string; actual: string }>>({})
   // Mounted terminals by id: a switch goes to the terminal whose badge was used, not the selected tab.
-  const terminalRefs: Record<string, { sendKeys(data: string): boolean; visibleLines(): string[]; isReplaying(): boolean } | undefined> = {}
+  const terminalRefs: Record<string, VoiceTerminal | undefined> = {}
+  let selectedWaits = $derived((appState.dashboard?.waits ?? []).filter((w) => w.terminal_id === selected))
   let menuEl: HTMLDivElement | undefined = $state()
   let plusEl: HTMLButtonElement | undefined = $state()
 
@@ -102,8 +109,22 @@
         confirmMode(s)
       }),
     ]
-    return () => offs.forEach((off) => off())
+    return () => {
+      offs.forEach((off) => off())
+      // The microphone is not left on for terminals that are no longer shown.
+      void voiceMode.stop()
+    }
   })
+
+  // Voice mode is on for at most one terminal; turning it on selects the tab, whose panel shows its sentences.
+  function toggleVoice(t: TerminalInfo) {
+    if (voiceMode.active === t.id) {
+      void voiceMode.stop()
+      return
+    }
+    select(t.id)
+    void voiceMode.start(t.id, () => terminalRefs[t.id])
+  }
 
   function dropEntry<T>(record: Record<string, T>, id: string): Record<string, T> {
     const { [id]: _gone, ...rest } = record
@@ -156,10 +177,22 @@
     pending = { ...pending, [t.id]: { expected: target, from: pending[t.id]?.from ?? from } }
   }
 
+  async function preselectLeadMode() {
+    try {
+      const mode = (await getRoles()).table?.lead?.mode
+      const known = CHIP_MODES.find((m) => m === mode)
+      if (known && !modePicked) menuMode = known
+    } catch (e) {
+      console.error('roles load failed:', e)
+    }
+  }
+
   async function toggleMenu() {
     menuOpen = !menuOpen
     if (!menuOpen) return
     menuMode = 'default'
+    modePicked = false
+    preselectLeadMode()
     error = null
     preflightError = null
     preflight = { warnings: [], next_lead_name: '' }
@@ -234,7 +267,7 @@
           <span class="label" class:lead={t.kind === 'lead'}>{t.label}</span>
         </button>
         <!-- The badge is a button of its own, so it sits beside the tab button, not inside it. -->
-        {#if t.kind === 'lead'}
+        {#if t.kind === 'lead' || t.kind === 'coordinator'}
           <ModeMenu
             terminal={t}
             pending={pending[t.id] ?? null}
@@ -247,6 +280,15 @@
             }}
           />
           <svg class="status" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" role="img" aria-label="Remote Control"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
+          <button
+            class="voice status"
+            title="Hlasový režim"
+            aria-label="Hlasový režim"
+            aria-pressed={voiceMode.active === t.id}
+            onclick={() => toggleVoice(t)}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg>
+          </button>
         {/if}
         {#if dot}
           <span class="dot status" style:background={dot.color} title={dot.title}></span>
@@ -275,7 +317,7 @@
                 class="chip"
                 class:bypass={m === 'bypassPermissions'}
                 aria-pressed={menuMode === m}
-                onclick={() => (menuMode = m)}
+                onclick={() => { menuMode = m; modePicked = true }}
               >{modeLabel(m)}</button>
             {/each}
           </div>
@@ -302,10 +344,26 @@
     <div class="error" role="alert">{error}</div>
   {/if}
 
+  {#if !voiceMode.active && voiceMode.error}
+    <div class="error" role="alert">{voiceMode.error}</div>
+  {/if}
+
+  {#if voiceMode.active && voiceMode.active === selected}
+    <VoicePanel entries={voiceMode.entries} error={voiceMode.error} onDrop={(id) => voiceMode.drop(id)} />
+  {/if}
+
   {#if launchWarnings.length > 0}
     <div class="launch-warnings">
       {#each launchWarnings as w}
         <div>{w}</div>
+      {/each}
+    </div>
+  {/if}
+
+  {#if selectedWaits.length > 0}
+    <div class="waits">
+      {#each selectedWaits as w (w.id)}
+        <WaitCard wait={w} />
       {/each}
     </div>
   {/if}
@@ -320,7 +378,7 @@
       <div class="empty">
         <p>Žiadny terminál.</p>
         <div class="empty-actions">
-          <button class="primary" disabled={launching} onclick={() => launch('lead', 'default')}>Nové Vedenie</button>
+          <button class="primary" disabled={launching} onclick={() => launch('lead')}>Nové Vedenie</button>
           <button class="secondary" disabled={launching} onclick={() => launch('shell')}>Nový terminál</button>
         </div>
       </div>
@@ -412,6 +470,18 @@
   }
 
   .close:hover { color: #f0f6fc; }
+
+  .voice {
+    display: flex;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #8b949e;
+    cursor: pointer;
+  }
+
+  .voice:hover { color: #f0f6fc; }
+  .voice[aria-pressed='true'] { color: #f85149; }
 
   .plus {
     flex: none;
@@ -516,6 +586,14 @@
     border-bottom: 1px solid #30363d;
     color: #f85149;
     font-size: 12px;
+  }
+
+  .waits {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid #30363d;
   }
 
   .panes {

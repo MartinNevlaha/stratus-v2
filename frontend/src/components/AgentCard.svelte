@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatDuration, formatTokens, isAgentStale, relativeTime, workerStatusColor } from '$lib/ui'
+  import { agentRoleLine } from '$lib/flow'
   import AgentTranscript from './AgentTranscript.svelte'
   import type { WorkflowAgent } from '$lib/types'
 
@@ -15,6 +16,7 @@
   let color = $derived(workerStatusColor(stale ? 'stale' : agent.status === 'running' ? 'active' : agent.status))
   let name = $derived(agent.agent_type.replace('delivery-', '') || 'agent')
   let open = $state(false)
+  let roleLine = $derived(agentRoleLine(agent))
 </script>
 
 <div class="agent" class:failed={agent.status === 'failed'} class:stale>
@@ -47,6 +49,12 @@
   {#if stale && onfail}
     <button class="fail-btn" onclick={() => onfail?.(agent.id)} title="Mark this agent as failed">Mark failed</button>
   {/if}
+  {#if roleLine}
+    <div class="role">
+      <span class="role-line">{roleLine}</span>
+      {#if agent.raised}<span class="chip raised" title={agent.raised}>zvýšené</span>{/if}
+    </div>
+  {/if}
 </div>
 {#if open}
   <AgentTranscript workflowId={agent.workflow_id} agentId={agent.id} live={agent.status === 'running'} />
@@ -69,6 +77,9 @@
   .chip.verdict.pass { color: #3fb950; background: #1f2d1f; }
   .chip.verdict.fail { color: #f85149; background: #3d1f1f; }
   .time { font-size: 10px; color: #8b949e; margin-left: auto; }
+  .role { flex-basis: 100%; display: flex; align-items: center; gap: 6px; padding-left: 17px; }
+  .role-line { font-size: 11px; color: #8b949e; }
+  .chip.raised { color: #d29922; background: #2d2200; }
   .fail-btn {
     background: none; border: 1px solid #d29922; color: #d29922; border-radius: 4px;
     font-size: 10px; padding: 1px 6px; cursor: pointer;

@@ -1,6 +1,6 @@
 # Karpathy Principles
 
-Four principles that govern how Claude (and delivery agents) approach every workflow phase. Derived from [Andrej Karpathy's observations](https://x.com/karpathy/status/2015883857489522876) on LLM coding pitfalls. These are project-wide rules — reviewers MUST cite violations and agents MUST follow them.
+Four principles that govern how Claude (and the role agents) approach every workflow phase. Derived from [Andrej Karpathy's observations](https://x.com/karpathy/status/2015883857489522876) on LLM coding pitfalls. These are project-wide rules — reviewers MUST cite violations and agents MUST follow them.
 
 ## 1. Think Before Coding
 
@@ -25,7 +25,7 @@ Four principles that govern how Claude (and delivery agents) approach every work
 
 **The test:** Would a senior engineer say this is overcomplicated? If yes, simplify.
 
-**Applies to:** implement / fix phases and all delivery agents.
+**Applies to:** implement / fix phases and all role agents.
 
 ## 3. Surgical Changes
 
@@ -39,7 +39,7 @@ Four principles that govern how Claude (and delivery agents) approach every work
 
 **The test:** Every changed line should trace directly to the user's request (or an active ticket).
 
-**Applies to:** implement / fix phases, all delivery agents.
+**Applies to:** implement / fix phases, all role agents.
 
 ## 4. Goal-Driven Execution
 
@@ -54,6 +54,5 @@ Four principles that govern how Claude (and delivery agents) approach every work
 
 ## Enforcement
 
-- Workflow coordinators (`spec`, `spec-complex`, `bug`) cite the relevant principle at each phase heading.
-- `delivery-code-reviewer` MUST flag violations of principles 2 and 3 as `[should_fix]` or `[must_fix]` depending on severity.
-- Delivery agents MUST apply principles 2 and 3 during implementation.
+- `kontrola` MUST flag violations of principles 2 and 3 as `[should_fix]` or `[must_fix]` depending on severity.
+- Role agents MUST apply principles 2 and 3 during implementation.

@@ -65,6 +65,56 @@ func TestBuildAgentEvent_MainAgentToolCallIgnored(t *testing.T) {
 	}
 }
 
+func TestBuildAgentEvent_AgentResultCarriesModelAndUsage(t *testing.T) {
+	var event HookEvent
+	raw := `{"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Agent","tool_use_id":"tu1",
+		"tool_input":{"subagent_type":"implementacia","model":"sonnet","prompt":"p","description":"d"},
+		"tool_response":{"status":"completed","agentId":"ag1","content":[{"type":"text","text":"done"}],
+			"resolvedModel":"claude-sonnet-4-6","totalTokens":99,"totalDurationMs":1200,"totalToolUseCount":3,
+			"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":20,"cache_read_input_tokens":100}}}`
+	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := buildAgentEvent(event)
+	if !ok {
+		t.Fatal("the main thread's Agent result must be reported")
+	}
+	want := map[string]any{"event": "result", "session_id": "s1", "tool_use_id": "tu1", "agent_id": "ag1",
+		"resolved_model": "claude-sonnet-4-6",
+		"usage":          map[string]int{"input": 10, "output": 5, "cache_creation": 20, "cache_read": 100}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v\nwant %v", got, want)
+	}
+}
+
+func TestBuildAgentEvent_BackgroundAgentResultHasNoUsage(t *testing.T) {
+	var event HookEvent
+	raw := `{"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Task","tool_use_id":"tu2",
+		"tool_response":{"status":"async_launched","agentId":"ag2","description":"d","prompt":"p","outputFile":"/tmp/o","resolvedModel":"claude-haiku-4-5"}}`
+	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := buildAgentEvent(event)
+	if !ok || got["event"] != "result" || got["agent_id"] != "ag2" || got["resolved_model"] != "claude-haiku-4-5" || got["tool_use_id"] != "tu2" {
+		t.Fatalf("got %v ok=%v", got, ok)
+	}
+	if _, has := got["usage"]; has {
+		t.Errorf("usage = %v, want none for a background launch", got["usage"])
+	}
+}
+
+func TestBuildAgentEvent_AgentResultWithoutAgentIDIgnored(t *testing.T) {
+	for _, resp := range []string{`"an error text"`, `{"status":"completed"}`, ``} {
+		event := HookEvent{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "Agent", ToolUseID: "tu1"}
+		if resp != "" {
+			event.ToolResponse = json.RawMessage(resp)
+		}
+		if got, ok := buildAgentEvent(event); ok {
+			t.Errorf("tool_response %s gave %v, want nothing to record", resp, got)
+		}
+	}
+}
+
 func TestBuildAgentEvent_UnknownEventIgnored(t *testing.T) {
 	if _, ok := buildAgentEvent(HookEvent{HookEventName: "Stop", SessionID: "s1", AgentID: "a1"}); ok {
 		t.Error("unexpected event accepted")
@@ -235,7 +285,7 @@ func TestSessionEvent_MapsHookEvents(t *testing.T) {
 		{"stop failure", HookEvent{HookEventName: "StopFailure"}, "stop_failure", "", "", true},
 		{"session end", HookEvent{HookEventName: "SessionEnd"}, "session_end", "", "", true},
 		{"subagent start", HookEvent{HookEventName: "SubagentStart", AgentID: "a1"}, "subagent_start", "", "", true},
-		{"subagent stop", HookEvent{HookEventName: "SubagentStop", AgentID: "a1"}, "", "", "", false},
+		{"subagent stop", HookEvent{HookEventName: "SubagentStop", AgentID: "a1"}, "subagent_stop", "", "", true},
 		{"unrelated event", HookEvent{HookEventName: "PreCompact"}, "", "", "", false},
 	}
 	for _, tt := range tests {
@@ -317,5 +367,322 @@ func TestAgentActivity_PostsSessionEventWithTerminalID(t *testing.T) {
 func TestBuildAgentEvent_ToolFailureIgnored(t *testing.T) {
 	if _, ok := buildAgentEvent(HookEvent{HookEventName: "PostToolUseFailure", SessionID: "s1", AgentID: "a1", ToolName: "Bash"}); ok {
 		t.Error("PostToolUseFailure must not produce a workflow-agent event")
+	}
+}
+
+func TestAgentActivity_PostsFlowObservation(t *testing.T) {
+	type posted struct {
+		path string
+		body map[string]any
+	}
+	var got []posted
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		got = append(got, posted{r.URL.Path, body})
+		_, _ = w.Write([]byte(`{"recorded":true,"flow_id":"flow-x"}`))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+
+	d := AgentActivity(HookEvent{
+		HookEventName: "PostToolUse", SessionID: "s1", Cwd: "/repo", ToolName: "Skill",
+		ToolInput: map[string]any{"skill": "superpowers:brainstorming", "args": "dark mode"},
+	})
+
+	if !d.Continue {
+		t.Error("AgentActivity must always allow")
+	}
+	var observed []map[string]any
+	for _, p := range got {
+		if p.path == "/api/flows/observe" {
+			observed = append(observed, p.body)
+		}
+	}
+	want := map[string]any{"session_id": "s1", "cwd": "/repo", "kind": "skill", "skill": "superpowers:brainstorming", "args": "dark mode"}
+	if len(observed) != 1 || !reflect.DeepEqual(observed[0], want) {
+		t.Fatalf("observations = %v, want exactly %v", observed, want)
+	}
+
+	t.Setenv("STRATUS_PORT", "1") // API down: still allowed
+	if d := AgentActivity(HookEvent{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "Bash",
+		ToolInput: map[string]any{"command": "gh pr create"}}); !d.Continue {
+		t.Error("an unreachable API must not block the tool call")
+	}
+}
+
+func TestSessionEvent_CarriesToolAndAgent(t *testing.T) {
+	got, ok := sessionEvent(HookEvent{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "Bash", AgentID: "a1"}, "")
+	if !ok || got["tool_name"] != "Bash" || got["agent_id"] != "a1" {
+		t.Errorf("payload = %v, ok %v, want tool_name Bash and agent_id a1", got, ok)
+	}
+	got, ok = sessionEvent(HookEvent{HookEventName: "PostToolUseFailure", SessionID: "s1", ToolName: "Edit"}, "")
+	if !ok || got["tool_name"] != "Edit" {
+		t.Errorf("payload = %v, ok %v, want tool_name Edit", got, ok)
+	}
+	if _, has := got["agent_id"]; has {
+		t.Errorf("payload = %v, an event without an agent carries no agent_id", got)
+	}
+	got, ok = sessionEvent(HookEvent{HookEventName: "Stop", SessionID: "s1", AgentID: "a2", ToolName: "x"}, "")
+	if !ok || got["agent_id"] != "a2" {
+		t.Errorf("payload = %v, want agent_id a2", got)
+	}
+	if _, has := got["tool_name"]; has {
+		t.Errorf("payload = %v, only tool events carry tool_name", got)
+	}
+	got, ok = sessionEvent(HookEvent{HookEventName: "SubagentStop", SessionID: "s1", AgentID: "a3"}, "")
+	if !ok || got["event"] != "subagent_stop" || got["agent_id"] != "a3" {
+		t.Errorf("payload = %v, ok %v, want subagent_stop with agent_id a3", got, ok)
+	}
+	if _, ok := sessionEvent(HookEvent{HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "Bash"}, ""); ok {
+		t.Error("PermissionRequest is not a session event")
+	}
+}
+
+func TestAgentActivity_PermissionRequestOpensWait(t *testing.T) {
+	type posted struct {
+		path string
+		body map[string]any
+	}
+	var got []posted
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		got = append(got, posted{r.URL.Path, body})
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+	t.Setenv("STRATUS_TERMINAL_ID", "lead-1")
+
+	d := AgentActivity(HookEvent{
+		HookEventName: "PermissionRequest", SessionID: "s1", AgentID: "a1", ToolName: "Bash",
+		Cwd: "/p/shop/.stratus/worktrees/f1", ToolInput: map[string]any{"command": "rm -rf build"},
+	})
+
+	if !d.Continue || d.PreToolUse != nil {
+		t.Errorf("decision = %+v, want a plain allow", d)
+	}
+	if len(got) != 1 || got[0].path != "/api/waits/permissions" {
+		t.Fatalf("posts = %+v, want one to /api/waits/permissions", got)
+	}
+	b := got[0].body
+	if b["session_id"] != "s1" || b["agent_id"] != "a1" || b["terminal_id"] != "lead-1" ||
+		b["tool_name"] != "Bash" || b["detail"] != "rm -rf build" || b["command"] != "rm -rf build" {
+		t.Errorf("body = %v", b)
+	}
+	if b["cwd"] != "/p/shop/.stratus/worktrees/f1" {
+		t.Errorf("cwd = %v, want the session's cwd, where the server judges the command's branches", b["cwd"])
+	}
+}
+
+// permissionBody runs AgentActivity on a Bash PermissionRequest and returns what it posted
+// to /api/waits/permissions.
+func permissionBody(t *testing.T, command string) map[string]any {
+	t.Helper()
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/waits/permissions" {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+	AgentActivity(HookEvent{HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "Bash",
+		ToolInput: map[string]any{"command": command}})
+	return body
+}
+
+func TestAgentActivity_PermissionRequestLeavesOutAnOversizedCommand(t *testing.T) {
+	limit := strings.Repeat("a", maxPermissionCommand)
+	if b := permissionBody(t, limit); b["command"] != limit {
+		t.Errorf("a command of exactly %d bytes was not sent", maxPermissionCommand)
+	}
+	b := permissionBody(t, limit+"b")
+	if _, ok := b["command"]; ok {
+		t.Errorf("a command of %d bytes was sent, want none", maxPermissionCommand+1)
+	}
+	if d, _ := b["detail"].(string); len(d) != maxToolSummary || b["tool_name"] != "Bash" {
+		t.Errorf("body = detail %d characters, tool %v; want the card's summary", len(d), b["tool_name"])
+	}
+}
+
+func TestAgentActivity_PermissionRequestSendsTheFullCommand(t *testing.T) {
+	command := strings.Repeat("echo krok; ", 26) + "git push origin feature"
+	body := permissionBody(t, command)
+
+	if body["command"] != command {
+		t.Errorf("command = %v, want the full command", body["command"])
+	}
+	if d, _ := body["detail"].(string); len(d) != maxToolSummary {
+		t.Errorf("detail has %d characters, want the %d-character summary", len(d), maxToolSummary)
+	}
+}
+
+func TestToolSummary_UsesSummaryInputWhenNothingMoreSpecific(t *testing.T) {
+	got := toolSummary(HookEvent{ToolName: "mcp__stratus__flow_approve",
+		ToolInput: map[string]any{"flow_id": "f1", "summary": "Add a retry to the uploader"}})
+	if got != "Add a retry to the uploader" {
+		t.Errorf("toolSummary = %q, want the summary input", got)
+	}
+	got = toolSummary(HookEvent{ToolName: "Bash",
+		ToolInput: map[string]any{"command": "ls", "summary": "ignored"}})
+	if got != "ls" {
+		t.Errorf("toolSummary = %q, want the more specific command", got)
+	}
+	long := strings.Repeat("x", maxToolSummary+40)
+	got = toolSummary(HookEvent{ToolInput: map[string]any{"summary": long}})
+	if len(got) != maxToolSummary {
+		t.Errorf("summary length = %d, want it cut to %d", len(got), maxToolSummary)
+	}
+}
+
+func TestAgentActivity_PermissionRequestForAskUserQuestionOpensNoWait(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+
+	d := AgentActivity(HookEvent{
+		HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "AskUserQuestion",
+		ToolInput: map[string]any{"questions": []any{}},
+	})
+	if !d.Continue {
+		t.Errorf("decision = %+v, want allow", d)
+	}
+	if len(paths) != 0 {
+		t.Errorf("posts = %v, want none: the question has its own wait", paths)
+	}
+}
+
+// overridingVarsInOrder are the variables whose values the session events report, in the
+// order of the Global Constraints list.
+var overridingVarsInOrder = []string{
+	"CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_EFFORT_LEVEL",
+	"CLAUDE_CODE_SUBAGENT_EFFORT", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+	"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+}
+
+func TestSessionEvent_ModelRoleOverrides(t *testing.T) {
+	for _, name := range overridingVarsInOrder {
+		t.Setenv(name, "") // the test runs inside whatever environment; only two are set below
+	}
+	t.Setenv("ANTHROPIC_MODEL", "claude-sonnet-5")
+	t.Setenv("CLAUDE_CODE_EFFORT_LEVEL", "max")
+	t.Setenv("STRATUS_ROLE", "lead")
+
+	var event HookEvent
+	raw := `{"hook_event_name":"SessionStart","session_id":"s1","source":"startup","model":"claude-opus-5-5",
+		"transcript_path":"/home/u/.claude/projects/p/s1.jsonl"}`
+	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Source != "startup" {
+		t.Errorf("Source = %q, want startup", event.Source)
+	}
+	got, ok := sessionEvent(event, "lead-1")
+	if !ok || got["event"] != "session_start" {
+		t.Fatalf("payload = %v, ok %v, want session_start", got, ok)
+	}
+	if got["model"] != "claude-opus-5-5" || got["role"] != "lead" || got["transcript_path"] != "/home/u/.claude/projects/p/s1.jsonl" {
+		t.Errorf("payload = %v, want model claude-opus-5-5, role lead and the transcript path", got)
+	}
+	// List order, not the order they were set in.
+	want := []string{"CLAUDE_CODE_EFFORT_LEVEL=max", "ANTHROPIC_MODEL=claude-sonnet-5"}
+	if !reflect.DeepEqual(got["overrides"], want) {
+		t.Errorf("overrides = %#v, want %#v", got["overrides"], want)
+	}
+
+	// A SessionStart without a model sends none.
+	got, _ = sessionEvent(HookEvent{HookEventName: "SessionStart", SessionID: "s1"}, "")
+	if _, has := got["model"]; has {
+		t.Errorf("payload = %v, want no model when Claude Code reports none", got)
+	}
+
+	// Without any overriding variable set, the payload has no overrides.
+	t.Setenv("ANTHROPIC_MODEL", "")
+	t.Setenv("CLAUDE_CODE_EFFORT_LEVEL", "")
+	got, _ = sessionEvent(HookEvent{HookEventName: "Stop", SessionID: "s1"}, "")
+	if _, has := got["overrides"]; has {
+		t.Errorf("payload = %v, want no overrides when none is set", got)
+	}
+}
+
+func TestSessionEvent_PostModelSwitch(t *testing.T) {
+	var event HookEvent
+	raw := `{"hook_event_name":"PostModelSwitch","session_id":"s1","from_model":"claude-opus-5-5",
+		"to_model":"claude-sonnet-5","requested_model":"sonnet","source":"command"}`
+	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.FromModel != "claude-opus-5-5" || event.Source != "command" {
+		t.Errorf("event = %+v, want from_model and source decoded", event)
+	}
+	got, ok := sessionEvent(event, "")
+	if !ok || got["event"] != "model_switch" || got["model"] != "claude-sonnet-5" {
+		t.Errorf("payload = %v, ok %v, want model_switch to claude-sonnet-5", got, ok)
+	}
+	if _, ok := sessionEvent(HookEvent{HookEventName: "PostModelSwitch", SessionID: "s1"}, ""); ok {
+		t.Error("a switch without a target model has nothing to record")
+	}
+}
+
+// Claude Code reports the effort level a hook runs at (effort.level). The main thread's
+// goes with the session event, an agent's with its own agent event, never the other way.
+func TestEffortLevel_MainThreadToSessionAgentToAgentEvent(t *testing.T) {
+	var stop HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"Stop","session_id":"s1","effort":{"level":"xhigh"}}`), &stop); err != nil {
+		t.Fatal(err)
+	}
+	if stop.Effort.Level != "xhigh" {
+		t.Fatalf("Effort.Level = %q, want xhigh decoded", stop.Effort.Level)
+	}
+	for _, ev := range []HookEvent{
+		stop,
+		{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "Read", Effort: EffortLevel{Level: "xhigh"}},
+	} {
+		got, ok := sessionEvent(ev, "")
+		if !ok || got["effort"] != "xhigh" {
+			t.Errorf("%s of the main thread: session payload = %v, want effort xhigh", ev.HookEventName, got)
+		}
+	}
+
+	agentTool := HookEvent{HookEventName: "PostToolUse", SessionID: "s1", AgentID: "a1", AgentType: "implementacia",
+		ToolName: "Edit", Effort: EffortLevel{Level: "medium"}}
+	if got, _ := sessionEvent(agentTool, ""); got["effort"] != nil {
+		t.Errorf("an agent's tool call: session payload = %v, want no effort (it is the agent's)", got)
+	}
+	agentStop := HookEvent{HookEventName: "SubagentStop", SessionID: "s1", AgentID: "a1", AgentType: "implementacia",
+		LastAssistantMessage: "done", Effort: EffortLevel{Level: "medium"}}
+	for _, ev := range []HookEvent{agentTool, agentStop} {
+		if got, ok := buildAgentEvent(ev); !ok || got["effort"] != "medium" {
+			t.Errorf("%s of an agent: agent payload = %v, want effort medium", ev.HookEventName, got)
+		}
+	}
+
+	// Without a reported level nothing is sent.
+	if got, _ := sessionEvent(HookEvent{HookEventName: "Stop", SessionID: "s1"}, ""); got["effort"] != nil {
+		t.Errorf("no level: session payload = %v, want no effort", got)
+	}
+	if got, _ := buildAgentEvent(HookEvent{HookEventName: "PostToolUse", SessionID: "s1", AgentID: "a1", ToolName: "Edit"}); got["effort"] != nil {
+		t.Errorf("no level: agent payload = %v, want no effort", got)
 	}
 }

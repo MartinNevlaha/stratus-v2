@@ -157,9 +157,10 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The dashboard does not edit effort or color; keep what the file has.
+	// The dashboard does not edit effort, color, isolation or disallowedTools; keep what the file has.
 	if existing, err := agents.ParseAgentFile(ccDir + "/" + name + ".md"); err == nil {
 		agent.Effort, agent.Color = existing.Effort, existing.Color
+		agent.Isolation, agent.DisallowedTools = existing.Isolation, existing.DisallowedTools
 	}
 	if err := agents.WriteAgentClaudeCode(ccDir, agent); err != nil {
 		jsonErr(w, http.StatusInternalServerError, "update claude code: "+err.Error())

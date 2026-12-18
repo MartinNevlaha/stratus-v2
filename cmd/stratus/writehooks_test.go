@@ -223,6 +223,32 @@ func TestPluginHooks_OmitAgentTeamsEvents(t *testing.T) {
 	}
 }
 
+// The workflow guards went with the spec/bug workflows: neither the plugin nor the
+// handler table may carry them.
+func TestPluginHooks_OmitWorkflowGuards(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string]json.RawMessage `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	for _, name := range []string{"workflow_existence_guard", "delegation_guard", "bash_write_guard", "workflow_stop_guard"} {
+		if strings.Contains(string(data), "stratus hook "+name) {
+			t.Errorf("hooks.json still runs %q", name)
+		}
+		if _, ok := hookHandlers[name]; ok {
+			t.Errorf("hookHandlers still handles %q", name)
+		}
+	}
+	if !strings.Contains(string(data), "stratus hook phase_guard") {
+		t.Error("hooks.json lost phase_guard, which keeps architect agents to docs")
+	}
+}
+
 // The session state (running, waiting, mode, StopFailure) is fed by the agent_activity hook.
 func TestPluginHooks_FeedSessionState(t *testing.T) {
 	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
@@ -251,5 +277,236 @@ func TestPluginHooks_FeedSessionState(t *testing.T) {
 		if !found {
 			t.Errorf("%s has no entry running %q", event, "stratus hook agent_activity")
 		}
+	}
+}
+
+// The question hook holds AskUserQuestion for up to the longest configurable wait, so its
+// timeout must cover it (Claude Code's default would cut it off at 60 s).
+func TestHooksJSON_AskQuestionTimeout(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Command string `json:"command"`
+				Timeout int    `json:"timeout"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	found, activity := false, false
+	for _, g := range file.Hooks["PreToolUse"] {
+		if g.Matcher != "AskUserQuestion" {
+			continue
+		}
+		for _, h := range g.Hooks {
+			switch h.Command {
+			case "stratus hook ask_question":
+				found = true
+				if h.Timeout != 660 {
+					t.Errorf("ask_question timeout = %d, want 660", h.Timeout)
+				}
+			case "stratus hook agent_activity":
+				activity = true
+			}
+		}
+	}
+	if !found || !activity {
+		t.Errorf("AskUserQuestion matcher has ask_question %v, agent_activity %v, want both", found, activity)
+	}
+	reported := false
+	for _, g := range file.Hooks["PermissionRequest"] {
+		for _, h := range g.Hooks {
+			if h.Command == "stratus hook agent_activity" {
+				reported = true
+			}
+		}
+	}
+	if !reported {
+		t.Error("PermissionRequest has no entry running stratus hook agent_activity")
+	}
+}
+
+// release_guard holds a release command for up to 600 s, so its PreToolUse entry needs a longer
+// timeout and blocks when the hook fails; its PostToolUse entry records the commands that ran.
+func TestHooksJSON_ReleaseGuard(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Command   string `json:"command"`
+				Timeout   int    `json:"timeout"`
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	for _, event := range []string{"PreToolUse", "PostToolUse"} {
+		found := false
+		for _, g := range file.Hooks[event] {
+			for _, h := range g.Hooks {
+				if h.Command != "stratus hook release_guard" {
+					continue
+				}
+				found = true
+				if g.Matcher != "Bash" {
+					t.Errorf("%s release_guard matcher = %q, want Bash", event, g.Matcher)
+				}
+				if event == "PreToolUse" && (h.Timeout != 660 || h.OnFailure != "block") {
+					t.Errorf("PreToolUse release_guard timeout %d onFailure %q, want 660 and block", h.Timeout, h.OnFailure)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s has no entry running stratus hook release_guard", event)
+		}
+	}
+}
+
+// phase_guard enforces rule 2; if the hook itself fails to run, the call must not go through.
+func TestHooksJSON_StrictEntriesBlockOnFailure(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command   string `json:"command"`
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	found := false
+	for _, groups := range file.Hooks {
+		for _, g := range groups {
+			for _, h := range g.Hooks {
+				if h.Command == "stratus hook phase_guard" {
+					found = true
+					if h.OnFailure != "block" {
+						t.Errorf("phase_guard onFailure = %q, want %q", h.OnFailure, "block")
+					}
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("phase_guard is not registered in the plugin's hooks.json")
+	}
+}
+
+// A coordinator is nudged when it stops: the plugin registers coordinator_stop on Stop, and
+// as a plain hook (no onFailure block) so an error lets the session stop.
+func TestHooksJSON_CoordinatorStop(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command   string `json:"command"`
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	found := false
+	for _, g := range file.Hooks["Stop"] {
+		for _, h := range g.Hooks {
+			if h.Command == "stratus hook coordinator_stop" {
+				found = true
+				if h.OnFailure != "" {
+					t.Errorf("coordinator_stop onFailure = %q, want none: nudging is help, not a rule", h.OnFailure)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("Stop does not run stratus hook coordinator_stop")
+	}
+}
+
+// A model switch inside a session (/model, the picker) reaches agent_activity, which
+// records the session's new model.
+func TestHooksJSON_PostModelSwitch(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	for _, g := range file.Hooks["PostModelSwitch"] {
+		for _, h := range g.Hooks {
+			if h.Command == "stratus hook agent_activity" {
+				return
+			}
+		}
+	}
+	t.Fatalf("PostModelSwitch = %+v, want stratus hook agent_activity", file.Hooks["PostModelSwitch"])
+}
+
+// A sentence the user spoke is answered briefly: the plugin registers voice_prompt on
+// UserPromptSubmit with a 5 s timeout, as a plain hook (it fails open).
+func TestHooksJSON_VoicePrompt(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command   string `json:"command"`
+				Timeout   int    `json:"timeout"`
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	found := false
+	for _, g := range file.Hooks["UserPromptSubmit"] {
+		for _, h := range g.Hooks {
+			if h.Command == "stratus hook voice_prompt" {
+				found = true
+				if h.Timeout != 5 {
+					t.Errorf("voice_prompt timeout = %d, want 5", h.Timeout)
+				}
+				if h.OnFailure != "" {
+					t.Errorf("voice_prompt onFailure = %q, want none", h.OnFailure)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("UserPromptSubmit does not run stratus hook voice_prompt")
+	}
+	if _, ok := hookHandlers["voice_prompt"]; !ok {
+		t.Error("voice_prompt has no handler in hookHandlers")
 	}
 }

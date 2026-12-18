@@ -362,3 +362,97 @@ func TestHolderEnv_ReplacesTerminalID(t *testing.T) {
 		}
 	}
 }
+
+func TestCreate_CoordinatorEnvAndFlow(t *testing.T) {
+	// An inherited STRATUS_ROLE must lose to the one in Env.
+	t.Setenv("STRATUS_ROLE", "lead")
+	m := newTestManager(t)
+	s, err := m.CreateWith("coordinator-1", CreateOptions{
+		Kind:    KindCoordinator,
+		Label:   "Koordinátor",
+		FlowID:  "flow-7",
+		Env:     []string{"STRATUS_ROLE=coordinator", "STRATUS_FLOW_ID=flow-7"},
+		Command: []string{"/bin/sh", "-c", `echo "role=$STRATUS_ROLE flow=$STRATUS_FLOW_ID id=$STRATUS_TERMINAL_ID"; sleep 30`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitShown(t, watch(t, s), "role=coordinator flow=flow-7 id=coordinator-1")
+
+	list := m.List()
+	if len(list) != 1 || list[0].Kind != KindCoordinator || list[0].FlowID != "flow-7" || list[0].Label != "Koordinátor" {
+		t.Fatalf("List() = %+v, want one coordinator terminal of flow-7 labeled Koordinátor", list)
+	}
+}
+
+func TestSidecar_KeepsFlowID(t *testing.T) {
+	m1 := newTestManager(t)
+	if _, err := m1.CreateWith("coordinator-1", CreateOptions{Kind: KindCoordinator, Label: "Koordinátor", FlowID: "flow-7"}); err != nil {
+		t.Fatal(err)
+	}
+	m1.Disconnect()
+
+	m2, err := NewManager(m1.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Disconnect()
+	list := m2.List()
+	if len(list) != 1 || list[0].Kind != KindCoordinator || list[0].FlowID != "flow-7" {
+		t.Fatalf("after the restart List() = %+v, want the coordinator of flow-7", list)
+	}
+}
+
+func TestLiveForFlow(t *testing.T) {
+	m := newTestManager(t)
+	if _, ok := m.LiveForFlow("flow-7"); ok {
+		t.Fatal("LiveForFlow found a coordinator in an empty manager")
+	}
+	// A lead or shell that happens to carry the flow id is not its coordinator.
+	if _, err := m.CreateWith("lead-1", CreateOptions{Kind: KindLead, FlowID: "flow-7"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateWith("coordinator-2", CreateOptions{Kind: KindCoordinator, FlowID: "flow-8"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.LiveForFlow("flow-7"); ok {
+		t.Fatal("LiveForFlow(flow-7) found a terminal, want none: no coordinator runs it")
+	}
+	if _, err := m.CreateWith("coordinator-1", CreateOptions{Kind: KindCoordinator, FlowID: "flow-7"}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := m.LiveForFlow("flow-7")
+	if !ok || got.ID != "coordinator-1" {
+		t.Fatalf("LiveForFlow(flow-7) = %+v, %v, want coordinator-1", got, ok)
+	}
+
+	// Once the coordinator has exited, the flow has none.
+	if err := m.Close("coordinator-1"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { _, ok := m.LiveForFlow("flow-7"); return !ok })
+	if got, ok := m.LiveForFlow("flow-8"); !ok || got.ID != "coordinator-2" {
+		t.Errorf("LiveForFlow(flow-8) = %+v, %v, want coordinator-2", got, ok)
+	}
+}
+
+func TestSidecar_KeepsModelAndEffort(t *testing.T) {
+	m1 := newTestManager(t)
+	if _, err := m1.CreateWith("lead-1", CreateOptions{Kind: KindLead, Label: "Vedenie", Model: "opus", Effort: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	if list := m1.List(); len(list) != 1 || list[0].Model != "opus" || list[0].Effort != "high" {
+		t.Fatalf("List() = %+v, want the lead with opus at high effort", list)
+	}
+	m1.Disconnect()
+
+	m2, err := NewManager(m1.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Disconnect()
+	list := m2.List()
+	if len(list) != 1 || list[0].Model != "opus" || list[0].Effort != "high" {
+		t.Fatalf("after the restart List() = %+v, want the lead with opus at high effort", list)
+	}
+}

@@ -96,4 +96,24 @@ describe('handleFrameMessage', () => {
     expect(c.write).not.toHaveBeenCalled()
     expect(f.postMessage).not.toHaveBeenCalled()
   })
+
+  it('should tell every other frame at its own origin to turn voice off, not the sender', async () => {
+    const a = frame(), b = frame(), c = frame()
+    await handleFrameMessage(
+      { data: { type: APP_MSG.voiceOn }, origin: ORIGIN, source: a },
+      new Map([[a, ORIGIN], [b, 'http://127.0.0.1:41778'], [c, 'http://localhost:41779']]), clip(),
+    )
+    expect(a.postMessage).not.toHaveBeenCalled()
+    expect(b.postMessage).toHaveBeenCalledWith({ type: APP_MSG.voiceOff }, 'http://127.0.0.1:41778')
+    expect(c.postMessage).toHaveBeenCalledWith({ type: APP_MSG.voiceOff }, 'http://localhost:41779')
+  })
+
+  it('should ignore a voice-on from a frame it did not create or at a wrong origin', async () => {
+    const f = frame(), other = frame()
+    const frames = new Map([[f, ORIGIN]])
+    await handleFrameMessage({ data: { type: APP_MSG.voiceOn }, origin: ORIGIN, source: other }, frames, clip())
+    await handleFrameMessage({ data: { type: APP_MSG.voiceOn }, origin: 'http://127.0.0.1:9', source: f }, frames, clip())
+    expect(f.postMessage).not.toHaveBeenCalled()
+    expect(other.postMessage).not.toHaveBeenCalled()
+  })
 })

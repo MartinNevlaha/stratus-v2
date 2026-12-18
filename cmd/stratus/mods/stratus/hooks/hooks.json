@@ -1,21 +1,28 @@
 {
   "hooks": {
     "PreToolUse": [
-      {"matcher": "Write|Edit|Bash|NotebookEdit", "hooks": [{"type": "command", "command": "stratus hook phase_guard"}]},
-      {"matcher": "Agent|Task", "hooks": [{"type": "command", "command": "stratus hook workflow_existence_guard"}]},
-      {"matcher": "Agent|Task", "hooks": [{"type": "command", "command": "stratus hook delegation_guard"}]},
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "stratus hook bash_write_guard"}]},
-      {"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
+      {"matcher": "Write|Edit|Bash|NotebookEdit", "hooks": [{"type": "command", "command": "stratus hook phase_guard", "onFailure": "block"}]},
+      {"matcher": "Agent|Task", "hooks": [{"type": "command", "command": "stratus hook agent_guard", "onFailure": "block"}]},
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "stratus hook release_guard", "timeout": 660, "onFailure": "block"}]},
+      {"matcher": "AskUserQuestion", "hooks": [
+        {"type": "command", "command": "stratus hook agent_activity"},
+        {"type": "command", "command": "stratus hook ask_question", "timeout": 660}
+      ]}
+    ],
+    "PermissionRequest": [
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ],
     "Notification": [
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ],
     "UserPromptSubmit": [
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook inbox"}]},
-      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]},
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook voice_prompt", "timeout": 5}]}
     ],
     "PostToolUse": [
       {"matcher": "Write|Edit|NotebookEdit", "hooks": [{"type": "command", "command": "stratus hook watcher"}]},
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "stratus hook release_guard"}]},
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]},
       {"matcher": "*", "hooks": [{"type": "command", "command": "stratus hook inbox"}]}
     ],
@@ -37,10 +44,13 @@
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ],
     "Stop": [
-      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook workflow_stop_guard"}]},
-      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]},
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook coordinator_stop"}]}
     ],
     "StopFailure": [
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
+    ],
+    "PostModelSwitch": [
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
     ]
   }

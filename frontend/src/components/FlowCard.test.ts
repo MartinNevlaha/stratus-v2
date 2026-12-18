@@ -1,0 +1,326 @@
+// @vitest-environment jsdom
+import { it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { mount, unmount } from 'svelte'
+import FlowCard from './FlowCard.svelte'
+import type { Flow } from '$lib/types'
+import { terminalFocus } from '$lib/terminalFocus.svelte'
+
+const { closeFlow, setTaskDifficulty, startCoordinator, listTerminals } = vi.hoisted(() => ({
+  closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(), listTerminals: vi.fn(),
+}))
+vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator }))
+vi.mock('$lib/terminals', () => ({ listTerminals }))
+
+const flow = {
+  id: 'f1', title: 'Nový flow', reason: 'Väčšia zmena', status: 'running',
+  lead_session: 's1', sessions: ['s1'],
+  steps: [
+    { key: 'clarify', status: 'done' },
+    { key: 'plan', status: 'running' },
+    { key: 'implement', status: 'pending' },
+    { key: 'finish', status: 'pending' },
+  ],
+  history: [{ at: '2026-12-17T10:00:00Z', by: 'stratus', change: 'plan začal', reason: 'nový plán' }],
+  design_rel: 'docs/superpowers/specs/a.md', plan_rel: 'docs/superpowers/plans/a.md',
+  ledger_mtime: '', tasks: [
+    { index: 1, title: 'Prvá', status: 'done', commits: 'abc1234..def5678' },
+    { index: 2, title: 'Druhá', status: 'pending' },
+  ],
+  rulings: [], warnings: [], created_at: '2026-12-17T09:00:00Z', updated_at: '2026-12-17T10:00:00Z',
+} as unknown as Flow
+
+async function render(f: Flow) {
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const app = mount(FlowCard, { target, props: { flow: f } })
+  return { target, cleanup: async () => { await unmount(app); target.remove() } }
+}
+
+beforeEach(() => {
+  // By default the coordinator's terminal (when a test records one) is live.
+  listTerminals.mockResolvedValue([{ id: 'coordinator-1', kind: 'coordinator' }])
+})
+
+afterEach(() => {
+  vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset(); startCoordinator.mockReset()
+  listTerminals.mockReset()
+  terminalFocus.id = null
+})
+
+it('should show steps with the running one marked', async () => {
+  const { target, cleanup } = await render(flow)
+  try {
+    const chips = [...target.querySelectorAll('.step')]
+    expect(chips.map(c => c.textContent?.trim())).toEqual(['Ujasnenie', 'Plán', 'Realizácia', 'Zlúčenie'])
+    expect(target.querySelector('.step.running')?.textContent).toContain('Plán')
+    expect(target.querySelector('.step.done')?.textContent).toContain('Ujasnenie')
+    expect(target.textContent).toContain('beží')
+    expect(target.textContent).toContain('1/2')
+    expect(target.textContent).toContain('abc1234..def5678')
+  } finally { await cleanup() }
+})
+
+it('should show warnings when the flow has some', async () => {
+  const { target, cleanup } = await render({ ...flow, warnings: ['Plán sa zmenil'] } as Flow)
+  try {
+    expect(target.querySelector('.warnings')?.textContent).toContain('Plán sa zmenil')
+  } finally { await cleanup() }
+})
+
+it('should close the flow when the user confirms', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  closeFlow.mockResolvedValue({ ...flow, status: 'abandoned' })
+  const { target, cleanup } = await render(flow)
+  try {
+    ;(target.querySelector('.close-flow') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(closeFlow).toHaveBeenCalledWith('f1'))
+    expect(confirm).toHaveBeenCalledWith('Ukončiť flow „Nový flow“?')
+  } finally { await cleanup() }
+})
+
+it('should not close the flow when the user cancels', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(false)
+  const { target, cleanup } = await render(flow)
+  try {
+    ;(target.querySelector('.close-flow') as HTMLButtonElement).click()
+    await Promise.resolve()
+    expect(closeFlow).not.toHaveBeenCalled()
+  } finally { await cleanup() }
+})
+
+it('should render every task when the plan repeats a task number', async () => {
+  const repeated = {
+    ...flow,
+    tasks: [
+      { index: 2, title: 'Prvá dvojka', status: 'done' },
+      { index: 2, title: 'Druhá dvojka', status: 'pending' },
+    ],
+  } as unknown as Flow
+  const { target, cleanup } = await render(repeated)
+  try {
+    const titles = [...target.querySelectorAll('.task-title')].map(e => e.textContent)
+    expect(titles).toEqual(['2. Prvá dvojka', '2. Druhá dvojka'])
+  } finally { await cleanup() }
+})
+
+const planned = {
+  ...flow,
+  tasks: [
+    { index: 1, title: 'Prvá', status: 'pending', difficulty: 'hard', difficulty_reason: 'Dotýka sa migrácie', difficulty_by: 'plan' },
+    { index: 2, title: 'Druhá', status: 'pending', difficulty: 'normal', difficulty_by: 'default' },
+    { index: 3, title: 'Tretia', status: 'pending', difficulty: '', difficulty_by: '' },
+    { index: 4, title: 'Štvrtá', status: 'pending', difficulty: 'simple', difficulty_reason: 'staré', difficulty_by: 'používateľ' },
+  ],
+} as unknown as Flow
+
+const approval = { at: '2026-12-17T10:05:00Z', by: 'používateľ', summary: '4 úlohy, jedna náročná', plan_rel: 'docs/superpowers/plans/a.md', plan_sha: 'abc', tasks: 4 }
+
+it('should show a difficulty select per task when the plan is not approved', async () => {
+  const { target, cleanup } = await render(planned)
+  try {
+    const selects = [...target.querySelectorAll('select.difficulty')] as HTMLSelectElement[]
+    expect(selects).toHaveLength(4)
+    expect([...selects[0].options].map(o => o.textContent?.trim())).toEqual(['jednoduchá', 'bežná', 'náročná'])
+    expect(selects[0].value).toBe('hard')
+    expect(selects[1].value).toBe('normal')
+    expect(target.querySelectorAll('.task')[1].textContent).toContain('bežná (predvolená)')
+    expect(target.querySelectorAll('.task')[2].textContent).toContain('bežná (predvolená)')
+    expect(selects[2].value).toBe('normal')
+    expect(selects[3].value).toBe('simple')
+  } finally { await cleanup() }
+})
+
+it('should show the plan reason only when the plan set the difficulty', async () => {
+  const { target, cleanup } = await render(planned)
+  try {
+    const tasks = target.querySelectorAll('.task')
+    expect(tasks[0].textContent).toContain('Dotýka sa migrácie')
+    expect(tasks[3].textContent).not.toContain('staré')
+  } finally { await cleanup() }
+})
+
+it('should call setTaskDifficulty with the task index and key when the select changes', async () => {
+  setTaskDifficulty.mockResolvedValue(planned)
+  const { target, cleanup } = await render(planned)
+  try {
+    const select = target.querySelectorAll('select.difficulty')[1] as HTMLSelectElement
+    select.value = 'hard'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(setTaskDifficulty).toHaveBeenCalledWith('f1', 2, 'hard'))
+  } finally { await cleanup() }
+})
+
+it('should show the API error and keep the old value when setTaskDifficulty fails', async () => {
+  setTaskDifficulty.mockRejectedValue(new Error('409 plán je schválený'))
+  const { target, cleanup } = await render(planned)
+  try {
+    const select = target.querySelectorAll('select.difficulty')[1] as HTMLSelectElement
+    select.value = 'hard'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(target.textContent).toContain('409 plán je schválený'))
+    expect(select.value).toBe('normal')
+  } finally { await cleanup() }
+})
+
+it('should show difficulty as text without a select when the plan is approved', async () => {
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    expect(target.querySelector('select')).toBeNull()
+    const tasks = target.querySelectorAll('.task')
+    expect(tasks[0].textContent).toContain('náročná')
+    expect(tasks[1].textContent).toContain('bežná (predvolená)')
+    expect(tasks[3].textContent).toContain('jednoduchá')
+  } finally { await cleanup() }
+})
+
+it('should not offer a select when the flow is no longer running', async () => {
+  const { target, cleanup } = await render({ ...planned, status: 'done' } as Flow)
+  try {
+    expect(target.querySelector('select')).toBeNull()
+  } finally { await cleanup() }
+})
+
+it('should show the approval line with time and summary when approved', async () => {
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    expect(target.textContent).toMatch(/Plán schválený \d\d:\d\d · 4 úlohy, jedna náročná/)
+    expect(target.textContent).not.toContain('Čaká na schválenie')
+  } finally { await cleanup() }
+})
+
+it('should show the waiting-for-approval line when a plan exists without approval', async () => {
+  const { target, cleanup } = await render(planned)
+  try {
+    expect(target.textContent).toContain('Čaká na schválenie: Vedenie zavolá flow_approve a Claude Code sa ťa opýta v termináli.')
+    expect(target.textContent).not.toContain('Plán schválený')
+  } finally { await cleanup() }
+})
+
+it('should not show the waiting line when the flow has no plan', async () => {
+  const { target, cleanup } = await render({ ...planned, plan_rel: undefined } as unknown as Flow)
+  try {
+    expect(target.textContent).not.toContain('Čaká na schválenie')
+  } finally { await cleanup() }
+})
+
+it('should allow editing again when the approval is stale', async () => {
+  const { target, cleanup } = await render({ ...planned, approval: { ...approval, stale: true } } as Flow)
+  try {
+    expect(target.querySelectorAll('select.difficulty')).toHaveLength(4)
+    expect(target.textContent).toContain('Čaká na schválenie')
+    expect(target.textContent).not.toContain('Plán schválený')
+  } finally { await cleanup() }
+})
+
+it('should show branch and worktree when known', async () => {
+  const { target, cleanup } = await render({ ...flow, branch: 'feat/x', worktree: '/tmp/wt' } as Flow)
+  try {
+    expect(target.textContent).toContain('Vetva feat/x · /tmp/wt')
+  } finally { await cleanup() }
+})
+
+it('should show only the branch when the worktree is empty', async () => {
+  const { target, cleanup } = await render({ ...flow, branch: 'feat/x', worktree: '' } as Flow)
+  try {
+    expect(target.textContent).toContain('Vetva feat/x')
+    expect(target.textContent).not.toContain('Vetva feat/x ·')
+  } finally { await cleanup() }
+})
+
+it('should show no branch line when the branch is unknown', async () => {
+  const { target, cleanup } = await render(flow)
+  try {
+    expect(target.textContent).not.toContain('Vetva')
+  } finally { await cleanup() }
+})
+
+it('should list the kinds granted until the flow ends', async () => {
+  const grant = { at: '2026-12-17T10:00:00Z', by: 'používateľ' }
+  const { target, cleanup } = await render({ ...flow, release_grants: { deploy: grant, push: grant } } as Flow)
+  try {
+    expect(target.querySelector('.grant')?.textContent?.trim()).toBe('Povolené do konca flow: push, nasadenie')
+  } finally { await cleanup() }
+})
+
+it('should show no grant line when nothing was granted', async () => {
+  const { target, cleanup } = await render(flow)
+  try {
+    expect(target.textContent).not.toContain('Povolené do konca flow')
+  } finally { await cleanup() }
+})
+
+function buttonByText(target: HTMLElement, text: string): HTMLButtonElement | undefined {
+  return [...target.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === text)
+}
+
+it('should show the coordinator line and open its terminal', async () => {
+  const coordinator = { terminal_id: 'coordinator-1', label: 'Koordinátor 2', started_at: '2026-12-17T10:06:00Z' }
+  const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)
+  try {
+    expect(target.textContent).toContain('Koordinátor: Koordinátor 2')
+    expect(buttonByText(target, 'Spustiť Koordinátora')).toBeUndefined()
+    buttonByText(target, 'Otvoriť terminál')!.click()
+    expect(terminalFocus.id).toBe('coordinator-1')
+  } finally { await cleanup() }
+})
+
+it('should offer the start again when the recorded coordinator terminal is not live', async () => {
+  listTerminals.mockResolvedValue([{ id: 'lead-1', kind: 'lead' }])
+  const coordinator = { terminal_id: 'coordinator-1', label: 'Koordinátor 2', started_at: '2026-12-17T10:06:00Z' }
+  const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)
+  try {
+    await vi.waitFor(() => expect(buttonByText(target, 'Spustiť Koordinátora')).toBeDefined())
+    expect(target.textContent).not.toContain('Koordinátor: Koordinátor 2')
+    expect(buttonByText(target, 'Otvoriť terminál')).toBeUndefined()
+  } finally { await cleanup() }
+})
+
+it('should keep the coordinator line while the terminal list cannot be read', async () => {
+  listTerminals.mockRejectedValue(new Error('list terminals: 500'))
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const coordinator = { terminal_id: 'coordinator-1', label: 'Koordinátor 2', started_at: '2026-12-17T10:06:00Z' }
+  const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)
+  try {
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[flow-card] list terminals failed', expect.any(Error)))
+    expect(target.textContent).toContain('Koordinátor: Koordinátor 2')
+    expect(buttonByText(target, 'Spustiť Koordinátora')).toBeUndefined()
+  } finally { await cleanup() }
+})
+
+it('should offer to start the coordinator when the plan is approved and none runs', async () => {
+  startCoordinator.mockResolvedValue({ terminal_id: 'coordinator-1', label: 'Koordinátor' })
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    expect(target.textContent).not.toContain('Koordinátor:')
+    buttonByText(target, 'Spustiť Koordinátora')!.click()
+    await vi.waitFor(() => expect(startCoordinator).toHaveBeenCalledWith('f1'))
+  } finally { await cleanup() }
+})
+
+it('should show the failure and offer the start again when the coordinator did not start', async () => {
+  const coordinator = { error: 'claude sa nenašiel na PATH ani v ~/.local/bin' }
+  const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)
+  try {
+    expect(target.textContent).toContain('Koordinátor sa nespustil: claude sa nenašiel na PATH ani v ~/.local/bin')
+    expect(buttonByText(target, 'Spustiť Koordinátora')).toBeDefined()
+  } finally { await cleanup() }
+})
+
+it('should not offer the start without an approved plan or once the flow ended', async () => {
+  for (const f of [planned, { ...planned, approval: { ...approval, stale: true } }, { ...planned, approval, status: 'done' }]) {
+    const { target, cleanup } = await render(f as Flow)
+    try {
+      expect(buttonByText(target, 'Spustiť Koordinátora')).toBeUndefined()
+    } finally { await cleanup() }
+  }
+})
+
+it('should show the server message when the start is refused', async () => {
+  startCoordinator.mockRejectedValue(new Error('409 {"error":"Koordinátor už beží v záložke „Koordinátor“"}\n'))
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    buttonByText(target, 'Spustiť Koordinátora')!.click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Koordinátor už beží v záložke „Koordinátor“'))
+    expect(target.textContent).not.toContain('409')
+  } finally { await cleanup() }
+})

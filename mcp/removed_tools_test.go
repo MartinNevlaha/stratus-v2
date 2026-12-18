@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -29,6 +30,17 @@ var removedToolPrefixes = []string{
 	"shared_task_",
 }
 
+// removedToolNames holds tools removed one by one, with no common prefix: the
+// workflow write tools that flow_start and flow_steps replaced.
+var removedToolNames = []string{
+	"register_workflow",
+	"transition_phase",
+	"delegate_agent",
+	"start_task",
+	"complete_task",
+	"delivery_dispatch",
+}
+
 // removedInstructionWords holds words that the server instructions must no longer
 // use. Matching is case-insensitive.
 var removedInstructionWords = []string{
@@ -37,6 +49,9 @@ var removedInstructionWords = []string{
 	"swarm",
 	"shared_task",
 	"e2e",
+	"register_workflow",
+	"transition_phase",
+	"delivery-",
 }
 
 func TestToolsList_ExcludesRemovedTools(t *testing.T) {
@@ -46,6 +61,9 @@ func TestToolsList_ExcludesRemovedTools(t *testing.T) {
 				if strings.HasPrefix(name, prefix) {
 					t.Errorf("runtime %s: tool %q belongs to a removed feature (prefix %q)", runtime, name, prefix)
 				}
+			}
+			if slices.Contains(removedToolNames, name) {
+				t.Errorf("runtime %s: tool %q was removed", runtime, name)
 			}
 		}
 	}

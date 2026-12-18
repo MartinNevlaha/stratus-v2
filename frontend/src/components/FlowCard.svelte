@@ -1,0 +1,262 @@
+<script lang="ts">
+  import { closeFlow, setTaskDifficulty, startCoordinator } from '$lib/api'
+  import { messageOf } from '$lib/apiMessage'
+  import { DIFFICULTY_LABELS, STEP_LABELS, grantedLabels, stepClass, taskProgress } from '$lib/flow'
+  import { terminalFocus } from '$lib/terminalFocus.svelte'
+  import { listTerminals } from '$lib/terminals'
+  import { wsClient } from '$lib/ws'
+  import type { Difficulty, Flow, FlowTask } from '$lib/types'
+
+  let { flow, collapsed = false }: { flow: Flow; collapsed?: boolean } = $props()
+
+  let toggled = $state<boolean | null>(null)
+  let open = $derived(toggled ?? !collapsed)
+  let showHistory = $state(false)
+  let closing = $state(false)
+  let starting = $state(false)
+  let error = $state('')
+
+  const STATUS_LABELS: Record<string, string> = { running: 'beží', done: 'hotový', abandoned: 'opustený' }
+  const OUTCOME_LABELS: Record<string, string> = {
+    merged: 'zlúčené', pr: 'PR', discarded: 'zahodené', replaced: 'nahradený', closed: 'ukončený',
+  }
+
+  let progress = $derived(taskProgress(flow))
+  let badge = $derived(flow.outcome ? (OUTCOME_LABELS[flow.outcome] ?? flow.outcome) : '')
+
+  const DIFFICULTIES = Object.keys(DIFFICULTY_LABELS) as Difficulty[]
+
+  let approved = $derived(!!flow.approval && !flow.approval.stale)
+  let editable = $derived(flow.status === 'running' && !approved)
+  let waiting = $derived(!!flow.plan_rel && !approved)
+  let granted = $derived(grantedLabels(flow))
+  // The ids of the live terminals, null until known. The recorded coordinator terminal may have
+  // ended while no server watched it (the window before its tab was recorded).
+  let liveTerminals = $state<string[] | null>(null)
+  let coordinatorTerminal = $derived(flow.status === 'running' ? (flow.coordinator?.terminal_id ?? '') : '')
+
+  $effect(() => {
+    if (!coordinatorTerminal) return
+    const load = () => {
+      listTerminals()
+        .then((ts) => { liveTerminals = ts.map((t) => t.id) })
+        .catch((e: unknown) => { console.warn('[flow-card] list terminals failed', e) }) // the card stays as recorded
+    }
+    load()
+    const offs = [wsClient.on('terminals_changed', load), wsClient.on('connected', load)]
+    return () => offs.forEach((off) => off())
+  })
+
+  let coordinatorGone = $derived(!!coordinatorTerminal && liveTerminals !== null && !liveTerminals.includes(coordinatorTerminal))
+  let coordinatorShown = $derived(!!flow.coordinator?.label && !coordinatorGone)
+  // An approved plan with no coordinator running (none started, the last start failed, or its
+  // terminal is gone) can start one.
+  let canStartCoordinator = $derived(
+    flow.status === 'running' && approved && (!coordinatorShown || !!flow.coordinator?.error),
+  )
+
+  function levelOf(t: FlowTask): Difficulty {
+    return t.difficulty || 'normal'
+  }
+
+  function isDefault(t: FlowTask): boolean {
+    return !t.difficulty || t.difficulty_by === 'default'
+  }
+
+  function clock(ts: string): string {
+    const d = new Date(ts)
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  }
+
+  async function handleDifficulty(t: FlowTask, e: Event & { currentTarget: HTMLSelectElement }) {
+    const select = e.currentTarget
+    error = ''
+    try {
+      await setTaskDifficulty(flow.id, t.index, select.value as Difficulty)
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err)
+      select.value = levelOf(t)
+    }
+  }
+
+  function fmt(ts: string): string {
+    return new Date(ts).toLocaleString('sk-SK', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })
+  }
+
+  async function handleStartCoordinator() {
+    starting = true
+    error = ''
+    try {
+      await startCoordinator(flow.id)
+    } catch (e) {
+      error = messageOf(e)
+    } finally {
+      starting = false
+    }
+  }
+
+  async function handleClose() {
+    if (!window.confirm(`Ukončiť flow „${flow.title}“?`)) return
+    closing = true
+    error = ''
+    try {
+      await closeFlow(flow.id)
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e)
+    } finally {
+      closing = false
+    }
+  }
+</script>
+
+<div class="flow-card" class:ended={flow.status !== 'running'}>
+  <div class="flow-header">
+    <button class="flow-toggle" onclick={() => { toggled = !open }} aria-expanded={open}>
+      <span class="doc-icon">{open ? '\u25BC' : '\u25B6'}</span>
+      <span class="flow-title">{flow.title}</span>
+    </button>
+    <span class="flow-status {flow.status}">{STATUS_LABELS[flow.status] ?? flow.status}</span>
+    {#if badge}<span class="flow-outcome">{badge}</span>{/if}
+    {#if flow.status === 'running'}
+      <button class="close-flow" onclick={handleClose} disabled={closing}>Ukončiť flow</button>
+    {/if}
+  </div>
+
+  {#if open}
+    {#if flow.warnings?.length}
+      <div class="warnings" role="alert">
+        {#each flow.warnings as w}<div>⚠ {w}</div>{/each}
+      </div>
+    {/if}
+    {#if error}<div class="warnings" role="alert">{error}</div>{/if}
+
+    <div class="steps">
+      {#each flow.steps as step (step.key)}
+        <span class="step {stepClass(step.status)}">{STEP_LABELS[step.key] ?? step.key}</span>
+      {/each}
+    </div>
+
+    {#if flow.reason}<div class="flow-reason">{flow.reason}</div>{/if}
+
+    {#if flow.tasks?.length}
+      <div class="tasks">
+        <div class="tasks-head">Úlohy {progress.done}/{progress.total}</div>
+        {#each flow.tasks as t, i (i)}
+          <div class="task" class:done={t.status === 'done'}>
+            <span class="task-mark">{t.status === 'done' ? '✓' : '○'}</span>
+            <span class="task-title">{t.index}. {t.title}</span>
+            {#if t.commits}<code>{t.commits}</code>{/if}
+            {#if editable}
+              <select class="difficulty" aria-label="Náročnosť úlohy {t.index}" value={levelOf(t)} onchange={e => handleDifficulty(t, e)}>
+                {#each DIFFICULTIES as d}<option value={d}>{DIFFICULTY_LABELS[d]}</option>{/each}
+              </select>
+              {#if isDefault(t)}<span class="difficulty-note">bežná (predvolená)</span>{/if}
+            {:else}
+              <span class="difficulty-note">{isDefault(t) ? 'bežná (predvolená)' : DIFFICULTY_LABELS[levelOf(t)]}</span>
+            {/if}
+            {#if t.difficulty_by === 'plan' && t.difficulty_reason}<span class="difficulty-reason">{t.difficulty_reason}</span>{/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    {#if flow.approval && approved}
+      <div class="approval">Plán schválený {clock(flow.approval.at)} · {flow.approval.summary}</div>
+    {:else if waiting}
+      <div class="approval waiting">Čaká na schválenie: Vedenie zavolá flow_approve a Claude Code sa ťa opýta v termináli.</div>
+    {/if}
+
+    {#if coordinatorShown && flow.coordinator}
+      <div class="coordinator">
+        Koordinátor: {flow.coordinator.label}
+        <button class="link" onclick={() => { terminalFocus.id = flow.coordinator?.terminal_id ?? null }}>Otvoriť terminál</button>
+      </div>
+    {/if}
+    {#if flow.coordinator?.error}
+      <div class="coordinator failed">Koordinátor sa nespustil: {flow.coordinator.error}</div>
+    {/if}
+    {#if canStartCoordinator}
+      <div><button class="start-coordinator" onclick={handleStartCoordinator} disabled={starting}>Spustiť Koordinátora</button></div>
+    {/if}
+
+    {#if granted.length}
+      <div class="grant">Povolené do konca flow: {granted.join(', ')}</div>
+    {/if}
+
+    {#if flow.branch}
+      <div class="paths">Vetva {flow.branch}{flow.worktree ? ` · ${flow.worktree}` : ''}</div>
+    {/if}
+
+    {#if flow.design_rel || flow.design_path || flow.plan_rel || flow.plan_path}
+      <div class="paths">
+        {#if flow.design_rel || flow.design_path}<div>Návrh: <code>{flow.design_rel || flow.design_path}</code></div>{/if}
+        {#if flow.plan_rel || flow.plan_path}<div>Plán: <code>{flow.plan_rel || flow.plan_path}</code></div>{/if}
+      </div>
+    {/if}
+
+    {#if flow.history?.length}
+      <div class="history">
+        <button class="doc-toggle" onclick={() => { showHistory = !showHistory }} aria-expanded={showHistory}>
+          <span class="doc-icon">{showHistory ? '\u25BC' : '\u25B6'}</span>
+          História ({flow.history.length})
+        </button>
+        {#if showHistory}
+          {#each flow.history as h}
+            <div class="history-row">{fmt(h.at)} · {h.by} · {h.change}{h.reason ? ` — ${h.reason}` : ''}</div>
+          {/each}
+        {/if}
+      </div>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .flow-card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .flow-card.ended { opacity: 0.75; }
+  .flow-card.ended:hover { opacity: 1; }
+  .flow-header { display: flex; align-items: center; gap: 8px; }
+  .flow-toggle { display: flex; align-items: center; gap: 6px; background: none; border: none; color: #c9d1d9; cursor: pointer; padding: 0; flex: 1; text-align: left; font-size: 14px; font-weight: 600; }
+  .flow-toggle:hover .flow-title { color: #58a6ff; }
+  .doc-icon { font-size: 10px; width: 12px; color: #8b949e; }
+  .flow-status { font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 4px; white-space: nowrap; color: #58a6ff; background: #1f3056; }
+  .flow-status.done { color: #3fb950; background: #1f2d1f; }
+  .flow-status.abandoned { color: #8b949e; background: #21262d; }
+  .flow-outcome { font-size: 11px; color: #8b949e; background: #21262d; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+  .close-flow { background: #21262d; border: 1px solid #30363d; color: #c9d1d9; cursor: pointer; font-size: 11px; padding: 3px 10px; border-radius: 4px; }
+  .close-flow:hover:not(:disabled) { color: #f85149; background: #2d1117; border-color: #f85149; }
+  .close-flow:disabled { opacity: 0.5; cursor: default; }
+
+  .warnings { background: #2d2200; border: 1px solid #9e6a03; color: #d29922; border-radius: 6px; padding: 8px 12px; font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
+
+  .steps { display: flex; gap: 6px; flex-wrap: wrap; }
+  .step { font-size: 12px; padding: 2px 10px; border-radius: 12px; background: #21262d; color: #8b949e; border: 1px solid transparent; }
+  .step.running { color: #58a6ff; background: #1f3056; border-color: #1f6feb; font-weight: 600; }
+  .step.done { color: #3fb950; background: #1f2d1f; border-color: #238636; }
+  .step.skipped { color: #484f58; text-decoration: line-through; }
+
+  .flow-reason { font-size: 13px; color: #c9d1d9; }
+  .tasks { display: flex; flex-direction: column; gap: 3px; }
+  .tasks-head { font-size: 12px; font-weight: 600; color: #8b949e; }
+  .task { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #c9d1d9; }
+  .task.done { color: #8b949e; }
+  .task-mark { width: 12px; color: #3fb950; }
+  .task-title { flex: 1; }
+  .difficulty { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px; font-size: 11px; padding: 1px 4px; }
+  .difficulty-note, .difficulty-reason { font-size: 11px; color: #8b949e; }
+  .approval { font-size: 12px; color: #3fb950; }
+  .approval.waiting { color: #d29922; }
+  .grant { font-size: 12px; color: #d29922; }
+  .coordinator { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #c9d1d9; }
+  .coordinator.failed { color: #d29922; }
+  .link { background: none; border: none; color: #58a6ff; cursor: pointer; font-size: 12px; padding: 0; }
+  .link:hover { text-decoration: underline; }
+  .start-coordinator { background: #21262d; border: 1px solid #30363d; color: #c9d1d9; cursor: pointer; font-size: 12px; padding: 3px 10px; border-radius: 4px; }
+  .start-coordinator:hover:not(:disabled) { color: #58a6ff; border-color: #1f6feb; }
+  .start-coordinator:disabled { opacity: 0.5; cursor: default; }
+  code { background: #21262d; padding: 1px 4px; border-radius: 4px; font-size: 11px; color: #8b949e; }
+  .paths { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: #8b949e; }
+
+  .doc-toggle { display: flex; align-items: center; gap: 6px; background: none; border: none; color: #8b949e; cursor: pointer; font-size: 12px; font-weight: 600; padding: 4px 0; text-align: left; }
+  .doc-toggle:hover { color: #c9d1d9; }
+  .history-row { font-size: 12px; color: #8b949e; padding: 2px 0 2px 18px; }
+</style>

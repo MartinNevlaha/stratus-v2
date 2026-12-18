@@ -19,15 +19,15 @@ func TestPhaseGuard_ArchitectsWriteOnlyDocs(t *testing.T) {
 		agent, tool, path string
 		allowed           bool
 	}{
-		{"delivery-system-architect", "Write", "docs/plans/x-design.md", true},
-		{"delivery-strategic-architect", "Edit", "docs/decisions/ADR-001.md", true},
-		{"delivery-system-architect", "Write", "hooks/x.go", false},
-		{"delivery-system-architect", "Edit", "docs/x.go", false},
-		{"delivery-strategic-architect", "Write", "README.md", false},
-		{"delivery-system-architect", "Write", "../outside/docs/a.md", false},
-		{"delivery-system-architect", "Write", ".claude/rules/docs/override.md", false},
-		{"delivery-system-architect", "Write", "node_modules/x/docs/README.md", false},
-		{"delivery-strategic-architect", "Write", "Docs/decisions/ADR-003.md", true},
+		{"navrh-a-plan", "Write", "docs/plans/x-design.md", true},
+		{"navrh-a-plan", "Edit", "docs/decisions/ADR-001.md", true},
+		{"navrh-a-plan", "Write", "hooks/x.go", false},
+		{"navrh-a-plan", "Edit", "docs/x.go", false},
+		{"navrh-a-plan", "Write", "README.md", false},
+		{"navrh-a-plan", "Write", "../outside/docs/a.md", false},
+		{"navrh-a-plan", "Write", ".claude/rules/docs/override.md", false},
+		{"navrh-a-plan", "Write", "node_modules/x/docs/README.md", false},
+		{"navrh-a-plan", "Write", "Docs/decisions/ADR-003.md", true},
 		{"delivery-backend-engineer", "Write", "hooks/x.go", true},
 	}
 	for _, c := range cases {
@@ -55,7 +55,7 @@ func TestPhaseGuard_ArchitectNotebookOutsideDocsDenied(t *testing.T) {
 
 	decision := PhaseGuard(HookEvent{
 		ToolName:  "NotebookEdit",
-		AgentType: "delivery-system-architect",
+		AgentType: "navrh-a-plan",
 		Cwd:       root,
 		ToolInput: map[string]any{"notebook_path": filepath.Join(root, "analysis.ipynb")},
 	})
@@ -75,7 +75,7 @@ func TestPhaseGuard_ArchitectBashWritesDenied(t *testing.T) {
 		"git log --oneline -5":                         true,
 	} {
 		decision := PhaseGuard(HookEvent{
-			ToolName: "Bash", AgentType: "delivery-system-architect", Cwd: root,
+			ToolName: "Bash", AgentType: "navrh-a-plan", Cwd: root,
 			ToolInput: map[string]any{"command": cmd},
 		})
 		if decision.Continue != allowed {
@@ -105,7 +105,7 @@ func TestPhaseGuard_ArchitectBashDocsWritesAllowed(t *testing.T) {
 		"echo x > docs/a.md && git commit -am x":                              false,
 	} {
 		decision := PhaseGuard(HookEvent{
-			ToolName: "Bash", AgentType: "delivery-system-architect", Cwd: root,
+			ToolName: "Bash", AgentType: "navrh-a-plan", Cwd: root,
 			ToolInput: map[string]any{"command": cmd},
 		})
 		if decision.Continue != allowed {
@@ -155,7 +155,7 @@ func TestPhaseGuard_ArchitectWritesDocsInLinkedWorktree(t *testing.T) {
 	}
 	for _, c := range cases {
 		decision := PhaseGuard(HookEvent{
-			ToolName: "Write", AgentType: "delivery-system-architect", Cwd: root, SessionID: "s1",
+			ToolName: "Write", AgentType: "navrh-a-plan", Cwd: root, SessionID: "s1",
 			ToolInput: map[string]any{"file_path": c.path},
 		})
 		if decision.Continue != c.allowed {
@@ -165,7 +165,7 @@ func TestPhaseGuard_ArchitectWritesDocsInLinkedWorktree(t *testing.T) {
 
 	cmd := "cat > " + filepath.Join(worktree, "docs", "plans", "y.md") + " <<'EOF'\nx\nEOF"
 	decision := PhaseGuard(HookEvent{
-		ToolName: "Bash", AgentType: "delivery-system-architect", Cwd: root,
+		ToolName: "Bash", AgentType: "navrh-a-plan", Cwd: root,
 		ToolInput: map[string]any{"command": cmd},
 	})
 	if !decision.Continue {

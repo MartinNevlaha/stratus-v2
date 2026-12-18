@@ -3,6 +3,7 @@ package db
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestWorkflowAgent_StartAndList(t *testing.T) {
@@ -131,8 +132,97 @@ func TestWorkflowAgent_MigratesTableWithoutTokenColumns(t *testing.T) {
 	if err := d2.SetWorkflowAgentUsage("a", 5, 2); err != nil {
 		t.Fatalf("usage: %v", err)
 	}
+	if err := d2.SetWorkflowAgentReportedEffort("a", "high"); err != nil {
+		t.Fatalf("reported effort: %v", err)
+	}
 	list, err := d2.ListWorkflowAgents("w")
-	if err != nil || len(list) != 1 || list[0].TokensIn != 5 || list[0].TokensOut != 2 {
+	if err != nil || len(list) != 1 || list[0].TokensIn != 5 || list[0].TokensOut != 2 || list[0].ReportedEffort != "high" {
 		t.Fatalf("list = %+v err=%v", list, err)
+	}
+}
+
+func TestWorkflowAgent_StoresAndClearsRoleFields(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.StartWorkflowAgent(WorkflowAgent{ID: "ag-1", WorkflowID: "wf-1", AgentType: "implementacia",
+		Role: "implement", Difficulty: "hard", Model: "sonnet", Effort: "high", ToolUseID: "tu1"}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	a, _, _ := d.FindWorkflowAgent("ag-1")
+	if a.Role != "implement" || a.Difficulty != "hard" || a.Model != "sonnet" || a.Effort != "high" || a.ToolUseID != "tu1" {
+		t.Fatalf("started agent = %+v", a)
+	}
+	if err := d.SetWorkflowAgentModel("ag-1", "claude-sonnet-4-6"); err != nil {
+		t.Fatalf("set model: %v", err)
+	}
+	if a, _, _ = d.FindWorkflowAgent("ag-1"); a.Model != "claude-sonnet-4-6" || a.Role != "implement" {
+		t.Errorf("after model = %+v", a)
+	}
+	if err := d.SetWorkflowAgentRole("ag-1", AgentRole{}); err != nil {
+		t.Fatalf("clear role: %v", err)
+	}
+	if a, _, _ = d.FindWorkflowAgent("ag-1"); a.Role != "" || a.Difficulty != "" || a.Model != "" || a.Effort != "" || a.ToolUseID != "" {
+		t.Errorf("cleared agent = %+v", a)
+	}
+	r := AgentRole{Role: "review", Difficulty: "normal", Model: "opus", Effort: "medium", ToolUseID: "tu2"}
+	if err := d.SetWorkflowAgentRole("ag-1", r); err != nil {
+		t.Fatalf("set role: %v", err)
+	}
+	if a, _, _ = d.FindWorkflowAgent("ag-1"); a.Role != "review" || a.Difficulty != "normal" || a.Model != "opus" || a.Effort != "medium" || a.ToolUseID != "tu2" {
+		t.Errorf("set agent = %+v", a)
+	}
+}
+
+// The level an agent reports is kept beside the effort its launch requested.
+func TestWorkflowAgent_StoresReportedEffort(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.StartWorkflowAgent(WorkflowAgent{ID: "ag-1", WorkflowID: "wf-1", AgentType: "implementacia", Effort: "high"}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if err := d.SetWorkflowAgentReportedEffort("ag-1", "medium"); err != nil {
+		t.Fatalf("set reported effort: %v", err)
+	}
+	if a, _, _ := d.FindWorkflowAgent("ag-1"); a.ReportedEffort != "medium" || a.Effort != "high" {
+		t.Errorf("agent = %+v, want reported medium beside requested high", a)
+	}
+	if list, err := d.ListWorkflowAgents("wf-1"); err != nil || len(list) != 1 || list[0].ReportedEffort != "medium" {
+		t.Errorf("list = %+v err=%v", list, err)
+	}
+	if err := d.SetWorkflowAgentReportedEffort("nope", "low"); err != nil {
+		t.Errorf("an unknown agent: %v, want a no-op", err)
+	}
+}
+
+func TestSumWorkflowAgentUsage_GroupsAgentsStartedSince(t *testing.T) {
+	d := openTestDB(t)
+	add := func(id, wf, role, difficulty, model string, in, out int) {
+		t.Helper()
+		if err := d.StartWorkflowAgent(WorkflowAgent{ID: id, WorkflowID: wf, AgentType: "x", Role: role, Difficulty: difficulty, Model: model}); err != nil {
+			t.Fatalf("start %s: %v", id, err)
+		}
+		if err := d.SetWorkflowAgentUsage(id, in, out); err != nil {
+			t.Fatalf("usage %s: %v", id, err)
+		}
+	}
+	add("i1", "f1", "implement", "normal", "claude-sonnet-4-6", 100, 10)
+	add("i2", "f1", "implement", "normal", "claude-sonnet-4-6", 50, 5)
+	add("k1", "f1", "review", "hard", "claude-opus-4-7", 1000, 100)
+	add("e1", "wf-2", "", "", "claude-haiku-4-5", 1, 1)
+	add("old", "f1", "implement", "normal", "claude-sonnet-4-6", 9000, 900)
+	old := time.Now().Add(-40 * 24 * time.Hour).UTC().Format("2006-01-02T15:04:05.000Z")
+	if _, err := d.SQL().Exec(`UPDATE workflow_agents SET started_at = ? WHERE id = 'old'`, old); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := d.SumWorkflowAgentUsage(time.Now().Add(-30 * 24 * time.Hour))
+	if err != nil {
+		t.Fatalf("sum: %v", err)
+	}
+	want := []AgentUsage{
+		{FlowID: "f1", Role: "review", Difficulty: "hard", Model: "claude-opus-4-7", Count: 1, TokensIn: 1000, TokensOut: 100},
+		{FlowID: "f1", Role: "implement", Difficulty: "normal", Model: "claude-sonnet-4-6", Count: 2, TokensIn: 150, TokensOut: 15},
+		{FlowID: "wf-2", Model: "claude-haiku-4-5", Count: 1, TokensIn: 1, TokensOut: 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("usage =\n%+v\nwant\n%+v", got, want)
 	}
 }

@@ -98,6 +98,8 @@ func main() {
 		cmdIngest()
 	case "pty-host":
 		cmdPtyHost()
+	case "coordinator-run":
+		cmdCoordinatorRun()
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
 		printUsage()
@@ -122,7 +124,9 @@ Commands:
   port        Print the configured API port (reads .stratus.json / STRATUS_PORT env)
   onboard     Auto-generate project documentation wiki pages
   ingest      Ingest a PDF/URL/YouTube/markdown/text source into the wiki
-              Flags: --tags a,b,c --title "..." --no-synth --skip-links`)
+              Flags: --tags a,b,c --title "..." --no-synth --skip-links
+  coordinator-run  Prepare a flow's worktree, then start claude in it
+              Usage: coordinator-run --flow <id> -- <claude argv...>`)
 }
 
 // llmAutodocEnricher calls an LLM to rewrite the base autodoc markdown into a
@@ -141,14 +145,18 @@ func (e *llmAutodocEnricher) Enrich(ctx context.Context, w *orchestration.Workfl
 		e.language,
 	)
 
-	userCtx, err := json.Marshal(map[string]any{
+	ctxFields := map[string]any{
 		"title":            w.Title,
 		"workflow_id":      w.ID,
 		"plan":             w.PlanContent,
 		"tasks":            w.Tasks,
 		"delegated_agents": w.Delegated,
 		"change_summary":   w.ChangeSummary,
-	})
+	}
+	if w.RunSummary != "" {
+		ctxFields["run_summary"] = w.RunSummary
+	}
+	userCtx, err := json.Marshal(ctxFields)
 	if err != nil {
 		return "", fmt.Errorf("autodoc enricher: marshal context: %w", err)
 	}
@@ -301,11 +309,22 @@ func cmdServe() {
 		}()
 	}
 
-	// Start STT container (best-effort). It is shared by every stratus on the
-	// machine, so no instance stops it; a transcription that finds it down
-	// starts it again.
-	sttStart(cfg.STT.Model)
-	srv.SetSTTStarter(func() { sttStart(cfg.STT.Model) })
+	// Start the STT container (best-effort) when an endpoint points at it. It is
+	// shared by every stratus on the machine, so no instance stops it; a
+	// transcription that finds it down starts it again. The starter reads the
+	// live config: Settings can change the endpoint while the server runs, and
+	// a model chosen there is installed in the container at once.
+	installModel := func(model string) { go sttInstallModel(sttHost, model) }
+	startLocalSTT(cfg, sttStart, installModel)
+	srv.SetModelInstaller(installModel)
+	srv.SetSTTStarter(func() bool {
+		var live config.Config
+		_ = config.WithWriteLock(func() error {
+			live.STT, live.Voice = cfg.STT, cfg.Voice
+			return nil
+		})
+		return recoverLocalSTT(live, sttStart, installModel)
+	})
 
 	// Handle SIGINT/SIGTERM for graceful shutdown.
 	sigCh := make(chan os.Signal, 1)
@@ -377,10 +396,38 @@ func listenAutoPort(port int) (net.Listener, int, error) {
 	return nil, 0, fmt.Errorf("no available port in range %d–%d", port, port+10)
 }
 
-// sttStart starts the speaches STT container unless it is already running.
-func sttStart(model string) {
+// startLocalSTT starts the shared container through start only when the transcription or the
+// speech endpoint points at it; after a start it installs through install the model of each
+// endpoint that does. It reports whether the container is starting or running.
+func startLocalSTT(cfg config.Config, start func(model string) bool, install func(model string)) bool {
+	sttLocal := config.PointsAtLocalSTT(cfg.STT.Endpoint)
+	speechLocal := config.PointsAtLocalSTT(cfg.Voice.TTSEndpoint)
+	if !sttLocal && !speechLocal {
+		return false
+	}
+	if !start(cfg.STT.Model) {
+		return false
+	}
+	if sttLocal {
+		install(cfg.STT.Model)
+	}
+	if speechLocal {
+		install(cfg.Voice.TTSModel)
+	}
+	return true
+}
+
+// recoverLocalSTT starts the shared container again for a transcription that found it down,
+// only when the transcription endpoint points at it; see startLocalSTT.
+func recoverLocalSTT(cfg config.Config, start func(model string) bool, install func(model string)) bool {
+	return config.PointsAtLocalSTT(cfg.STT.Endpoint) && startLocalSTT(cfg, start, install)
+}
+
+// sttStart starts the speaches STT container unless it is already running. It
+// reports whether the container is running or was started.
+func sttStart(model string) bool {
 	if _, err := exec.LookPath("docker"); err != nil {
-		return
+		return false
 	}
 	model = normalizeSTTModel(model)
 
@@ -389,11 +436,7 @@ func sttStart(model string) {
 	switch strings.TrimSpace(string(out)) {
 	case "true":
 		log.Printf("STT: container %q already running", sttContainerName)
-		// Ensure the model is installed even if the container was started by a
-		// prior run that died mid-install. sttInstallModel treats 409 Conflict as
-		// success (line 380), so this is idempotent for already-installed models.
-		go sttInstallModel(sttHost, model)
-		return
+		return true
 	case "false":
 		// Stale stopped container — remove so we can recreate with current config.
 		exec.Command("docker", "rm", sttContainerName).Run()
@@ -402,14 +445,10 @@ func sttStart(model string) {
 	gpu := sttDockerHasNVIDIA()
 	if err := exec.Command("docker", sttRunArgs(model, gpu)...).Run(); err != nil {
 		log.Printf("STT: could not start container: %v", err)
-		return
+		return false
 	}
 	log.Printf("STT: container started (model: %s, gpu: %t)", model, gpu)
-
-	// Install the model in speaches in the background — speaches tracks
-	// installed models separately from the HuggingFace file cache.
-	// POST /v1/models/{id} triggers download; subsequent calls are no-ops.
-	go sttInstallModel(sttHost, model)
+	return true
 }
 
 // sttRunArgs builds the `docker run` arguments; with gpu it uses the CUDA image.
@@ -444,6 +483,8 @@ func normalizeSTTModel(model string) string {
 }
 
 // sttInstallModel waits for the speaches health endpoint then installs the model.
+// speaches tracks installed models apart from the HuggingFace file cache and
+// downloads one only when asked; installing an installed model is a no-op.
 func sttInstallModel(host, model string) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	// Wait up to 30s for the container to be healthy.
@@ -562,16 +603,18 @@ func cmdHook() {
 // hookHandlers answers `stratus hook <name>`; the stratus plugin's hooks/hooks.json
 // registers each of them with Claude Code.
 var hookHandlers = map[string]hooks.Handler{
-	"phase_guard":              hooks.PhaseGuard,
-	"workflow_existence_guard": hooks.WorkflowExistenceGuard,
-	"delegation_guard":         hooks.DelegationGuard,
-	"bash_write_guard":         hooks.BashWriteGuard,
-	"watcher":                  hooks.Watcher,
-	"workflow_stop_guard":      hooks.WorkflowStopGuard,
-	"session_start":            hooks.SessionStart,
-	"agent_activity":           hooks.AgentActivity,
-	"inbox":                    hooks.Inbox,
-	"session_end":              hooks.SessionEnd,
+	"phase_guard":    hooks.PhaseGuard,
+	"agent_guard":    hooks.AgentGuard,
+	"release_guard":  hooks.ReleaseGuard,
+	"watcher":        hooks.Watcher,
+	"session_start":  hooks.SessionStart,
+	"agent_activity": hooks.AgentActivity,
+	"ask_question":   hooks.AskQuestion,
+	"inbox":          hooks.Inbox,
+	"session_end":    hooks.SessionEnd,
+
+	"coordinator_stop": hooks.CoordinatorStop,
+	"voice_prompt":     hooks.VoicePrompt,
 }
 
 func parseInitFlags() (force bool, target string) {
@@ -659,6 +702,10 @@ func cmdInit() {
 	}
 
 	printInitSummary()
+	if note := inactiveRulesNote(wd); note != "" {
+		fmt.Println()
+		fmt.Println(note)
+	}
 }
 
 // initClaudeCode writes all Claude Code integration files: .mcp.json,
@@ -693,9 +740,6 @@ func initClaudeCode(wd string, allHashes map[string]string) {
 
 func printInitSummary() {
 	const skills = `Skills written to .claude/skills/:
-  /spec                        — spec-driven development
-  /spec-complex                — complex spec (discovery→design→plan→implement→verify→learn)
-  /bug                         — bug-fixing workflow
   /sync-stratus                — installation health check
   /vexor-cli                   — semantic file discovery
   /governance-db               — query governance docs and ADRs
@@ -707,22 +751,17 @@ func printInitSummary() {
   /security-review             — security audit (OWASP, secrets, injection)
   /frontend-design             — distinctive UI design guidance
   /react-native-best-practices — React Native / Expo performance patterns
-  /system-reminder             — read-only reminder for planning and review agents`
+  /system-reminder             — read-only reminder for planning and review agents
+
+Larger changes run as a flow with the Superpowers plugin (flow_start, flow_steps).
+Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`
 
 	const ccAgents = `Agents written to .claude/agents/:
-  delivery-implementation-expert  — general-purpose implementation
-  delivery-backend-engineer       — API, services, handlers
-  delivery-frontend-engineer      — UI, components, pages
-  delivery-ux-designer            — UI/UX design specs and design systems
-  delivery-database-engineer      — schema, migrations, queries
-  delivery-devops-engineer        — CI/CD, Docker, infrastructure
-  delivery-mobile-engineer        — React Native / Expo (iOS + Android)
-  delivery-system-architect       — component designs, API contracts (writes docs/ only)
-  delivery-strategic-architect    — ADRs, technology selection (writes docs/ only)
-  delivery-qa-engineer            — tests, coverage, lint
-  delivery-code-reviewer          — code quality + security review
-  delivery-governance-checker     — governance & ADR compliance
-  delivery-debugger               — root cause diagnosis`
+  navrh-a-plan   — design, ADRs and a plan with a difficulty per task (writes docs/ only)
+  diagnostika    — root cause diagnosis in its own worktree
+  implementacia  — one task of an approved plan, with tests and a commit
+  kontrola       — review of a change against the plan (read-only)
+  Explore        — read-only search on Haiku`
 
 	const rules = `Rules written to .claude/rules/:
   review-verdict-format — structured PASS/FAIL verdicts
@@ -730,19 +769,23 @@ func printInitSummary() {
   error-handling        — consistent error patterns`
 
 	const ccHooks = `Hooks registered by the stratus plugin (.claude/skills/stratus/hooks/hooks.json):
-  PreToolUse  phase_guard              — blocks writes during review/verify (read-only bash allowed)
-  PreToolUse  workflow_existence_guard — requires session-scoped active workflow for Task delegation
-  PreToolUse  delegation_guard         — requires an active workflow for delivery-agent delegation
-  PreToolUse  bash_write_guard         — blocks file-modifying bash commands for delivery agents without workflow
-  PostToolUse watcher                  — queues modified files for vexor reindexing
-  SessionStart session_start           — registers the session and lists active workflows for the agent
+  PreToolUse  phase_guard     — holds the role agents to rule 2 (plan: docs, review: nothing, diagnose: own worktree)
+  PreToolUse  agent_guard     — checks every role agent launch (difficulty, model, effort, plan) against the Stratus roles table
+  Bash        release_guard   — asks before push, merge and deploy (rule 3), holds them for the window in bypass mode, records them in the flow
+  PostToolUse watcher         — queues modified files for vexor reindexing
+  SessionStart session_start  — registers the session and tells it how Stratus flows work
+  UserPromptSubmit, PostToolUse inbox — delivers messages from other agent sessions
+  UserPromptSubmit voice_prompt — asks for a short answer when the prompt was spoken into the window
+  SessionEnd  session_end     — marks the session as ended for messaging
+  AskUserQuestion ask_question — holds a question for the dashboard window and answers it from there
+  most events agent_activity  — reports activity to the dashboard; the flow follows Superpowers skills and files
 
 Statusline registered in .claude/settings.json — workflow status visible in Claude Code status bar
 
 Plugins written to .claude/skills/ (Claude Code loads them once the project folder is trusted):
   stratus     — the hooks above
   mdview      — click a .md path to read it rendered beside the session (Claude Code 2.1.287+)
-  stratus-hud — active workflow above the prompt, phase/denial toasts, /stratus pane with Autopilot (/goal)`
+  stratus-hud — this session's flow above the prompt, hook-denial toasts, /stratus pane with the flow and denials`
 
 	fmt.Println("stratus initialized!")
 	fmt.Println()
@@ -857,6 +900,34 @@ func writeAssetsFS(
 // project's .claude/skills once the folder is trusted, with no registration in settings.
 const pluginDir = ".claude/skills/stratus"
 
+// inactiveRulesNote is one line naming the rules the installed stratus plugin's hooks.json
+// leaves off because it does not register their guard (a customized copy that refresh
+// skipped, for example); "" when it registers them all.
+func inactiveRulesNote(projectRoot string) string {
+	rel := pluginDir + "/hooks/hooks.json"
+	data, _ := os.ReadFile(filepath.Join(projectRoot, rel)) // a missing file registers nothing
+	var guards, rules []string
+	for _, g := range []struct{ hook, rule string }{{"agent_guard", "1"}, {"phase_guard", "2"}, {"release_guard", "3"}} {
+		if !strings.Contains(string(data), "stratus hook "+g.hook) {
+			guards, rules = append(guards, g.hook), append(rules, g.rule)
+		}
+	}
+	switch len(rules) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("note: %s does not register %s, so rule %s is not active until that file is updated or reset.", rel, guards[0], rules[0])
+	}
+	return fmt.Sprintf("note: %s does not register %s, so rules %s are not active until that file is updated or reset.",
+		rel, joinAnd(guards), joinAnd(rules))
+}
+
+// joinAnd lists two or more items as "a and b" or "a, b and c".
+func joinAnd(items []string) string {
+	last := len(items) - 1
+	return strings.Join(items[:last], ", ") + " and " + items[last]
+}
+
 // cmdUpdate updates the stratus binary via `go install`, then re-execs the new
 // binary with `stratus refresh` to update project files from the latest embedded content.
 func cmdUpdate() {
@@ -965,6 +1036,9 @@ func cmdRefresh() {
 		fmt.Println("Run /sync-stratus to review the new asset versions.")
 	} else {
 		fmt.Println("stratus refreshed — agents, skills, rules, mods, and hooks updated to latest version.")
+	}
+	if note := inactiveRulesNote(wd); note != "" {
+		fmt.Println(note)
 	}
 }
 

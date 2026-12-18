@@ -79,6 +79,19 @@ export interface WorkflowAgent {
   suggestion: number
   tokens_in: number
   tokens_out: number
+  // The role launch linked to the agent; absent for agents that are not role agents.
+  role?: string
+  role_label?: string
+  tasks?: number[]
+  final?: boolean
+  difficulty?: Difficulty
+  model?: string
+  effort?: string
+  // The effort level the agent reported in its own hook events; shown instead of effort.
+  reported_effort?: string
+  raised?: string
+  // The Agent call of the main thread that ran the agent; set once its result arrived.
+  tool_use_id?: string
 }
 
 export interface TranscriptStep {
@@ -143,8 +156,131 @@ export interface SearchResult {
   doc_type?: string
 }
 
+export type FlowStatus = 'running' | 'done' | 'abandoned'
+export type FlowStepStatus = 'pending' | 'running' | 'done' | 'skipped'
+
+export interface FlowStep {
+  key: string
+  status: FlowStepStatus
+  started_at?: string
+  ended_at?: string
+}
+
+export interface FlowHistoryEntry {
+  at: string
+  by: string
+  change: string
+  reason: string
+}
+
+export type Difficulty = 'simple' | 'normal' | 'hard'
+
+export interface FlowTask {
+  index: number
+  title: string
+  status: 'pending' | 'done'
+  commits?: string
+  difficulty: Difficulty | ''
+  difficulty_reason?: string
+  difficulty_by: 'plan' | 'default' | 'používateľ' | ''
+}
+
+export interface FlowApproval {
+  at: string
+  by: string
+  summary: string
+  plan_rel: string
+  plan_sha: string
+  tasks: number
+  stale?: boolean
+}
+
+// The Koordinátor that runs the approved plan; error says why it did not start.
+export interface FlowCoordinator {
+  terminal_id?: string
+  label?: string
+  session_id?: string
+  started_at?: string
+  error?: string
+  nudges?: number
+}
+
+// What rule 3 asks the user about.
+export type ReleaseKind = 'push' | 'merge-main' | 'pr-merge' | 'deploy'
+
+export interface FlowGrant {
+  at: string
+  by: string
+}
+
+export interface Flow {
+  id: string
+  title: string
+  reason: string
+  status: FlowStatus
+  outcome?: string
+  lead_session: string
+  sessions: string[]
+  steps: FlowStep[]
+  history: FlowHistoryEntry[]
+  design_path?: string
+  design_rel?: string
+  plan_path?: string
+  plan_rel?: string
+  ledger_path?: string
+  branch?: string
+  worktree?: string
+  approval?: FlowApproval
+  coordinator?: FlowCoordinator
+  release_grants?: Partial<Record<ReleaseKind, FlowGrant>>
+  tasks: FlowTask[]
+  rulings: string[]
+  warnings: string[]
+  created_at: string
+  updated_at: string
+  ended_at?: string
+}
+
+export interface WaitOption {
+  label: string
+  description: string
+  preview?: string
+}
+
+export interface WaitQuestion {
+  question: string
+  header: string
+  options: WaitOption[]
+  multiSelect: boolean
+}
+
+// Something Claude waits for: a question held for the window, a permission request, or a
+// release command held for the user's decision (rule 3).
+export interface Wait {
+  id: string
+  kind: 'question' | 'permission' | 'release'
+  session_id: string
+  agent_id?: string
+  terminal_id?: string
+  flow_id?: string
+  flow_title?: string
+  tool_name?: string
+  detail?: string
+  state: 'held' | 'terminal'
+  created_at: string
+  questions?: WaitQuestion[]
+  // A permission request for a release command: its kind. A release wait: the kind a flow decision grants.
+  release_kind?: ReleaseKind
+  release_kinds?: ReleaseKind[] // a release wait: every kind of its command
+  command?: string // a release wait: the held command, cut at 64 KiB
+  command_truncated?: boolean // a release wait: the command was cut and ends with „… (skrátené)“
+  release_segments?: string[] // a release wait: the parts of the command that release
+}
+
 export interface DashboardState {
   workflows: WorkflowState[]
+  flows: Flow[]
+  waits: Wait[]
   recent_events: Event[]
   governance: { total_chunks: number; by_type: Array<{ type: string; count: number }> }
   vexor_available: boolean
@@ -233,6 +369,20 @@ export interface LLMConfig {
   max_retries: number
   concurrency: number
   min_request_interval_ms?: number
+}
+
+// Voice settings. Keys are write-only: the server answers has_key, never a key.
+export interface VoiceConfig {
+  stt: { endpoint: string; model: string; language: string; has_key: boolean }
+  tts: { endpoint: string; model: string; voice: string; has_key: boolean }
+  silence_ms: number
+}
+
+// A key left out keeps the stored one; '' clears it.
+export interface VoiceConfigUpdate {
+  stt: { endpoint: string; model: string; language: string; api_key?: string }
+  tts: { endpoint: string; model: string; voice: string; api_key?: string }
+  silence_ms: number
 }
 
 // Wiki
@@ -368,4 +518,123 @@ export interface VexorIndexStatus {
   last_error?: string
   next_run_at?: string // only while pending
   interval_min: number
+}
+
+// GET /api/superpowers (api.superpowersStatus)
+export interface SuperpowersInstall {
+  scope: 'user' | 'project' | string
+  version: string
+  marketplace: string
+  project_path: string
+  git_commit_sha: string
+  marketplace_offers: string // what the marketplace offers instead of the latest: a version or "commit abc1234"
+  marketplace_behind: boolean // the marketplace offers less than the latest release
+}
+
+export interface SuperpowersStatus {
+  installed: SuperpowersInstall[]
+  latest: string // "" when GitHub could not be reached
+  latest_url: string
+  verified: string[]
+  marketplaces: Record<string, { version: string; sha: string }>
+  update_available: boolean
+  updating: boolean
+}
+
+// WebSocket superpowers_update: output lines, then one message with done
+export interface SuperpowersUpdateEvent {
+  msg?: string
+  done?: boolean
+  error?: string
+}
+
+// GET/PUT /api/roles: the model and effort each role runs with
+export interface RoleSetting {
+  model: string
+  effort: string
+  mode?: string // permission mode a session starts in; only on lead and coordinator
+}
+
+// One layer of the table (global, project) or the effective table; a layer may fill only some cells.
+export interface RolesTable {
+  agents?: Record<string, Partial<Record<Difficulty, RoleSetting>>>
+  lead?: RoleSetting
+  coordinator?: RoleSetting
+}
+
+export interface RolesResponse {
+  table: RolesTable // the effective table
+  default: RolesTable // the built-in table
+  global: RolesTable
+  project: RolesTable
+  sources: Record<string, 'default' | 'global' | 'project'> // keyed "implement.hard", "lead", "coordinator"
+  catalog: { model: string; efforts: string[] }[]
+  catalog_error: string
+  labels: Record<string, string>
+}
+
+// GET /api/roles/blocks: denials of the last `days` days per hook name
+export interface RoleBlocks {
+  days: number
+  counts: Record<string, number>
+}
+
+// GET /api/claude-sessions: a Claude Code session and what it is doing now
+export interface ClaudeSession {
+  session_id: string
+  terminal_id: string
+  terminal_label?: string
+  state: 'working' | 'waiting' | 'idle' | 'failed' | 'ended'
+  role: string
+  model: string
+  tokens_in: number
+  tokens_out: number
+}
+
+// GET /api/sessions/check: a session compared with the roles table
+export interface SessionCheck {
+  session_id: string
+  terminal_label: string
+  role: string
+  model: string
+  expected_model: string
+  expected_effort: string
+  launched_effort: string
+  // The effort level Claude Code reported for the main thread; '' until one is reported.
+  reported_effort: string
+  overrides: string[]
+  mismatch: string[]
+  tokens_in: number
+  tokens_out: number
+  outside_app: boolean
+}
+
+export interface SessionsCheckResponse {
+  sessions: SessionCheck[]
+  fast_mode_user: boolean
+}
+
+// GET /api/usage: token usage of the last days
+export interface AgentUsage {
+  flow_id: string
+  flow_title: string
+  role: string
+  difficulty: Difficulty | ''
+  model: string
+  count: number
+  tokens_in: number
+  tokens_out: number
+}
+
+export interface SessionUsage {
+  role: string
+  model: string
+  flow_id: string
+  tokens_in: number
+  tokens_out: number
+}
+
+export interface UsageResponse {
+  agents: AgentUsage[]
+  sessions: SessionUsage[]
 }

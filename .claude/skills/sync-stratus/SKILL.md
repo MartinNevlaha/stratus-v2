@@ -22,29 +22,27 @@ Check for `.stratus.json`:
 
 Check for `.mcp.json`:
 - Present? `stratus mcp-serve` registered?
+- Is `stratus` listed in `disabledMcpjsonServers` in `.claude/settings.local.json` or `.claude/settings.json`? Then every `mcp__stratus__*` tool is missing for the main agent and all subagents (no `flow_start` or `flow_steps`) and nothing says why. `claude mcp list` shows the server as pending approval; enable it with `/mcp` or remove the entry.
 
-Check `.claude/settings.json` for hooks:
-- Is `stratus hook phase_guard` registered under `PreToolUse`?
-- Is `stratus hook workflow_existence_guard` registered under `PreToolUse`?
-- Is `stratus hook delegation_guard` registered under `PreToolUse`?
+Check the stratus plugin, which carries Stratus' hooks (Claude Code):
+- Is `.claude/skills/stratus/.claude-plugin/plugin.json` present? Claude Code loads `.claude/skills/stratus` as a skills-directory plugin once the project folder is trusted; `claude plugin list` (run in the project) shows `stratus@skills-dir` enabled.
+- Does `.claude/skills/stratus/hooks/hooks.json` register `stratus hook phase_guard` under `PreToolUse`, `stratus hook watcher` under `PostToolUse`, `stratus hook session_start` under `SessionStart`, `stratus hook inbox` under `UserPromptSubmit` and `PostToolUse`, `stratus hook session_end` under `SessionEnd`, and `stratus hook agent_activity` for the events the flow and the dashboard follow?
+- Flows follow Superpowers skills: is the Superpowers plugin installed (`claude plugin list`; Stratus is verified with 7.0.2 and 7.1.0)? Without it `flow_start` still works but nothing advances the steps.
+- Does `.claude/settings.json` still hold `stratus hook` entries from an older version? They run twice beside the plugin's; `stratus refresh` removes them.
 
 ---
 
 ### Step 2: Skills Audit
 
-Enumerate every `SKILL.md` in `.claude/skills/`.
+Enumerate every `SKILL.md` in `.claude/skills/` (one directory per skill; `.claude/skills/stratus`, `mdview` and `stratus-hud` are plugins, not skills).
 
-Expected coordinator skills (installed by `stratus init`):
-- `spec` — must NOT have `context: fork`
-- `bug` — must NOT have `context: fork`
-- `learn` — must NOT have `context: fork`
+Stratus ships no coordinator skills: larger changes run as a flow with the Superpowers skills (see Step 1).
 
 Detect:
-- **Missing coordinator skill** — one of the 3 expected skills is absent
-- **Coordinator with `context: fork`** — CRITICAL: coordinator skills must run in the main context to use the Agent tool for spawning delivery agents; subagents cannot spawn subagents
 - **Skill that bypasses Agent tool** — body instructs the coordinator to write code directly instead of delegating
+- **Leftover workflow skills** — `spec`, `spec-complex`, `bug`, `resume` or `summarize-workflow` that you changed yourself and `stratus refresh` therefore kept; they call tools that no longer exist, so tell the user to delete them if they no longer need them
 
-For each user-added skill (anything beyond the 3 expected):
+For each user-added skill:
 - Does it use `context: fork` appropriately (research/read-only)? Fine.
 - Does it claim to orchestrate implementation without Agent delegation? Flag it.
 
@@ -53,7 +51,7 @@ For each user-added skill (anything beyond the 3 expected):
 ### Step 2.5: Custom Skills Discovery
 
 **Stratus-owned skills** (baseline — these are installed by `stratus init`):
-`spec`, `spec-complex`, `bug`, `learn`, `sync-stratus`, `vexor-cli`, `governance-db`, `run-tests`, `code-review`, `find-bugs`, `security-review`, `create-architecture`, `explain-architecture`, `frontend-design`, `react-native-best-practices`, `system-reminder`
+`sync-stratus`, `vexor-cli`, `governance-db`, `run-tests`, `code-review`, `find-bugs`, `security-review`, `create-architecture`, `explain-architecture`, `frontend-design`, `react-native-best-practices`, `system-reminder`, `create-agent`, `skill-creator`
 
 For each skill in `.claude/skills/` that is NOT in the above list:
 1. Read its `SKILL.md` — record `name`, `description`, `context` field
@@ -65,13 +63,11 @@ For each skill in `.claude/skills/` that is NOT in the above list:
    - MAJOR if `coordinator-compatible` (unlisted coordinator skill is invisible to routing)
    - MINOR if `utility` (tool available but no agent knows to use it)
 
-For each integration gap, determine the best-fit agent(s) by matching the skill's domain to agent responsibilities:
-- Code generation, API, backend logic → `delivery-backend-engineer`
-- UI, components, frontend → `delivery-frontend-engineer`, `delivery-ux-designer`
-- Database, migrations, queries → `delivery-database-engineer`
-- Deployment, CI/CD, infra → `delivery-devops-engineer`
-- Mobile (React Native / Expo) → `delivery-mobile-engineer`
-- Testing, coverage → `delivery-qa-engineer`
+For each integration gap, determine the best-fit agent by matching the skill's domain to the role agents:
+- Design, ADRs, plans → `navrh-a-plan`
+- Root-cause diagnosis → `diagnostika`
+- Code, tests, migrations, infra (any implementation work) → `implementacia`
+- Review, tests run, verification → `kontrola`
 - Research, docs, analysis → multiple agents may benefit
 
 ---
@@ -80,21 +76,19 @@ For each integration gap, determine the best-fit agent(s) by matching the skill'
 
 Enumerate every `.md` file in `.claude/agents/`.
 
-Expected delivery agents (installed by `stratus init`):
-- `delivery-implementation-expert`
-- `delivery-backend-engineer`
-- `delivery-frontend-engineer`
-- `delivery-database-engineer`
-- `delivery-devops-engineer`
-- `delivery-qa-engineer`
-- `delivery-code-reviewer`
-- `delivery-debugger`
+Expected role agents (installed by `stratus init`):
+- `navrh-a-plan`
+- `diagnostika`
+- `implementacia`
+- `kontrola`
+- `Explore` (read-only search on Haiku)
 
 Detect:
-- **Missing expected agent** — one of the 8 is absent; `stratus init` may not have been run
+- **Missing expected agent** — one of the 5 is absent; `stratus init` may not have been run
+- **Leftover delivery agent** — a `delivery-*.md` file from an older Stratus; `stratus refresh` removes unchanged copies, a customized one stays and can be deleted by hand
 - **Naming conflict** — two agents with the same `name` in frontmatter
 - **Responsibility overlap** — two agents claiming the same domain (implementation, QA, review, etc.)
-- **Reviewer with write tools** — `delivery-code-reviewer` or `delivery-debugger` must NOT have Edit/Write; flag any reviewer/debugger agent with write access
+- **Reviewer with write tools** — `kontrola` must NOT have Edit/Write; flag any reviewer agent with write access
 - **User agent without frontmatter** — missing `name` or `description` reduces hook enforcement fidelity
 
 ---
@@ -103,23 +97,22 @@ Detect:
 
 From the project root, check for the following files and directories:
 
-| Signal | Detected | Relevant Agents |
-|--------|----------|-----------------|
-| `package.json` | Node/JS project | `delivery-frontend-engineer` |
-| `package.json` with `expo` or `react-native` dep | React Native app | `delivery-mobile-engineer` |
-| `go.mod` | Go backend | `delivery-backend-engineer` |
-| `requirements.txt` or `pyproject.toml` | Python | `delivery-backend-engineer` |
-| `Cargo.toml` | Rust | `delivery-backend-engineer` |
-| `**/migrations/` directory or `*.sql` files | Database migrations | `delivery-database-engineer` |
-| `.github/workflows/` or `Dockerfile` | CI/CD / containerized | `delivery-devops-engineer` |
+| Signal | Detected |
+|--------|----------|
+| `package.json` | Node/JS project |
+| `package.json` with `expo` or `react-native` dep | React Native app |
+| `go.mod` | Go backend |
+| `requirements.txt` or `pyproject.toml` | Python |
+| `Cargo.toml` | Rust |
+| `**/migrations/` directory or `*.sql` files | Database migrations |
+| `.github/workflows/` or `Dockerfile` | CI/CD / containerized |
 
 For test framework detection, read `package.json` scripts and devDependencies for: `jest`, `vitest`, `playwright`, `cypress`. Also check for `pytest` in requirements, `go test` patterns in Makefile.
 
 Report:
 - Detected stack (e.g., "Go + Svelte + SQLite")
-- Agent coverage: for each relevant agent, ✓ (installed) or ✗ (missing)
+- Agent coverage: for each role agent, ✓ (installed) or ✗ (missing)
 - `run-tests` skill compatibility: confirm detected test runner is supported
-- Agents that are installed but appear **irrelevant** (e.g., `delivery-mobile-engineer` when no React Native is detected) — flag as INFO, not an error
 
 ---
 
@@ -135,7 +128,7 @@ Expected rules (installed by `stratus init`):
 Detect:
 - **Missing expected rule**
 - **Rule that overrides delegation** — instructs the main Claude instance to write/fix code directly
-- **Global rule conflict** — `~/.claude/rules/` or `~/.claude/CLAUDE.md` with instructions like "always fix errors immediately" or "write code as requested" that bypass the coordinator model
+- **Global rule conflict** — `~/.claude/rules/` or `~/.claude/CLAUDE.md` with instructions like "always fix errors immediately" or "write code as requested" that bypass delegation to the role agents
 
 ---
 
@@ -151,10 +144,10 @@ Use Glob pattern `**/CLAUDE.md` from the project root to find all instances.
 **Conflict detection** (existing behavior):
 - Does it instruct Claude to write code directly (bypassing Agent delegation)?
 - Does it override or disable hook enforcement?
-- Does it conflict with coordinator rules (`/spec`, `/bug` must not write production code)?
+- Does it conflict with the role agents (`navrh-a-plan` writes only Markdown under `docs/`, `kontrola` writes nothing, `diagnostika` writes only in its own copy)?
 - Is the content a stub or outdated?
 
-Note: if `delegation_guard` hook is active, direct-write instructions are mechanically blocked — downgrade severity from CRITICAL/MAJOR to MINOR.
+Note: `phase_guard` only holds the two architect agents to Markdown under `docs/`; it does not block other writes, so keep the severity.
 
 **Convention mining** (new):
 For each CLAUDE.md, also scan for lines that express coding conventions — standards, naming rules, formatting requirements, structural patterns. For each convention found:
@@ -175,8 +168,8 @@ Examples of convention signals to look for:
 
 Classify each issue:
 
-- **CRITICAL** — breaks delegation enforcement (coordinator has `context: fork`, reviewer/debugger has write access, missing hooks)
-- **MAJOR** — inconsistent routing, agent overlap, coordinator bypasses Agent tool, coordinator-compatible skill not referenced
+- **CRITICAL** — breaks agent roles (reviewer/debugger has write access, missing hooks)
+- **MAJOR** — inconsistent routing, agent overlap, skill bypasses the Agent tool, coordinator-compatible skill not referenced
 - **MINOR** — missing optional files, naming issues, stub content, CLAUDE.md conflicts blocked by hooks, unintegrated utility skills, convention gaps
 
 ---
@@ -271,8 +264,7 @@ Run /sync-stratus again to verify the updated installation.
 ```
 
 **Never touch:**
-- Coordinator skill files (`spec`, `bug`, `learn`, `spec-complex`)
-- `.stratus.json`, `.mcp.json`, `.claude/settings.json` (hooks)
+- `.stratus.json`, `.mcp.json`, `.claude/settings.json`, `.claude/skills/stratus/hooks/hooks.json`
 - Any file the user said 'n' or did not confirm
 
 ---

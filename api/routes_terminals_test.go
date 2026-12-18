@@ -17,9 +17,12 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
+	"github.com/MartinNevlaha/stratus-v2/waits"
 )
 
 // fakeTerminals is a terminalControl that starts nothing and records the options.
@@ -33,11 +36,21 @@ type fakeTerminals struct {
 func (f *fakeTerminals) CreateWith(id string, opts terminal.CreateOptions) (*terminal.Session, error) {
 	f.createdID = append(f.createdID, id)
 	f.created = append(f.created, opts)
-	f.infos = append(f.infos, terminal.Info{ID: id, Kind: opts.Kind, Label: opts.Label, PermissionMode: opts.PermissionMode})
+	f.infos = append(f.infos, terminal.Info{ID: id, Kind: opts.Kind, Label: opts.Label, PermissionMode: opts.PermissionMode,
+		FlowID: opts.FlowID, Model: opts.Model, Effort: opts.Effort})
 	return nil, nil
 }
 
 func (f *fakeTerminals) List() []terminal.Info { return f.infos }
+
+func (f *fakeTerminals) LiveForFlow(flowID string) (terminal.Info, bool) {
+	for _, in := range f.infos {
+		if flowID != "" && in.Kind == terminal.KindCoordinator && in.FlowID == flowID {
+			return in, true
+		}
+	}
+	return terminal.Info{}, false
+}
 
 func (f *fakeTerminals) Close(id string) error {
 	for i, in := range f.infos {
@@ -53,9 +66,11 @@ func (f *fakeTerminals) Close(id string) error {
 func newTerminalsServer(t *testing.T, root string) (*Server, *fakeTerminals) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fake := &fakeTerminals{}
+	cfg := config.Default()
 	s := &Server{
-		db: setupTestDB(t), hub: NewHub(), terminals: fake, projectRoot: root,
+		db: setupTestDB(t), hub: NewHub(), terminals: fake, projectRoot: root, cfg: &cfg,
 		lookClaude: func() (string, error) { return "/fake/claude", nil },
 	}
 	return s, fake
@@ -92,11 +107,45 @@ func drainHub(ch chan Message) []Message {
 }
 
 func TestLeadCommand_VedenieModelEffortModeAndRemoteControl(t *testing.T) {
-	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop", "plan")
+	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop", "plan", roles.Setting{Model: "opus", Effort: "high"})
 	want := []string{"/u/.local/bin/claude", "--model", "opus", "--effort", "high", "--permission-mode", "plan",
 		"--allow-dangerously-skip-permissions", "--remote-control", "Vedenie · shop", "--name", "Vedenie · shop"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("leadCommand = %q, want %q", got, want)
+	}
+}
+
+func TestLeadCommand_UsesTable(t *testing.T) {
+	got := leadCommand("/c", "rc", "plan", roles.Setting{Model: "fable", Effort: "high"})
+	if got[1] != "--model" || got[2] != "fable" || got[3] != "--effort" || got[4] != "high" {
+		t.Errorf("leadCommand = %q, want --model fable --effort high", got)
+	}
+	got = leadCommand("/c", "rc", "plan", roles.Setting{Model: "haiku"})
+	if slices.Contains(got, "--effort") || got[2] != "haiku" {
+		t.Errorf("leadCommand = %q, want --model haiku and no --effort", got)
+	}
+}
+
+func TestHandleCreateTerminal_LeadReadsTheRolesTable(t *testing.T) {
+	root := t.TempDir()
+	s, fake := newTerminalsServer(t, root)
+	table := roles.Table{Lead: &roles.Setting{Model: "fable", Effort: "max"}}
+	if err := roles.SaveProject(filepath.Join(root, ".stratus.json"), table); err != nil {
+		t.Fatal(err)
+	}
+	if w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"plan"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	cmd := fake.created[0].Command
+	if i := slices.Index(cmd, "--model"); i < 0 || cmd[i+1] != "fable" {
+		t.Errorf("Command = %q, want --model fable", cmd)
+	}
+	if i := slices.Index(cmd, "--effort"); i < 0 || cmd[i+1] != "max" {
+		t.Errorf("Command = %q, want --effort max", cmd)
+	}
+	// The terminal keeps what it asked for, so the session check can show the launched effort.
+	if o := fake.created[0]; o.Model != "fable" || o.Effort != "max" {
+		t.Errorf("options model/effort = %q/%q, want fable/max", o.Model, o.Effort)
 	}
 }
 
@@ -243,6 +292,24 @@ func TestHandleCreateTerminal_RejectsInvalidLeadMode(t *testing.T) {
 	}
 	if len(fake.created) != 0 {
 		t.Fatalf("created %d terminals", len(fake.created))
+	}
+}
+
+func TestHandleCreateTerminal_LeadEnvNamesRolePortAndRoot(t *testing.T) {
+	s, fake := newTerminalsServer(t, "/p/shop")
+	s.cfg.Port = 41888
+	if w := doCreateTerminal(s, `{"kind":"lead"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	want := []string{"STRATUS_ROLE=lead", "STRATUS_PORT=41888", "STRATUS_PROJECT_ROOT=/p/shop"}
+	if !reflect.DeepEqual(fake.created[0].Env, want) {
+		t.Errorf("lead env = %q, want %q", fake.created[0].Env, want)
+	}
+	if w := doCreateTerminal(s, `{"kind":"shell"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	if env := fake.created[1].Env; len(env) != 0 {
+		t.Errorf("shell env = %q, want none", env)
 	}
 }
 
@@ -515,5 +582,126 @@ func TestNewServer_ReconcilesSessionsWithLiveTerminals(t *testing.T) {
 	}
 	if len(left) != 1 || left[0].SessionID != "free" {
 		t.Fatalf("sessions = %+v, want only the unbound one", left)
+	}
+}
+
+// A coordinator whose terminal ended while no server ran (a reboot, a restart for an update)
+// is forgotten at startup, so its flow card offers a new start.
+func TestNewServer_ForgetsCoordinatorsOfGoneTerminals(t *testing.T) {
+	database := setupTestDB(t)
+	tracker := flow.NewTracker(database)
+	f, err := tracker.Start(flow.StartInput{Title: "Po reštarte", Reason: "test", SessionID: "s1", Steps: []string{"plan", "implement"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tracker.SetCoordinator(f.ID, flow.CoordinatorInfo{TerminalID: "dead", Label: "Koordinátor", SessionID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newTestServerWithTerminals(t, database, newTestTerminal(t))
+
+	got, err := s.flows.Get(f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Coordinator == nil || got.Coordinator.TerminalID != "" || got.Coordinator.Label != "" || got.Coordinator.SessionID != "c1" {
+		t.Fatalf("coordinator = %+v, want the tab forgotten and the rest kept", got.Coordinator)
+	}
+	if last := got.History[len(got.History)-1]; last.Change != "Koordinátor skončil: záložka „Koordinátor“ sa zavrela." {
+		t.Errorf("last history = %+v", last)
+	}
+}
+
+func TestForgetGoneCoordinators_KeepsLiveOnes(t *testing.T) {
+	s, _ := newTerminalsServer(t, t.TempDir())
+	s.initFlows()
+	start := func(title, terminalID string) string {
+		f, err := s.flows.Start(flow.StartInput{Title: title, Reason: "test", SessionID: "s-" + terminalID, Steps: []string{"plan", "implement"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.flows.SetCoordinator(f.ID, flow.CoordinatorInfo{TerminalID: terminalID, Label: "Koordinátor " + terminalID}); err != nil {
+			t.Fatal(err)
+		}
+		return f.ID
+	}
+	live, gone := start("Beží", "t-live"), start("Skončil", "t-gone")
+
+	s.forgetGoneCoordinators([]terminal.Info{{ID: "t-live"}, {ID: "shell-1"}})
+
+	if f, _ := s.flows.Get(live); f.Coordinator.TerminalID != "t-live" {
+		t.Errorf("live coordinator = %+v, want it kept", f.Coordinator)
+	}
+	if f, _ := s.flows.Get(gone); f.Coordinator.TerminalID != "" || f.Coordinator.Label != "" {
+		t.Errorf("gone coordinator = %+v, want the tab forgotten", f.Coordinator)
+	}
+}
+
+func TestOnTerminalExit_ClosesItsWaits(t *testing.T) {
+	s, _ := newTerminalsServer(t, "/p/shop")
+	s.waits = waits.NewStore(time.Now)
+	now := time.Now()
+	for _, ev := range []db.SessionEvent{
+		{Event: db.SessionEventPrompt, SessionID: "s1", TerminalID: "t1"},
+		{Event: db.SessionEventPrompt, SessionID: "s2", TerminalID: "t2"},
+	} {
+		if _, _, err := s.db.ApplySessionEvent(ev, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.waits.OpenPermission("s1", "", "t1", "Bash", "ls")        // by session and terminal
+	s.waits.OpenPermission("gone", "ag", "t1", "Bash", "pwd")   // by terminal only
+	keep := s.waits.OpenPermission("s2", "", "t2", "Bash", "x") // another terminal
+
+	s.onTerminalExit("t1")
+
+	list := s.waits.List()
+	if len(list) != 1 || list[0].ID != keep.ID {
+		t.Fatalf("waits after terminal exit = %+v, want only the other terminal's", list)
+	}
+}
+
+func TestHandleCreateTerminal_LeadModeFromTheRolesTable(t *testing.T) {
+	root := t.TempDir()
+	s, fake := newTerminalsServer(t, root)
+	table := roles.Table{Lead: &roles.Setting{Model: "opus", Effort: "high", Mode: "acceptEdits"}}
+	if err := roles.SaveProject(filepath.Join(root, ".stratus.json"), table); err != nil {
+		t.Fatal(err)
+	}
+	if w := doCreateTerminal(s, `{"kind":"lead"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	opts := fake.created[0]
+	if opts.PermissionMode != "acceptEdits" {
+		t.Errorf("PermissionMode = %q, want the table's acceptEdits", opts.PermissionMode)
+	}
+	if i := slices.Index(opts.Command, "--permission-mode"); i < 0 || opts.Command[i+1] != "acceptEdits" {
+		t.Errorf("Command = %q, want --permission-mode acceptEdits", opts.Command)
+	}
+}
+
+func TestHandleCreateTerminal_ExplicitModeBeatsTheTable(t *testing.T) {
+	root := t.TempDir()
+	s, fake := newTerminalsServer(t, root)
+	table := roles.Table{Lead: &roles.Setting{Model: "opus", Effort: "high", Mode: "acceptEdits"}}
+	if err := roles.SaveProject(filepath.Join(root, ".stratus.json"), table); err != nil {
+		t.Fatal(err)
+	}
+	if w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"plan"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	opts := fake.created[0]
+	if i := slices.Index(opts.Command, "--permission-mode"); opts.PermissionMode != "plan" || i < 0 || opts.Command[i+1] != "plan" {
+		t.Errorf("PermissionMode = %q, Command = %q, want plan", opts.PermissionMode, opts.Command)
+	}
+}
+
+func TestHandleCreateTerminal_LeadWithoutModeUsesTheDefaultTable(t *testing.T) {
+	s, fake := newTerminalsServer(t, t.TempDir())
+	if w := doCreateTerminal(s, `{"kind":"lead"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	if got := fake.created[0].PermissionMode; got != "default" {
+		t.Errorf("PermissionMode = %q, want default", got)
 	}
 }

@@ -210,6 +210,21 @@ SELECT id, title, content, doc_type FROM docs;
 	`ALTER TABLE workflow_agents ADD COLUMN tokens_in INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE workflow_agents ADD COLUMN tokens_out INTEGER NOT NULL DEFAULT 0`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS wiki_pages_workflow_uniq ON wiki_pages(workflow_id, feature_slug) WHERE workflow_id IS NOT NULL`,
+	// claude sessions: the reported model, the Stratus role, overriding variables and usage
+	`ALTER TABLE claude_sessions ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE claude_sessions ADD COLUMN role TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE claude_sessions ADD COLUMN overrides TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE claude_sessions ADD COLUMN tokens_in INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE claude_sessions ADD COLUMN tokens_out INTEGER NOT NULL DEFAULT 0`,
+	// workflow agents: the role launch linked to the agent and the model it ran on
+	`ALTER TABLE workflow_agents ADD COLUMN role TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workflow_agents ADD COLUMN difficulty TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workflow_agents ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workflow_agents ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workflow_agents ADD COLUMN tool_use_id TEXT NOT NULL DEFAULT ''`,
+	// the effort level Claude Code reports (effort.level) for a session's main thread and an agent
+	`ALTER TABLE claude_sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workflow_agents ADD COLUMN reported_effort TEXT NOT NULL DEFAULT ''`,
 }
 
 func isMigrationError(err error) bool {

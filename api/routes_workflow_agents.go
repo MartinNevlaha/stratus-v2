@@ -1,8 +1,12 @@
 package api
 
 import (
+	"cmp"
+	"fmt"
+	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,6 +15,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
 // defaultIdleWindow is the minimum gap between idle_prompt notifications of one workflow.
@@ -47,7 +52,7 @@ func (t *waitingThrottle) allow(key string) bool {
 
 // agentEventInput is posted by the SubagentStart / SubagentStop / PostToolUse hooks.
 type agentEventInput struct {
-	Event                string   `json:"event"` // start | tool | stop
+	Event                string   `json:"event"` // start | tool | stop | waiting | result
 	SessionID            string   `json:"session_id"`
 	AgentID              string   `json:"agent_id"`
 	AgentType            string   `json:"agent_type"`
@@ -59,6 +64,21 @@ type agentEventInput struct {
 	Message              string   `json:"message"`
 	NotificationType     string   `json:"notification_type"`
 	LastAssistantMessage string   `json:"last_assistant_message"`
+	// ToolUseID, ResolvedModel and Usage come with a result: the main thread's Agent call
+	// that ran the agent, the model it ran on and, for a foreground agent, its whole usage.
+	ToolUseID     string         `json:"tool_use_id"`
+	ResolvedModel string         `json:"resolved_model"`
+	Usage         *agentRunUsage `json:"usage"`
+	// Effort is the effort level the agent reports in its own tool calls and its stop.
+	Effort string `json:"effort"`
+}
+
+// agentRunUsage is the token usage of an agent's whole run, as its Agent call reports it.
+type agentRunUsage struct {
+	Input         int `json:"input"`
+	Output        int `json:"output"`
+	CacheCreation int `json:"cache_creation"`
+	CacheRead     int `json:"cache_read"`
 }
 
 // activeWorkflowForSession finds the active workflow owned by a Claude session.
@@ -86,15 +106,25 @@ func (s *Server) handleWorkflowAgentEvent(w http.ResponseWriter, r *http.Request
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
 		return
 	}
-	if in.Event != "start" && in.Event != "tool" && in.Event != "stop" && in.Event != "waiting" {
-		jsonErr(w, http.StatusBadRequest, "event must be one of: start, tool, stop, waiting")
+	if !slices.Contains([]string{"start", "tool", "stop", "waiting", "result"}, in.Event) {
+		jsonErr(w, http.StatusBadRequest, "event must be one of: start, tool, stop, waiting, result")
 		return
 	}
 	if in.Event != "waiting" && in.AgentID == "" {
 		jsonErr(w, http.StatusBadRequest, "agent_id is required")
 		return
 	}
-	wf := s.activeWorkflowForSession(in.SessionID)
+	if in.Event == "result" {
+		s.recordAgentResult(w, in)
+		return
+	}
+	var launch RoleLaunch
+	if in.Event == "start" {
+		// Before the owner lookup: a launch in a session without a flow must not be left
+		// for a later agent of the same role.
+		launch, _ = s.linkRoleLaunch(in.SessionID, in.AgentType, in.AgentID)
+	}
+	wf := s.agentOwnerForSession(in.SessionID)
 	if wf == nil {
 		json200(w, map[string]any{"recorded": false})
 		return
@@ -114,7 +144,9 @@ func (s *Server) handleWorkflowAgentEvent(w http.ResponseWriter, r *http.Request
 	case "start":
 		err := s.db.StartWorkflowAgent(db.WorkflowAgent{
 			ID: in.AgentID, WorkflowID: wf.ID, SessionID: in.SessionID, AgentType: in.AgentType,
-			Phase: string(wf.Phase), TaskIndex: wf.CurrentTask, TranscriptPath: in.TranscriptPath,
+			Phase: wf.Phase, TaskIndex: wf.TaskIndex, TranscriptPath: in.TranscriptPath,
+			Role: string(launch.Role), Difficulty: string(launch.Difficulty), Model: launch.Model,
+			Effort: launch.Effort, ToolUseID: launch.ToolUseID,
 		})
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "record agent start failed")
@@ -130,6 +162,7 @@ func (s *Server) handleWorkflowAgentEvent(w http.ResponseWriter, r *http.Request
 		if err == nil {
 			s.hub.BroadcastJSON("workflow_log", entry)
 		}
+		s.storeReportedEffort(in)
 		s.hub.BroadcastJSON("agent_activity", map[string]any{"workflow_id": wf.ID, "agent_id": in.AgentID, "tool_name": in.ToolName})
 	case "stop":
 		verdict := parseReviewVerdict(in.LastAssistantMessage)
@@ -138,12 +171,82 @@ func (s *Server) handleWorkflowAgentEvent(w http.ResponseWriter, r *http.Request
 			return
 		}
 		s.recordAgentUsage(wf.ID, in)
+		s.storeReportedEffort(in)
 		s.hub.BroadcastJSON("agent_status", map[string]any{
 			"workflow_id": wf.ID, "agent_id": in.AgentID, "agent_type": in.AgentType,
 			"status": "done", "verdict": verdict.Verdict,
 		})
 	}
 	json200(w, map[string]any{"recorded": true, "workflow_id": wf.ID})
+}
+
+// storeReportedEffort keeps the effort level the agent reported with the event, if any. A
+// failure is logged: the event itself is already recorded.
+func (s *Server) storeReportedEffort(in agentEventInput) {
+	level := effortLevel(in.Effort)
+	if level == "" {
+		return
+	}
+	if err := s.db.SetWorkflowAgentReportedEffort(in.AgentID, level); err != nil {
+		log.Printf("agents: effort of %s: %v", in.AgentID, err)
+	}
+}
+
+// recordAgentResult applies the result of the main thread's Agent call to the agent it ran.
+// The role launch of the call moves to that agent when the start-time link gave it to
+// another one, whose role fields are cleared. The model becomes the one the call resolved
+// to, and the call's usage, which only a foreground agent has, replaces the transcript's.
+// Agents without a row (no workflow or flow owned them) are not recorded.
+func (s *Server) recordAgentResult(w http.ResponseWriter, in agentEventInput) {
+	launch, previous, linked := s.relinkRoleLaunch(in.SessionID, in.ToolUseID, in.AgentID)
+	// Even when the agent has no row yet (a background agent that has not started), the
+	// row the launch was guessed for no longer shows it.
+	if previous != "" {
+		if err := s.db.SetWorkflowAgentRole(previous, db.AgentRole{}); err != nil {
+			log.Printf("agents: result of %s: clear role of %s: %v", in.AgentID, previous, err)
+			jsonErr(w, http.StatusInternalServerError, "record agent result failed")
+			return
+		}
+	}
+	a, found, err := s.db.FindWorkflowAgent(in.AgentID)
+	if err != nil {
+		log.Printf("agents: result of %s: %v", in.AgentID, err)
+		jsonErr(w, http.StatusInternalServerError, "record agent result failed")
+		return
+	}
+	if !found {
+		json200(w, map[string]any{"recorded": false})
+		return
+	}
+	if err := s.applyAgentResult(in, launch, linked); err != nil {
+		log.Printf("agents: result of %s: %v", in.AgentID, err)
+		jsonErr(w, http.StatusInternalServerError, "record agent result failed")
+		return
+	}
+	s.hub.BroadcastJSON("agent_activity", map[string]any{"workflow_id": a.WorkflowID, "agent_id": in.AgentID})
+	json200(w, map[string]any{"recorded": true, "workflow_id": a.WorkflowID})
+}
+
+// applyAgentResult writes a result to the agent's row: the role launch linked to it, the
+// model it ran on and the usage of the run when the result has one.
+func (s *Server) applyAgentResult(in agentEventInput, launch RoleLaunch, linked bool) error {
+	if linked {
+		r := db.AgentRole{Role: string(launch.Role), Difficulty: string(launch.Difficulty),
+			Model: cmp.Or(in.ResolvedModel, launch.Model), Effort: launch.Effort, ToolUseID: launch.ToolUseID}
+		if err := s.db.SetWorkflowAgentRole(in.AgentID, r); err != nil {
+			return fmt.Errorf("move role launch: %w", err)
+		}
+	} else if in.ResolvedModel != "" {
+		if err := s.db.SetWorkflowAgentModel(in.AgentID, in.ResolvedModel); err != nil {
+			return fmt.Errorf("store model: %w", err)
+		}
+	}
+	if u := in.Usage; u != nil {
+		if err := s.db.SetWorkflowAgentUsage(in.AgentID, u.Input+u.CacheCreation+u.CacheRead, u.Output); err != nil {
+			return fmt.Errorf("store usage: %w", err)
+		}
+	}
+	return nil
 }
 
 // recordAgentUsage stores token totals from the agent's own transcript. Best-effort: a
@@ -200,21 +303,46 @@ func (s *Server) handleSkipTask(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListAllAgents lists agents of active workflows (mission control), optionally
-// filtered by ?status=running|idle|done|failed and ?type=<agent type>.
+// filtered by ?status=running|idle|done|failed, ?type=<agent type> and ?session_id=<id>.
+// A session sees the agents of its active workflow or running flow (a coordinator session
+// is joined to its flow, so its agents come with it); a session with neither sees the
+// agents recorded for it.
 func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 	active, err := s.coordinator.ListActive()
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, "list workflows failed")
 		return
 	}
+	owners := make([]agentOwner, 0, len(active))
+	for _, wf := range active {
+		owners = append(owners, agentOwner{ID: wf.ID, Title: wf.Title})
+	}
+	if s.flows != nil {
+		running, err := s.flows.List("running", 200)
+		if err != nil {
+			log.Printf("flows: list running flows for agents: %v", err)
+		}
+		for _, f := range running {
+			owners = append(owners, agentOwner{ID: f.ID, Title: f.Title})
+		}
+	}
 	status, agentType := queryStr(r, "status"), queryStr(r, "type")
+	sessionID, recordedOnly := queryStr(r, "session_id"), false
+	if sessionID != "" {
+		if owner := s.agentOwnerForSession(sessionID); owner != nil {
+			owners = []agentOwner{*owner}
+		} else {
+			recordedOnly = true
+		}
+	}
 	type row struct {
-		db.WorkflowAgent
+		agentRow
 		WorkflowTitle string `json:"workflow_title"`
 		Idle          bool   `json:"idle"`
 	}
+	linked := s.agentRoles()
 	rows := []row{}
-	for _, wf := range active {
+	for _, wf := range owners {
 		agents, err := s.db.ListWorkflowAgents(wf.ID)
 		if err != nil {
 			continue
@@ -227,6 +355,8 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			switch {
+			case recordedOnly && a.SessionID != sessionID:
+				continue
 			case agentType != "" && a.AgentType != agentType:
 				continue
 			case status == "idle" && !idle:
@@ -236,7 +366,7 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 			case (status == "done" || status == "failed") && a.Status != status:
 				continue
 			}
-			rows = append(rows, row{WorkflowAgent: a, WorkflowTitle: wf.Title, Idle: idle})
+			rows = append(rows, row{agentRow: newAgentRow(a, linked[a.ID]), WorkflowTitle: wf.Title, Idle: idle})
 		}
 	}
 	json200(w, map[string]any{"agents": rows})
@@ -265,7 +395,38 @@ func (s *Server) handleListWorkflowAgents(w http.ResponseWriter, r *http.Request
 		jsonErr(w, http.StatusInternalServerError, "list agents failed")
 		return
 	}
-	json200(w, map[string]any{"agents": agents, "conflicts": fileConflicts(agents)})
+	linked := s.agentRoles()
+	rows := make([]agentRow, len(agents))
+	for i, a := range agents {
+		rows[i] = newAgentRow(a, linked[a.ID])
+	}
+	json200(w, map[string]any{"agents": rows, "conflicts": fileConflicts(agents)})
+}
+
+// agentRow is an agent as the agent lists show it: its row with the role's label, and what
+// only the role launch linked to it knows (its plan tasks, the final review, why its level
+// was raised). A row stored without role fields, such as one from before they existed,
+// takes role, level, model and effort from the launch too. Agents that are not role agents
+// have no role fields.
+type agentRow struct {
+	db.WorkflowAgent
+	RoleLabel string `json:"role_label,omitempty"`
+	Tasks     []int  `json:"tasks,omitempty"`
+	Final     bool   `json:"final,omitempty"`
+	Raised    string `json:"raised,omitempty"`
+}
+
+func newAgentRow(a db.WorkflowAgent, l *RoleLaunch) agentRow {
+	row := agentRow{WorkflowAgent: a}
+	if l != nil {
+		if row.Role == "" {
+			row.Role, row.Difficulty, row.Effort = string(l.Role), string(l.Difficulty), l.Effort
+			row.Model = cmp.Or(row.Model, l.Model)
+		}
+		row.Tasks, row.Final, row.Raised = l.Tasks, l.Final, l.Raised
+	}
+	row.RoleLabel = roles.Role(row.Role).Label()
+	return row
 }
 
 func (s *Server) handleListWorkflowLogs(w http.ResponseWriter, r *http.Request) {
@@ -341,7 +502,7 @@ var (
 )
 
 // parseReviewVerdict extracts the PASS/FAIL verdict and issue counts that
-// delivery-code-reviewer reports (see .claude/rules/review-verdict-format.md).
+// the review agent reports (see .claude/rules/review-verdict-format.md).
 func parseReviewVerdict(msg string) db.ReviewVerdict {
 	var v db.ReviewVerdict
 	if m := verdictRe.FindAllStringSubmatch(msg, -1); len(m) > 0 {

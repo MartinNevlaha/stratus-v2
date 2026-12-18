@@ -7,509 +7,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-func TestWorkflowExistenceGuardBlocksWithoutSessionWorkflow(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "wf-other", "session_id": "session-other", "phase": "plan"},
-		},
-	})
-
-	decision := WorkflowExistenceGuard(HookEvent{
-		ToolName:  "Task",
-		SessionID: "session-current",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-backend-engineer",
-		},
-	})
-
-	if !decision.Continue {
-		t.Fatalf("expected single global workflow fallback to allow, got blocked: %q", decision.Reason)
-	}
-}
-
-func TestWorkflowExistenceGuardAllowsExactSessionWorkflow(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "wf-current", "session_id": "session-current", "phase": "plan"},
-			{"id": "wf-other", "session_id": "session-other", "phase": "implement"},
-		},
-	})
-
-	decision := WorkflowExistenceGuard(HookEvent{
-		ToolName:  "Task",
-		SessionID: "session-current",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-backend-engineer",
-		},
-	})
-
-	if !decision.Continue {
-		t.Fatalf("expected guard to allow exact session workflow, got %#v", decision)
-	}
-}
-
-func TestDelegationGuardUsesExactSessionWorkflow(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "wf-other", "session_id": "session-other", "phase": "plan"},
-		},
-	})
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Task",
-		SessionID: "session-current",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-backend-engineer",
-		},
-	})
-
-	if !decision.Continue {
-		t.Fatalf("expected single global workflow fallback to allow, got blocked: %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuardStructuredWorkflowIDWinsOverGlobalActiveRegression(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-dev-gpu-sluzby-na-prod", "session_id": "session-b", "type": "spec", "phase": "implement"},
-			{"id": "spec-research-editor-undo-redo", "session_id": "session-a", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	wf, err := fetchWorkflowForTaskStrict(map[string]any{
-		"subagent_type": "delivery-frontend-engineer",
-		"workflow_id":   "spec-research-editor-undo-redo",
-		"prompt":        "Implement task 4.",
-	}, "session-a")
-	if err != nil {
-		t.Fatalf("expected structured workflow_id to resolve, got error: %v", err)
-	}
-	if id, _ := wf["id"].(string); id != "spec-research-editor-undo-redo" {
-		t.Fatalf("expected spec-research-editor-undo-redo, got %q", id)
-	}
-}
-
-func TestDelegationGuardWorkflowIDMismatchBlocks(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-a", "session_id": "sess", "type": "spec", "phase": "implement"},
-			{"id": "spec-b", "session_id": "sess", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Task",
-		SessionID: "sess",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-frontend-engineer",
-			"workflow_id":   "spec-a",
-			"prompt":        "Workflow ID: spec-b\nImplement task 4.",
-		},
-	})
-
-	if decision.Continue {
-		t.Fatalf("expected mismatch to block")
-	}
-	if !strings.Contains(decision.Reason, workflowIDMismatchErr) || !strings.Contains(decision.Reason, "requested: spec-a") || !strings.Contains(decision.Reason, "prompt: spec-b") {
-		t.Fatalf("expected mismatch diagnostics, got %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuardMissingExplicitWorkflowDoesNotFallback(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-dev-gpu-sluzby-na-prod", "session_id": "session-b", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Task",
-		SessionID: "session-a",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-frontend-engineer",
-			"workflow_id":   "spec-does-not-exist",
-		},
-	})
-
-	if decision.Continue {
-		t.Fatalf("expected missing explicit workflow_id to block")
-	}
-	if !strings.Contains(decision.Reason, workflowNotFoundErr) || strings.Contains(decision.Reason, resolutionGlobal) {
-		t.Fatalf("expected not-found without global fallback, got %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuardAmbiguousSessionCandidatesBlocks(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-a", "session_id": "sess", "type": "spec", "phase": "implement"},
-			{"id": "spec-b", "session_id": "sess", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Task",
-		SessionID: "sess",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-frontend-engineer",
-			"prompt":        "Implement task 4.",
-		},
-	})
-
-	if decision.Continue {
-		t.Fatalf("expected ambiguous session candidates to block")
-	}
-	if !strings.Contains(decision.Reason, ambiguousWorkflowErr) || !strings.Contains(decision.Reason, resolutionSession) {
-		t.Fatalf("expected session ambiguity diagnostics, got %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuardResolvesByExplicitWorkflowIDAmongParallel(t *testing.T) {
-	// Two parallel workflows sharing one session. The task prompt names spec-a, so the
-	// guard must resolve spec-a — not pick spec-b by list order.
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-b", "session_id": "sess", "type": "spec", "phase": "verify"},
-			{"id": "spec-a", "session_id": "sess", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Task",
-		SessionID: "sess",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-backend-engineer",
-			"prompt":        "Implement task 3 under workflow spec-a per the plan.",
-		},
-	})
-
-	if !decision.Continue {
-		t.Fatalf("expected guard to allow backend-engineer under spec-a implement, got blocked: %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuardSupportsClaudeAgentToolAndAgentType(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-agent", "session_id": "sess", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Agent",
-		SessionID: "sess",
-		ToolInput: map[string]any{
-			"agent_type": "delivery-backend-engineer",
-			"prompt":     "Implement task 0 for workflow spec-agent.",
-		},
-	})
-
-	if !decision.Continue {
-		t.Fatalf("expected Agent/agent_type delegation to be allowed, got blocked: %q", decision.Reason)
-	}
-}
-
-func TestWorkflowExistenceGuardIgnoresNonDeliveryAgent(t *testing.T) {
-	setDashboardState(t, dashboardState{Workflows: []map[string]any{}})
-
-	decision := WorkflowExistenceGuard(HookEvent{
-		ToolName:  "Agent",
-		SessionID: "sess",
-		ToolInput: map[string]any{
-			"agent_type": "Explore",
-		},
-	})
-
-	if !decision.Continue {
-		t.Fatalf("expected non-delivery Agent delegation to bypass workflow guard, got blocked: %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuardAllowsStratusSelfRepoWhenAPIUnavailable(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/MartinNevlaha/stratus-v2\n"), 0o644); err != nil {
-		t.Fatalf("write go.mod: %v", err)
-	}
-	t.Setenv("STRATUS_PORT", "1")
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Agent",
-		SessionID: "sess",
-		Cwd:       dir,
-		ToolInput: map[string]any{
-			"agent_type": "delivery-frontend-engineer",
-			"prompt":     "Fix Stratus self repo workflow spec-runtime-delegation-terminal-fix.",
-		},
-	})
-
-	if !decision.Continue {
-		t.Fatalf("expected Stratus self repo delegation to fail open when API is unavailable, got blocked: %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuardAmbiguousParallelBlocks(t *testing.T) {
-	// Two parallel workflows, neither owned by this session and no ID in the prompt →
-	// the guard must not guess; it blocks with the actionable unresolved reason.
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-a", "session_id": "sess-a", "type": "spec", "phase": "implement"},
-			{"id": "bug-b", "session_id": "sess-b", "type": "bug", "phase": "review"},
-		},
-	})
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Task",
-		SessionID: "sess-current",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-backend-engineer",
-			"prompt":        "Implement the fix.",
-		},
-	})
-
-	if decision.Continue {
-		t.Fatalf("expected guard to block on ambiguous parallel state")
-	}
-	if !strings.Contains(decision.Reason, ambiguousWorkflowErr) || !strings.Contains(decision.Reason, resolutionGlobal) {
-		t.Fatalf("expected global ambiguity diagnostics, got %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuardAllowsAnyDeliveryAgentInAnyPhase(t *testing.T) {
-	// Phase-agent matching was removed: a registered workflow is the only requirement.
-	// Coordinators pick the agent; the guard no longer second-guesses that choice.
-	tests := []struct {
-		name     string
-		workflow map[string]any
-		subagent string
-	}{
-		{"bug analyze with backend-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "bug", "phase": "analyze"}, "delivery-backend-engineer"},
-		{"bug fix with code-reviewer", map[string]any{"id": "wf", "session_id": "sess", "type": "bug", "phase": "fix"}, "delivery-code-reviewer"},
-		{"spec verify with backend-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "spec", "phase": "verify"}, "delivery-backend-engineer"},
-		{"spec design with backend-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "spec", "phase": "design"}, "delivery-backend-engineer"},
-		{"spec learn with qa-engineer", map[string]any{"id": "wf", "session_id": "sess", "type": "spec", "phase": "learn"}, "delivery-qa-engineer"},
-		{"unknown workflow type", map[string]any{"id": "wf", "session_id": "sess", "type": "unknown", "phase": "any"}, "delivery-backend-engineer"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			setDashboardState(t, dashboardState{
-				Workflows: []map[string]any{tt.workflow},
-			})
-
-			decision := DelegationGuard(HookEvent{
-				ToolName:  "Task",
-				SessionID: "sess",
-				ToolInput: map[string]any{
-					"subagent_type": tt.subagent,
-				},
-			})
-
-			if !decision.Continue {
-				t.Fatalf("expected delegation to be allowed, got blocked: %q", decision.Reason)
-			}
-		})
-	}
-}
-
-func TestFetchActiveWorkflowExactSessionMatchAmongParallel(t *testing.T) {
-	// Two parallel workflows in different phases. The resolver must return the one
-	// owned by the querying session, not whichever is first in the list.
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-b", "session_id": "session-b", "type": "spec", "phase": "verify"},
-			{"id": "spec-a", "session_id": "session-a", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	wf := fetchActiveWorkflow("session-a")
-	if wf == nil {
-		t.Fatalf("expected to resolve session-a workflow, got nil")
-	}
-	if id, _ := wf["id"].(string); id != "spec-a" {
-		t.Fatalf("expected spec-a, got %q", id)
-	}
-}
-
-func TestFetchActiveWorkflowAmbiguousReturnsNil(t *testing.T) {
-	// Multiple parallel workflows, none owned by this session → do not guess.
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-b", "session_id": "session-b", "type": "spec", "phase": "verify"},
-			{"id": "bug-c", "session_id": "", "type": "bug", "phase": "review"},
-		},
-	})
-
-	if wf := fetchActiveWorkflow("session-a"); wf != nil {
-		t.Fatalf("expected nil for ambiguous multi-workflow state, got %#v", wf)
-	}
-	// Empty session must not fall back to first when several flows are active.
-	if wf := fetchActiveWorkflow(""); wf != nil {
-		t.Fatalf("expected nil for empty session with multiple workflows, got %#v", wf)
-	}
-}
-
-func TestFetchActiveWorkflowSingleWorkflowFallback(t *testing.T) {
-	// A single active workflow is safe to return even without a session match
-	// (session-tracking glitch / resumed session).
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-a", "session_id": "", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	wf := fetchActiveWorkflow("session-unknown")
-	if wf == nil {
-		t.Fatalf("expected single-workflow fallback, got nil")
-	}
-	if id, _ := wf["id"].(string); id != "spec-a" {
-		t.Fatalf("expected spec-a, got %q", id)
-	}
-}
-
-func TestPhaseGuardDoesNotBlockAcrossParallelWorkflows(t *testing.T) {
-	// A delivery agent implementing in session-a must not be blocked just because a
-	// different parallel workflow (session-b) is in its verify phase.
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-b", "session_id": "session-b", "type": "spec", "phase": "verify"},
-			{"id": "spec-a", "session_id": "session-a", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	decision := PhaseGuard(HookEvent{
-		ToolName:  "Write",
-		SessionID: "session-a",
-		AgentType: "delivery-backend-engineer",
-	})
-	if !decision.Continue {
-		t.Fatalf("expected write to be allowed in session-a implement phase, got blocked: %q", decision.Reason)
-	}
-}
-
-func TestPhaseGuardUsesHookAgentType(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-a", "session_id": "session-a", "type": "spec", "phase": "verify"},
-		},
-	})
-
-	decision := PhaseGuard(HookEvent{
-		ToolName:  "Write",
-		SessionID: "session-a",
-		AgentType: "delivery-backend-engineer",
-	})
-
-	if decision.Continue {
-		t.Fatalf("expected write to be blocked for delivery agent in verify phase")
-	}
-}
-
-// A reviewer that cannot run the tests cannot verify what it reviews. `Bash` sits in
-// isWriteTool alongside Write/Edit, so the review/verify guard used to deny every Bash
-// call a delivery agent made -- `git diff` and `pytest` included. The phase guard must
-// judge the COMMAND, the way BashWriteGuard already does, not the tool name.
-func TestPhaseGuardAllowsReadOnlyBashForReviewerInReviewPhase(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "bug-x", "session_id": "session-a", "type": "bug", "phase": "review"},
-		},
-	})
-
-	for _, cmd := range []string{
-		"git diff --stat",
-		"git status --short",
-		"pytest tests/unit -q",
-		"grep -rn TODO .",
-	} {
-		decision := PhaseGuard(HookEvent{
-			ToolName:  "Bash",
-			SessionID: "session-a",
-			AgentType: "delivery-code-reviewer",
-			ToolInput: map[string]any{"command": cmd},
-		})
-		if !decision.Continue {
-			t.Fatalf("expected read-only %q to be allowed in review phase, got blocked: %q", cmd, decision.Reason)
-		}
-	}
-}
-
-func TestPhaseGuardBlocksWriteBashInReviewPhase(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "bug-x", "session_id": "session-a", "type": "bug", "phase": "review"},
-		},
-	})
-
-	for _, cmd := range []string{
-		"git commit -m wip",
-		"sed -i s/a/b/ file.go",
-		"rm -rf build",
-	} {
-		decision := PhaseGuard(HookEvent{
-			ToolName:  "Bash",
-			SessionID: "session-a",
-			AgentType: "delivery-code-reviewer",
-			ToolInput: map[string]any{"command": cmd},
-		})
-		if decision.Continue {
-			t.Fatalf("expected write command %q to stay blocked in review phase", cmd)
-		}
-	}
-}
-
-// The same split has to hold for spec/verify, and Write/Edit must not become reachable.
-func TestPhaseGuardKeepsBlockingFileToolsInVerifyPhase(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-a", "session_id": "session-a", "type": "spec", "phase": "verify"},
-		},
-	})
-
-	readOnly := PhaseGuard(HookEvent{
-		ToolName:  "Bash",
-		SessionID: "session-a",
-		AgentType: "delivery-code-reviewer",
-		ToolInput: map[string]any{"command": "go test ./..."},
-	})
-	if !readOnly.Continue {
-		t.Fatalf("expected `go test` to be allowed in verify phase, got blocked: %q", readOnly.Reason)
-	}
-
-	for _, tool := range []string{"Write", "Edit", "NotebookEdit"} {
-		decision := PhaseGuard(HookEvent{
-			ToolName:  tool,
-			SessionID: "session-a",
-			AgentType: "delivery-code-reviewer",
-		})
-		if decision.Continue {
-			t.Fatalf("expected %s to stay blocked in verify phase", tool)
-		}
-	}
-}
-
-// A Bash call with no command at all must not slip through as "read-only".
-func TestPhaseGuardBlocksBashWithoutCommandInReviewPhase(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "bug-x", "session_id": "session-a", "type": "bug", "phase": "review"},
-		},
-	})
-
-	decision := PhaseGuard(HookEvent{
-		ToolName:  "Bash",
-		SessionID: "session-a",
-		AgentType: "delivery-code-reviewer",
-		ToolInput: map[string]any{},
-	})
-	if decision.Continue {
-		t.Fatalf("expected a Bash call with no command to stay blocked")
-	}
-}
 
 func TestIsWriteBashCommand(t *testing.T) {
 	tests := []struct {
@@ -605,76 +107,29 @@ func TestIsWriteBashCommandTreatsDescriptorDuplicationAsReadOnly(t *testing.T) {
 	}
 }
 
-func TestBashWriteGuard(t *testing.T) {
-	tests := []struct {
-		name        string
-		isDelivery  bool
-		cmd         string
-		hasWorkflow bool
-		shouldAllow bool
-	}{
-		{
-			name:        "non-delivery agent always allowed",
-			isDelivery:  false,
-			cmd:         "rm file.txt",
-			hasWorkflow: false,
-			shouldAllow: true,
-		},
-		{
-			name:        "delivery agent read cmd without workflow",
-			isDelivery:  true,
-			cmd:         "cat file.txt",
-			hasWorkflow: false,
-			shouldAllow: true,
-		},
-		{
-			name:        "delivery agent write cmd with workflow",
-			isDelivery:  true,
-			cmd:         "echo foo > file.txt",
-			hasWorkflow: true,
-			shouldAllow: true,
-		},
-		{
-			name:        "delivery agent write cmd without workflow",
-			isDelivery:  true,
-			cmd:         "echo foo > file.txt",
-			hasWorkflow: false,
-			shouldAllow: false,
-		},
-	}
+// dashboardState is the /api/dashboard/state payload setDashboardState serves. The hooks
+// no longer read it; the fake server keeps denial posts off a real Stratus.
+type dashboardState struct {
+	Workflows []map[string]any `json:"workflows"`
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			agentType := ""
-			if tt.isDelivery {
-				agentType = "delivery-backend-engineer"
-			}
+// The workflow phases no longer gate writes: a reviewer's Write is allowed even when the
+// server still reports a spec in verify. Only the architect rule denies.
+func TestPhaseGuard_NoWorkflowPhaseBlocking(t *testing.T) {
+	setDashboardState(t, dashboardState{
+		Workflows: []map[string]any{
+			{"id": "spec-a", "session_id": "session-a", "type": "spec", "phase": "verify"},
+			{"id": "bug-x", "session_id": "session-a", "type": "bug", "phase": "review"},
+		},
+	})
 
-			if tt.hasWorkflow {
-				setDashboardState(t, dashboardState{
-					Workflows: []map[string]any{
-						{"id": "wf", "session_id": "sess", "type": "bug", "phase": "fix"},
-					},
-				})
-			} else {
-				setDashboardState(t, dashboardState{
-					Workflows: []map[string]any{},
-				})
-			}
-
-			decision := BashWriteGuard(HookEvent{
-				ToolName:  "Bash",
-				SessionID: "sess",
-				AgentType: agentType,
-				ToolInput: map[string]any{
-					"command": tt.cmd,
-				},
-			})
-
-			if decision.Continue != tt.shouldAllow {
-				t.Fatalf("expected shouldAllow=%v, got Continue=%v, Reason=%q", tt.shouldAllow, decision.Continue, decision.Reason)
-			}
-		})
+	for _, ev := range []HookEvent{
+		{ToolName: "Write", SessionID: "session-a", AgentType: "delivery-code-reviewer", ToolInput: map[string]any{"file_path": "/tmp/x.go"}},
+		{ToolName: "Bash", SessionID: "session-a", AgentType: "delivery-code-reviewer", ToolInput: map[string]any{"command": "rm -rf build"}},
+	} {
+		if d := PhaseGuard(ev); !d.Continue {
+			t.Errorf("%s %v: blocked with %q, want allow", ev.ToolName, ev.ToolInput, d.Reason)
+		}
 	}
 }
 
@@ -743,50 +198,6 @@ func TestIsWriteBashCommandTreatsDevNullRedirectAsReadOnly(t *testing.T) {
 		if !isWriteBashCommand(cmd) {
 			t.Errorf("isWriteBashCommand(%q) = false, want true (writes a file)", cmd)
 		}
-	}
-}
-
-// N1: one session can own several workflows at once. Judging an agent by whichever
-// of them happens to be first denied a `fix`-phase engineer its first Edit because a
-// sibling bug workflow sat in `review`. Measured live 2026-09-02.
-func TestPhaseGuardAllowsWhenSessionHasMixedPhases(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "bug-x", "session_id": "session-a", "type": "bug", "phase": "review"},
-			{"id": "spec-y", "session_id": "session-a", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	decision := PhaseGuard(HookEvent{
-		ToolName:  "Edit",
-		SessionID: "session-a",
-		AgentType: "delivery-backend-engineer",
-		ToolInput: map[string]any{"file_path": "/tmp/x.go"},
-	})
-	if !decision.Continue {
-		t.Fatalf("expected allow when the session also owns a non-blocking workflow, got %q", decision.Reason)
-	}
-}
-
-func TestPhaseGuardBlocksWhenAllSessionWorkflowsAreBlocking(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "bug-x", "session_id": "session-a", "type": "bug", "phase": "review"},
-			{"id": "bug-y", "session_id": "session-a", "type": "bug", "phase": "review"},
-		},
-	})
-
-	decision := PhaseGuard(HookEvent{
-		ToolName:  "Write",
-		SessionID: "session-a",
-		AgentType: "delivery-code-reviewer",
-		ToolInput: map[string]any{"file_path": "/tmp/x.go"},
-	})
-	if decision.Continue {
-		t.Fatalf("expected block when every workflow of the session is in a blocking phase")
-	}
-	if !strings.Contains(decision.Reason, "bug-x") {
-		t.Errorf("expected reason to name the blocking workflow, got %q", decision.Reason)
 	}
 }
 
@@ -905,217 +316,415 @@ func TestIsWriteBashCommandQuotedAndOperatorTextIsReadOnly(t *testing.T) {
 	}
 }
 
-// Measured live 2026-10-16 (session 93c81c8c, two specs in parallel): every delegation was
-// denied AMBIGUOUS_WORKFLOW although each brief opened with `Workflow ID: <id>`, because
-// the prompt-ID path counted document paths (`<id>-design.md`, `<id>-plan.md`) and slugs of
-// inactive workflows as further candidates, demanded exactly one, and otherwise fell
-// through to session resolution. The tests below pin the parsing that fixes it.
+const (
+	wantKontrolaDenial    = "Kontrola nič nezapisuje. Nález opíš v správe; opraví ho Implementácia."
+	wantDiagnostikaDenial = "Diagnostika zapisuje len vo svojej kópii projektu (isolation: worktree). " +
+		"Výpis alebo test pridaj tam a test odovzdaj v správe ako text."
+)
 
-func twoParallelSpecs(t *testing.T) {
-	t.Helper()
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-a", "session_id": "sess", "type": "spec", "phase": "implement"},
-			{"id": "spec-b", "session_id": "sess", "type": "spec", "phase": "design"},
-		},
-	})
-}
+func TestPhaseGuard_KontrolaCannotWrite(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+	scratch := "/tmp/claude-1000/-home-martin-projects-app/6939f2e0-4a02/scratchpad"
+	tmp := os.TempDir()
 
-func resolvedID(t *testing.T, toolInput map[string]any) string {
-	t.Helper()
-	wf, err := fetchWorkflowForTaskStrict(toolInput, "sess")
-	if err != nil {
-		t.Fatalf("expected prompt to resolve a workflow, got error: %v", err)
-	}
-	id, _ := wf["id"].(string)
-	return id
-}
-
-func TestDelegationGuard_LabeledPromptIDWinsOverDocPaths(t *testing.T) {
-	twoParallelSpecs(t)
-
-	id := resolvedID(t, map[string]any{
-		"subagent_type": "delivery-system-architect",
-		"prompt": "Workflow ID: spec-b\nPhase: design.\n\nRead docs/plans/spec-b-discovery.md first; " +
-			"keep it shorter than docs/plans/spec-a-design.md and docs/plans/spec-a-plan.md.",
-	})
-	if id != "spec-b" {
-		t.Fatalf("expected labeled spec-b, got %q", id)
-	}
-}
-
-func TestDelegationGuard_StructuredHeaderAndRepeatedLabelResolve(t *testing.T) {
-	twoParallelSpecs(t)
-
-	id := resolvedID(t, map[string]any{
-		"subagent_type": "delivery-system-architect",
-		"prompt": "workflow_id: spec-b\nphase: design\ntask_index: none\nsession_id: sess\n" +
-			"**Workflow ID:** `spec-b`\n\nWrite docs/plans/spec-b-design.md.",
-	})
-	if id != "spec-b" {
-		t.Fatalf("expected spec-b from repeated labels, got %q", id)
-	}
-}
-
-func TestDelegationGuard_UnlabeledMentionOfOneActiveWorkflowResolves(t *testing.T) {
-	twoParallelSpecs(t)
-
-	id := resolvedID(t, map[string]any{
-		"subagent_type": "delivery-backend-engineer",
-		"prompt": "Implement task 3 under workflow spec-a per the plan. Background: " +
-			"docs/plans/spec-old-thing-design.md and ADR-222 from spec-prepojeny-pravny-graf.",
-	})
-	if id != "spec-a" {
-		t.Fatalf("expected the only active workflow mentioned (spec-a), got %q", id)
-	}
-}
-
-func TestDelegationGuard_DocPathIsNotAMention(t *testing.T) {
-	twoParallelSpecs(t)
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Agent",
-		SessionID: "sess",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-backend-engineer",
-			"prompt":        "Read docs/plans/spec-a-design.md and implement task 2.",
-		},
-	})
-
-	if decision.Continue {
-		t.Fatalf("expected a bare document path not to identify a workflow")
-	}
-	if !strings.Contains(decision.Reason, ambiguousWorkflowErr) || !strings.Contains(decision.Reason, resolutionSession) {
-		t.Fatalf("expected session ambiguity, got %q", decision.Reason)
-	}
-	if !strings.Contains(decision.Reason, "Workflow ID: <id>") {
-		t.Fatalf("expected an actionable hint naming the Workflow ID line, got %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuard_UnlabeledMentionsOfSeveralActiveWorkflowsReportThem(t *testing.T) {
-	twoParallelSpecs(t)
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Agent",
-		SessionID: "sess",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-backend-engineer",
-			"prompt":        "Coordinate the spec-a worktree with spec-b.",
-		},
-	})
-
-	if decision.Continue {
-		t.Fatalf("expected two unlabeled active mentions to block")
-	}
-	if !strings.Contains(decision.Reason, ambiguousWorkflowErr) || !strings.Contains(decision.Reason, "prompt: spec-a, spec-b") {
-		t.Fatalf("expected the mentioned IDs in the diagnostics, got %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuard_TwoDifferentLabeledIDsBlock(t *testing.T) {
-	twoParallelSpecs(t)
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Agent",
-		SessionID: "sess",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-backend-engineer",
-			"prompt":        "Workflow ID: spec-a\n...\nworkflow_id: spec-b\nImplement.",
-		},
-	})
-
-	if decision.Continue {
-		t.Fatalf("expected two different labeled IDs to block")
-	}
-	if !strings.Contains(decision.Reason, ambiguousWorkflowErr) || !strings.Contains(decision.Reason, resolutionExplicitPrompt) {
-		t.Fatalf("expected explicit_prompt ambiguity, got %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuard_LabeledUnknownIDBlocksWithoutFallback(t *testing.T) {
-	setDashboardState(t, dashboardState{
-		Workflows: []map[string]any{
-			{"id": "spec-a", "session_id": "sess", "type": "spec", "phase": "implement"},
-		},
-	})
-
-	decision := DelegationGuard(HookEvent{
-		ToolName:  "Agent",
-		SessionID: "sess",
-		ToolInput: map[string]any{
-			"subagent_type": "delivery-backend-engineer",
-			"prompt":        "Workflow ID: spec-typo\nImplement task 1.",
-		},
-	})
-
-	if decision.Continue {
-		t.Fatalf("expected a labeled unknown ID to block rather than bind the session workflow")
-	}
-	if !strings.Contains(decision.Reason, workflowNotFoundErr) || !strings.Contains(decision.Reason, resolutionExplicitPrompt) {
-		t.Fatalf("expected not-found from explicit_prompt, got %q", decision.Reason)
-	}
-}
-
-func TestDelegationGuard_StructuredIDWithOwnDocPathIsNotMismatch(t *testing.T) {
-	twoParallelSpecs(t)
-
-	wf, err := fetchWorkflowForTaskStrict(map[string]any{
-		"subagent_type": "delivery-backend-engineer",
-		"workflow_id":   "spec-a",
-		"prompt":        "Read docs/plans/spec-a-design.md and implement task 2.",
-	}, "sess")
-	if err != nil {
-		t.Fatalf("expected own document path not to count as a mismatch, got %v", err)
-	}
-	if id, _ := wf["id"].(string); id != "spec-a" {
-		t.Fatalf("expected spec-a, got %q", id)
-	}
-}
-
-func TestDelegationGuard_StructuredIDWithLabeledMatchIgnoresIncidentalMention(t *testing.T) {
-	twoParallelSpecs(t)
-
-	_, err := fetchWorkflowForTaskStrict(map[string]any{
-		"subagent_type": "delivery-backend-engineer",
-		"workflow_id":   "spec-a",
-		"prompt":        "Workflow ID: spec-a\nDo not touch the spec-b worktree.",
-	}, "sess")
-	if err != nil {
-		t.Fatalf("expected labeled agreement to allow an incidental mention, got %v", err)
-	}
-}
-
-func TestDelegationGuard_StructuredIDContradictedByUnlabeledMentionBlocks(t *testing.T) {
-	twoParallelSpecs(t)
-
-	_, err := fetchWorkflowForTaskStrict(map[string]any{
-		"subagent_type": "delivery-backend-engineer",
-		"workflow_id":   "spec-a",
-		"prompt":        "Implement task 4 of spec-b.",
-	}, "sess")
-	if err == nil || !strings.Contains(err.Error(), workflowIDMismatchErr) {
-		t.Fatalf("expected WORKFLOW_ID_MISMATCH when the prompt names only another workflow, got %v", err)
-	}
-}
-
-func TestMentionsWorkflowID_WholeTokenOnly(t *testing.T) {
 	cases := []struct {
-		text string
-		want bool
+		name    string
+		tool    string
+		input   map[string]any
+		allowed bool
 	}{
-		{"under workflow spec-a per the plan", true},
-		{"spec-a", true},
-		{"(spec-a)", true},
-		{"docs/plans/evidence/spec-a/ground-truth.md", true},
-		{"docs/plans/spec-a-design.md", false},
-		{"myspec-a", false},
-		{"spec-a_v2", false},
-		{"spec-ab", false},
+		{"Write", "Write", map[string]any{"file_path": filepath.Join(root, "x.go")}, false},
+		{"Edit", "Edit", map[string]any{"file_path": filepath.Join(root, "x.go")}, false},
+		{"Write in docs", "Write", map[string]any{"file_path": filepath.Join(root, "docs", "x.md")}, false},
+		{"NotebookEdit", "NotebookEdit", map[string]any{"notebook_path": filepath.Join(root, "a.ipynb")}, false},
+		{"go test", "Bash", map[string]any{"command": "go test ./..."}, true},
+		{"go test to stderr", "Bash", map[string]any{"command": "go test ./... 2>&1 | tail -20"}, true},
+		{"sed -i", "Bash", map[string]any{"command": "sed -i s/a/b/ x.go"}, false},
+		{"redirect to a project file", "Bash", map[string]any{"command": "go test ./... > out.txt"}, false},
+		{"redirect to the system temp directory", "Bash", map[string]any{"command": "go test ./... > " + tmp + "/out.txt"}, true},
+		{"redirect to the temp directory, stderr too", "Bash", map[string]any{"command": "go test ./... > " + tmp + "/out.txt 2>&1"}, true},
+		{"mkdir in the system temp directory", "Bash", map[string]any{"command": "mkdir -p " + tmp + "/kontrola-x"}, true},
+		{"mkdir in the temp directory and one in the project", "Bash", map[string]any{"command": "mkdir " + tmp + "/a src"}, false},
+		{"redirect that climbs out of the temp directory", "Bash", map[string]any{"command": "go test ./... > " + tmp + "/../x.txt"}, false},
+		{"redirect to a sibling of the temp directory", "Bash", map[string]any{"command": "go test ./... > " + tmp + "foo/x.txt"}, false},
+		{"redirect to a temp file and a project file", "Bash", map[string]any{"command": "go test ./... > " + tmp + "/o.txt > out.txt"}, false},
+		{"redirect into the project when it lives under the temp directory", "Bash", map[string]any{"command": "go test ./... > " + filepath.Join(root, "out.txt")}, false},
+		{"redirect to the scratchpad", "Bash", map[string]any{"command": "go test ./... > " + scratch + "/out.txt"}, true},
+		{"git commit", "Bash", map[string]any{"command": "git commit -am x"}, false},
+		{"Read", "Read", map[string]any{"file_path": filepath.Join(root, "x.go")}, true},
 	}
 	for _, c := range cases {
-		if got := mentionsWorkflowID(c.text, "spec-a"); got != c.want {
-			t.Errorf("mentionsWorkflowID(%q) = %v, want %v", c.text, got, c.want)
+		d := PhaseGuard(HookEvent{ToolName: c.tool, AgentType: "kontrola", Cwd: root, ToolInput: c.input})
+		if d.Continue != c.allowed {
+			t.Errorf("%s: allowed=%v, want %v (%s)", c.name, d.Continue, c.allowed, d.Reason)
+		}
+		if !c.allowed && d.Reason != wantKontrolaDenial {
+			t.Errorf("%s: reason = %q, want %q", c.name, d.Reason, wantKontrolaDenial)
+		}
+	}
+}
+
+// gitRepoWithWorktree builds a repository with one commit and a second worktree next to it.
+func gitRepoWithWorktree(t *testing.T) (root, worktree string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	base := t.TempDir()
+	root = filepath.Join(base, "project")
+	worktree = filepath.Join(base, "project-diag")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+	git("worktree", "add", "-q", "-b", "diag", worktree)
+	return root, worktree
+}
+
+func TestPhaseGuard_DiagnostikaWritesOnlyInItsWorktree(t *testing.T) {
+	root, worktree := gitRepoWithWorktree(t)
+	other := t.TempDir()
+	if out, err := exec.Command("git", "-C", other, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	cases := []struct {
+		name    string
+		tool    string
+		cwd     string
+		input   map[string]any
+		allowed bool
+	}{
+		{"Write in the worktree", "Write", worktree, map[string]any{"file_path": filepath.Join(worktree, "dbg_test.go")}, true},
+		{"Write in a new subdirectory of the worktree", "Write", worktree, map[string]any{"file_path": filepath.Join(worktree, "new", "dbg.go")}, true},
+		{"Edit in the worktree", "Edit", worktree, map[string]any{"file_path": filepath.Join(worktree, "a.go")}, true},
+		{"NotebookEdit in the worktree", "NotebookEdit", worktree, map[string]any{"notebook_path": filepath.Join(worktree, "a.ipynb")}, true},
+		{"Write in the project", "Write", worktree, map[string]any{"file_path": filepath.Join(root, "x.go")}, false},
+		{"Write that climbs out of the worktree", "Write", worktree, map[string]any{"file_path": filepath.Join(worktree, "..", "project", "x.go")}, false},
+		{"Write in another repository", "Write", worktree, map[string]any{"file_path": filepath.Join(other, "x.go")}, false},
+		{"Write outside any repository", "Write", worktree, map[string]any{"file_path": "/tmp/x.go"}, false},
+		{"Bash redirect, cwd in the worktree", "Bash", worktree, map[string]any{"command": "echo x > dbg.txt"}, true},
+		{"Bash heredoc, cwd in the worktree", "Bash", worktree, map[string]any{"command": "cat > dbg.go <<'EOF'\npackage x\nEOF"}, true},
+		{"Bash mkdir, cwd in the worktree", "Bash", worktree, map[string]any{"command": "mkdir -p sub/dir && echo x > sub/dir/a.txt"}, true},
+		{"Bash redirect, cwd in the project", "Bash", root, map[string]any{"command": "echo x > dbg.txt"}, false},
+		{"Bash redirect into the project, cwd in the worktree", "Bash", worktree, map[string]any{"command": "echo x > " + filepath.Join(root, "dbg.txt")}, false},
+		{"Bash redirect that climbs out, cwd in the worktree", "Bash", worktree, map[string]any{"command": "echo x > ../project/dbg.txt"}, false},
+		{"Bash rm, cwd in the worktree", "Bash", worktree, map[string]any{"command": "rm -rf build"}, false},
+		{"Bash git commit, cwd in the worktree", "Bash", worktree, map[string]any{"command": "git commit -am x"}, false},
+		{"Bash redirect to the system temp directory, cwd in the project", "Bash", root, map[string]any{"command": "go test ./... > " + os.TempDir() + "/out.txt"}, true},
+		{"Bash read in the project", "Bash", root, map[string]any{"command": "go test ./... 2>&1 | tail"}, true},
+	}
+	for _, c := range cases {
+		d := PhaseGuard(HookEvent{ToolName: c.tool, AgentType: "diagnostika", Cwd: c.cwd, ToolInput: c.input})
+		if d.Continue != c.allowed {
+			t.Errorf("%s: allowed=%v, want %v (%s)", c.name, d.Continue, c.allowed, d.Reason)
+		}
+		if !c.allowed && d.Reason != wantDiagnostikaDenial {
+			t.Errorf("%s: reason = %q, want %q", c.name, d.Reason, wantDiagnostikaDenial)
+		}
+	}
+}
+
+func TestPhaseGuard_NavrhAPlanDocsOnly(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	for path, allowed := range map[string]bool{
+		"docs/plans/x.md": true,
+		"main.go":         false,
+		"docs/x.go":       false,
+	} {
+		d := PhaseGuard(HookEvent{
+			ToolName: "Write", AgentType: "navrh-a-plan", Cwd: root,
+			ToolInput: map[string]any{"file_path": filepath.Join(root, path)},
+		})
+		if d.Continue != allowed {
+			t.Errorf("Write %s: allowed=%v, want %v (%s)", path, d.Continue, allowed, d.Reason)
+		}
+		if !allowed && !strings.HasPrefix(d.Reason, "navrh-a-plan writes only Markdown design docs") {
+			t.Errorf("Write %s: reason = %q", path, d.Reason)
+		}
+	}
+}
+
+// The delivery-* architects are gone; their names carry no rule any more.
+func TestPhaseGuard_OldDeliveryArchitectNoLongerSpecial(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	for _, agent := range []string{"delivery-system-architect", "delivery-strategic-architect", "delivery-code-reviewer"} {
+		d := PhaseGuard(HookEvent{
+			ToolName: "Write", AgentType: agent, Cwd: root,
+			ToolInput: map[string]any{"file_path": filepath.Join(root, "main.go")},
+		})
+		if !d.Continue {
+			t.Errorf("%s: blocked with %q, want allow", agent, d.Reason)
+		}
+	}
+}
+
+func TestPhaseGuard_ImplementaciaAndLeadWriteFreely(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	for _, agent := range []string{"implementacia", ""} {
+		for _, ev := range []HookEvent{
+			{ToolName: "Write", ToolInput: map[string]any{"file_path": filepath.Join(root, "main.go")}},
+			{ToolName: "Bash", ToolInput: map[string]any{"command": "rm -rf build"}},
+		} {
+			ev.AgentType, ev.Cwd = agent, root
+			if d := PhaseGuard(ev); !d.Continue {
+				t.Errorf("agent %q %s: blocked with %q, want allow", agent, ev.ToolName, d.Reason)
+			}
+		}
+	}
+}
+
+// Only kontrola and diagnostika may send output to the system temp directory; the docs-only
+// rule of navrh-a-plan is unchanged.
+func TestPhaseGuard_NavrhAPlanTempRedirectStillDenied(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	d := PhaseGuard(HookEvent{
+		ToolName: "Bash", AgentType: "navrh-a-plan", Cwd: root,
+		ToolInput: map[string]any{"command": "go test ./... > " + os.TempDir() + "/out.txt"},
+	})
+	if d.Continue {
+		t.Error("navrh-a-plan redirected into the temp directory, want deny")
+	}
+}
+
+// Probes from the task 4 review: Bash commands that write a project file although each looks
+// like a plain test run, listing or git read.
+func TestPhaseGuard_KontrolaBashWriteProbes(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	denied := []string{
+		// a no-space redirect behind a read-only word
+		"go test ./... ; echo hi>foo.go",
+		"go test ./... && echo x >foo.go",
+		"ls ; echo x>foo.go",
+		"cat a>b.go",
+		"echo hi>foo.go",
+		// a target the hook cannot resolve
+		"echo x > $PWD/x.go",
+		"echo x > \"$(pwd)/x.go\"",
+		"echo x > ~/x.go",
+		"mkdir $HOME/x",
+		// write verbs that are not redirects
+		"git checkout -- a.go", "git restore a.go", "git stash", "git stash pop", "git clean -fd",
+		"git apply x.diff", "git am x.patch", "git revert HEAD", "git -C /somewhere checkout -- a.go",
+		"git reset --hard", "git commit -am x", "git merge main", "git rebase main", "git cherry-pick abc",
+		"git rm a.go", "git mv a.go b.go", "git add .",
+		"gofmt -w a.go", "goimports -w a.go", "go fmt ./...", "go mod tidy", "go generate ./...",
+		"patch -p1 < x.diff", "sort -o a.go a.go", "curl -o a.go http://x", "curl -O http://x/a.go",
+		"curl --output a.go http://x", "wget http://x/a.go", "ln -s a b", "truncate -s 0 a.go",
+		"dd if=/dev/zero of=a.go", "install a b", "rsync -a a/ b/", "tar xf a.tar", "tar -xzf a.tgz",
+		"unzip a.zip", "npm install", "pnpm add x", "yarn add x", "npm ci",
+		"prettier --write .", "eslint --fix .", "ruff check --fix .", "black .", "go build -o bin/x ./cmd/x",
+		"sed -i s/a/b/ x.go", "sed -ni s/a/b/p x.go",
+		// deletes and ref or index changes
+		"find . -name x -delete", "unlink f", "shred f", "git branch -f x", "git branch -D x",
+		"git branch -d x", "git branch --delete x", "git update-ref refs/heads/x HEAD", "git tag -d v1",
+		"git worktree remove x", "git update-index --assume-unchanged f", "git read-tree HEAD",
+		"git --no-pager stash", "git stash -u", "unzip a.zip", "unzip -d out a.zip",
+		// a stash a line break or comment cannot hide
+		"git stash\ngo test ./...", "go test ./...\ngit stash\ngo test ./...", "git stash # x", "git stash\r\nls",
+		"git stash push -m x", "git stash pop",
+		// creating a tag, changing a branch's upstream
+		"git tag v1", "git tag -- v1 HEAD", "git branch -u origin/x", "git branch --set-upstream-to=origin/x",
+		"git branch --unset-upstream",
+		// a hard verb after a prefix is still in command position
+		"sudo unlink f", "FOO=1 shred f", "cd sub && unlink f", "echo x | xargs unlink", "\\unlink f", "$(unlink f)",
+		"if git branch -D x; then ls; fi",
+		// a git verb followed directly by an operator
+		"git stash;ls", "git stash&&ls", "git stash|cat", "(git stash)", "cd x;git stash;go test ./...",
+		"git stash<x", "git pull;ls", "git merge&&ls", "patch<x.diff", "git worktree prune;ls", "(git worktree prune)",
+		// a hard verb behind a prefix that takes arguments
+		"sudo -u root unlink f", "timeout 5 unlink f", "nice -n 10 shred f", "env -u X unlink f",
+		"xargs -I {} unlink {}",
+		// --help that the command itself does not ask for
+		"find . -name x -delete --help", "unlink f # --help", "unlink f --help",
+	}
+	for _, cmd := range denied {
+		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "kontrola", Cwd: root, ToolInput: map[string]any{"command": cmd}})
+		if d.Continue {
+			t.Errorf("%q: allowed, want deny", cmd)
+		} else if d.Reason != wantKontrolaDenial {
+			t.Errorf("%q: reason = %q", cmd, d.Reason)
+		}
+	}
+
+	allowed := []string{
+		"go test ./...", "go test ./... 2>&1 | tail -20", "go test ./hooks/ -run TestX -count=1", "npm test", "npx vitest run",
+		"pytest -q", "go vet ./...", "git diff", "git diff --stat | head", "git log --oneline -5", "git show HEAD",
+		"git status", "git status --short", "git worktree add --detach /tmp/baseline abc123",
+		"black --check .", "curl -s http://x/api -o /dev/null", "tar tf a.tar", "git log --patch -1",
+		"grep -rn \"a>b\" .", "jq '.a > 3' f.json", "go test ./... 2>/dev/null",
+		"go build ./...", "ls -ln", "git merge-base HEAD main",
+		// a git verb that is only a later word, or a read of a verb that also writes
+		"git stash list", "git stash show -p", "git --no-pager log --grep restore", "git checkout-index --help",
+		"git --no-pager log --grep add", "git log --grep=checkout", "go test ./... | tee /dev/null", "unzip -l a.zip",
+		"git branch", "git branch -a", "git branch --list 'v*'", "git tag -l", "git worktree list",
+		"find . -name '*.go' -print",
+		// a hard verb as an argument or a help request, a tag listing
+		"grep -rn unlink .", "echo shred", "git update-index --help", "git branch --help", "git tag", "git tag -l",
+		"git tag --list", "git tag --contains abc123", "git tag -l 'v*'", "git tag --points-at HEAD",
+		"git tag --sort=-creatordate", "git stash list", "git stash show -p", "git stash list | head",
+		// a stash read followed directly by an operator, a sort key that starts with a dash
+		"git stash list;go test ./...", "git stash show -p|head",
+		"git tag --sort -creatordate", "git branch --sort -committerdate",
+		// a prefix with arguments in front of a read, a command's own --help
+		"timeout 60 go test ./...", "nice -n 10 grep -rn shred .", "sudo -u root grep -rn unlink .",
+		"unlink --help", "git -C sub branch --help",
+	}
+	for _, cmd := range allowed {
+		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "kontrola", Cwd: root, ToolInput: map[string]any{"command": cmd}})
+		if !d.Continue {
+			t.Errorf("%q: denied (%s), want allow", cmd, d.Reason)
+		}
+	}
+}
+
+func TestPhaseGuard_DiagnostikaBashWriteProbes(t *testing.T) {
+	root, worktree := gitRepoWithWorktree(t)
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	cases := []struct {
+		cmd, cwd string
+		allowed  bool
+	}{
+		// a no-space redirect behind a read-only word aimed at the project
+		{"ls ; echo x>" + root + "/f", worktree, false},
+		{"go test ./... && echo x >" + root + "/f", worktree, false},
+		{"ls ; echo x>dbg.txt", worktree, true},
+		{"go test ./... && echo x >dbg.txt", worktree, true},
+		{"cat a>../project/b.go", worktree, false},
+		// targets the hook cannot resolve
+		{"echo x > $PWD/../project/x", worktree, false},
+		{"echo x > ${PWD}/../project/x", worktree, false},
+		{"echo x > ~/x", worktree, false},
+		{"echo x > $CLAUDE_PROJECT_DIR/x", worktree, false},
+		{"echo x > \"$(pwd)/../project/x\"", worktree, false},
+		{"echo x > `pwd`/../project/x", worktree, false},
+		{"mkdir $PWD/../project/new", worktree, false},
+		{"mkdir \"../project/new\"", worktree, false},
+		{"mkdir -p sub/dir", worktree, true},
+		// write verbs: fine in the worktree, never aimed outside it
+		{"git checkout -- a.go", worktree, true},
+		{"git restore a.go", worktree, true},
+		{"git stash", worktree, true},
+		{"gofmt -w a.go", worktree, true},
+		{"go mod tidy", worktree, true},
+		{"go build -o bin/x ./cmd/x", worktree, true},
+		{"git -C " + worktree + " restore a.go", worktree, true},
+		{"git -C " + root + " checkout -- f", worktree, false},
+		{"git -C ../project checkout -- f", worktree, false},
+		{"git --work-tree=" + root + " checkout -- f", worktree, false},
+		{"git --git-dir=" + root + "/.git checkout .", worktree, false},
+		{"git --git-dir " + root + "/.git restore .", worktree, false},
+		{"GIT_DIR=" + root + "/.git git checkout .", worktree, false},
+		{"git -C $PWD/../project checkout -- f", worktree, false},
+		{"git checkout -- a.go", root, false},
+		{"gofmt -w a.go", root, false},
+		{"git checkout -- a.go; echo x > " + worktree + "/a", root, false},
+		// a write verb may not name a path outside the worktree
+		{"gofmt -w " + root + "/a.go", worktree, false},
+		{"sed -ni s/a/b/p " + root + "/a.go", worktree, false},
+		{"sed -n -i s/a/b/ " + root + "/a.go", worktree, false},
+		{"curl -o " + root + "/a.go http://x", worktree, false},
+		{"patch " + root + "/a.go < x.diff", worktree, false},
+		{"sort -o " + root + "/a.go " + root + "/a.go", worktree, false},
+		{"go fmt " + root + "/...", worktree, false},
+		{"git checkout HEAD -- " + root + "/a.go", worktree, false},
+		{"gofmt -w ../project/a.go", worktree, false},
+		{"gofmt -w " + worktree + "/../project/a.go", worktree, false},
+		{"gofmt -w a.go " + root + "/b.go", worktree, false},
+		{"gofmt -w $F", worktree, false},
+		{"git checkout -- a.go && gofmt -w " + root + "/b.go", worktree, false},
+		{"gofmt -w " + worktree + "/a.go", worktree, true},
+		{"gofmt -w ./...", worktree, true},
+		{"go fmt ./...", worktree, true},
+		{"git checkout --detach abc123", worktree, true},
+		{"curl -o dbg.json http://x/../y", worktree, true},
+		{"curl -o /tmp/o.json http://x", worktree, true},
+		{"echo x > /tmp/o", worktree, true},
+		{"gofmt -w a.go 2>/dev/null", worktree, true},
+		// a cd out of the worktree in a command that writes
+		{"cd " + root + " && git checkout -- f", worktree, false},
+		{"cd .. && git checkout .", worktree, false},
+		{"cd " + root + " && echo x > f", worktree, false},
+		{"cd && git checkout .", worktree, false},
+		{"pushd " + root + "; gofmt -w a.go", worktree, false},
+		{"cd -P " + root + " && git checkout -- f", worktree, false},
+		{"cd -- " + root + " && git checkout -- f", worktree, false},
+		{"cd -L -- " + root + " && git checkout -- f", worktree, false},
+		{"\\cd " + root + " && git checkout -- f", worktree, false},
+		{"cd -e -@ " + root + " && git checkout -- f", worktree, false},
+		{"cd -P && git checkout -- f", worktree, false},
+		{"cd -P sub && git checkout -- f", worktree, true},
+		{"cd -- sub && git checkout -- f", worktree, true},
+		{"cd sub && git checkout -- f", worktree, true},
+		{"cd " + worktree + " && gofmt -w a.go", root, false},
+		{"cd " + root + " && git log --oneline", worktree, true},
+		// branch and ref changes are never the worktree's own
+		{"git branch -D x", worktree, false},
+		{"git update-ref refs/heads/x HEAD", worktree, false},
+		{"git branch -a", worktree, true},
+		// a write verb followed directly by an operator, a hard verb behind a prefix with arguments
+		{"git stash;ls", root, false},
+		{"git pull;ls", root, false},
+		{"git stash;ls", worktree, true},
+		{"timeout 5 unlink f", worktree, false},
+		// reads stay allowed
+		{"git -C " + root + " log --oneline -3", worktree, true},
+		{"git diff", root, true},
+		{"go test ./... 2>&1 | tail", root, true},
+	}
+	for _, c := range cases {
+		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "diagnostika", Cwd: c.cwd, ToolInput: map[string]any{"command": c.cmd}})
+		if d.Continue != c.allowed {
+			t.Errorf("%q (cwd %s): allowed=%v, want %v (%s)", c.cmd, filepath.Base(c.cwd), d.Continue, c.allowed, d.Reason)
+		} else if !c.allowed && d.Reason != wantDiagnostikaDenial {
+			t.Errorf("%q: reason = %q", c.cmd, d.Reason)
+		}
+	}
+}
+
+// navrh-a-plan keeps its docs-only rule, but a target the shell expands is not a docs path.
+func TestPhaseGuard_NavrhAPlanUnresolvableTargetDenied(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	setDashboardState(t, dashboardState{})
+
+	for cmd, allowed := range map[string]bool{
+		"cat > docs/plans/x.md <<'EOF'\nx\nEOF":      true,
+		"cat > $PWD/docs/plans/x.md <<'EOF'\nx\nEOF": false,
+		"cat > ~/docs/plans/x.md <<'EOF'\nx\nEOF":    false,
+	} {
+		d := PhaseGuard(HookEvent{ToolName: "Bash", AgentType: "navrh-a-plan", Cwd: root, ToolInput: map[string]any{"command": cmd}})
+		if d.Continue != allowed {
+			t.Errorf("%q: allowed=%v, want %v (%s)", cmd, d.Continue, allowed, d.Reason)
 		}
 	}
 }

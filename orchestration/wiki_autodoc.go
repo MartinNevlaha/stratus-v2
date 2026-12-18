@@ -31,7 +31,7 @@ type WikiEnricher interface {
 
 // typePrefixes lists recognised workflow-type prefixes that should be stripped
 // from the workflow ID when deriving the feature slug.
-var typePrefixes = []string{"spec-", "bug-", "e2e-"}
+var typePrefixes = []string{"spec-", "bug-", "e2e-", "flow-"}
 
 // featureSlugFromID strips a recognised type prefix (if any) from the
 // workflow ID, leaving the kebab-case feature slug.
@@ -107,9 +107,20 @@ func buildAutodocContent(w *WorkflowState) string {
 		writeBulletSection(&sb, "### Downstream risks", cs.DownstreamRisks)
 	}
 
+	// Outcome (flows only: how the flow ended and what was ruled on the way)
+	status := "complete"
+	if w.Type == "flow" {
+		status = "flow"
+		if w.RunSummary != "" {
+			sb.WriteString("## Outcome\n\n")
+			sb.WriteString(w.RunSummary)
+			sb.WriteString("\n\n")
+		}
+	}
+
 	// Status
 	sb.WriteString("## Status\n\n")
-	fmt.Fprintf(&sb, "**complete** — documented at %s\n", time.Now().UTC().Format(time.RFC3339))
+	fmt.Fprintf(&sb, "**%s** — documented at %s\n", status, time.Now().UTC().Format(time.RFC3339))
 
 	return sb.String()
 }
