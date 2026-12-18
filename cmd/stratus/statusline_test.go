@@ -2,9 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/planusage"
 )
 
 var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
@@ -146,5 +150,41 @@ func TestFormatStatusline_PassesSessionIDToFlowSegment(t *testing.T) {
 	got := plain(formatStatusline(in, &slDashboard{Flows: []*slFlow{other, mine}}))
 	if !strings.Contains(got, "◆ Mine") {
 		t.Errorf("status line = %q, want this session's flow", got)
+	}
+}
+
+func TestRecordPlanUsage_SavesBothWindows(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	in := slInputOf(t, `{"rate_limits": {"five_hour": {"used_percentage": 42.4, "resets_at": 1797590000}, "seven_day": {"used_percentage": 12, "resets_at": 1798000000}}}`)
+	if err := recordPlanUsage(dir, in, now); err != nil {
+		t.Fatalf("recordPlanUsage: %v", err)
+	}
+	got, err := planusage.Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := planusage.Usage{
+		FiveHour:  &planusage.Window{UsedPercentage: 42.4, ResetsAt: 1797590000},
+		SevenDay:  &planusage.Window{UsedPercentage: 12, ResetsAt: 1798000000},
+		UpdatedAt: now,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("saved %+v, want %+v", got, want)
+	}
+}
+
+func TestRecordPlanUsage_NothingWithoutRateLimits(t *testing.T) {
+	dir := t.TempDir()
+	saved := planusage.Usage{FiveHour: &planusage.Window{UsedPercentage: 7}, UpdatedAt: time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)}
+	if err := planusage.Save(dir, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordPlanUsage(dir, slInputOf(t, `{"model": {"id": "claude-opus-5-5"}}`), time.Now()); err != nil {
+		t.Fatalf("recordPlanUsage: %v", err)
+	}
+	got, err := planusage.Load(dir)
+	if err != nil || !reflect.DeepEqual(got, saved) {
+		t.Errorf("a status line without rate limits changed the saved usage: %+v, %v", got, err)
 	}
 }
