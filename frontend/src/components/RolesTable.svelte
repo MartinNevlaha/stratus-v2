@@ -202,7 +202,7 @@
     {#if blocks}
       <div class="blocks">
         <h4>Blokovania za {blocks.days} dní</h4>
-        <p>Pravidlo 2 (zápisy rolí): {blocks.counts.phase_guard ?? 0} · Model a stupeň agenta: {blocks.counts.agent_guard ?? 0} · Pravidlo 3 (push a nasadenie): {blocks.counts.release_guard ?? 0}</p>
+        <p>Pravidlo 2 (zápisy rolí): {blocks.counts.phase_guard ?? 0} · Model a stupeň agenta: {blocks.counts.agent_guard ?? 0}</p>
       </div>
     {:else if blocksError}
       <p class="muted">Počty blokovaní sa nepodarilo načítať.</p>

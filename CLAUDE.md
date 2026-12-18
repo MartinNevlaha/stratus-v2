@@ -66,9 +66,9 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 | `orchestration` | Phase state machine of the earlier `spec`, `bug` and `e2e` workflows (history), and the Wiki autodoc pipeline |
 | `api` | HTTP server, all REST routes, WebSocket hub, SPA handler |
 | `mcp` | MCP stdio server (JSON-RPC); proxies all tool calls to the HTTP API |
-| `hooks` | `phase_guard`, `agent_guard`, `release_guard`, `watcher`, `session_start`, `agent_activity`, `coordinator_stop`, `ask_question`, `inbox`, `session_end`, `voice_prompt` hook handlers |
+| `hooks` | `phase_guard`, `agent_guard`, `watcher`, `session_start`, `agent_activity`, `coordinator_stop`, `ask_question`, `inbox`, `session_end`, `voice_prompt` hook handlers |
 | `roles` | Roles table (model and effort per role agent and difficulty, three layers), the role instruction every session gets, the `Stratus: …` launch line parser |
-| `release` | Detects push, merge into the main branch, PR merge and `release.deploy_commands` in a Bash command (rule 3) |
+| `shellcmd` | Reads shell commands for the hooks: whether one calls a Stratus approval endpoint |
 | `terminal` | PTY session management + WebSocket I/O via `creack/pty`; kinds `lead`, `coordinator` and `shell` |
 | `worktree` | The Koordinátor's flow worktree: `git worktree add`, `.worktreeinclude` and `.claude/` copies, dependency setup |
 | `voice` | Voice mode on the server: store of spoken sentences (in memory), reader of the replies in the session transcript, `Speakable` markdown-to-speech text and the brief-answer instruction used by the `voice_prompt` hook |
@@ -98,7 +98,7 @@ The agents in `cmd/stratus/agents/` are four roles plus Explore (Haiku): `navrh-
 - In a session with `STRATUS_ROLE=coordinator`, `agent_guard` allows only `navrh-a-plan`, `diagnostika`, `implementacia`, `kontrola` and `Explore`; it blocks any other type (`general-purpose` included) without asking the server, with a reason that names the role agents. This restriction lives in the hook, not in a `tools` list of `koordinator.md`.
 - Rule 1, enforced by `agent_guard`: `implementacia` runs only in a flow with an approved plan.
 - Rule 2, enforced by `phase_guard`: `kontrola` and `diagnostika` do not write to the project (`diagnostika` writes in its own worktree), `navrh-a-plan` writes only docs.
-- Rule 3, enforced by `release_guard` (Bash, `timeout: 660`, `onFailure: block`): `git push`, a merge into the main branch, `gh pr merge` and the commands in `release.deploy_commands` (`GET/PUT /api/config/release`) ask the user. In bypass mode they wait for a decision in the window; until it is made a command stays held for at most 600 s and is then blocked with the reason, and with no window connected it is blocked after about 5 s; „Povoliť do konca flow“ grants one kind until the flow ends. Bash calls to Stratus's own approval endpoints are blocked.
+- `phase_guard` also blocks, in every session, a Bash command that calls `/api/flows/<id>/approve`, `/api/waits/<id>/answer` or `/api/waits/<id>/release` with an HTTP client (`shellcmd.CallsDecisionEndpoint`): only the user approves a plan or answers.
 - Known limit: the rule hooks read the command as text and do not see inside interpreter strings (`python -c`, `perl -pi`, `bash -c`/`sh -c`, `eval`).
 
 ## Koordinátor
@@ -131,5 +131,5 @@ The Vite build output goes to `frontend/dist/`, which Vite is configured to outp
 
 - All HTTP handlers live in `api/routes_*.go` files, grouped by domain.
 - The `db.DB` struct wraps the raw SQLite connection; all queries are in the `db/` package.
-- Hook errors are silently ignored (fail-open) — hooks call `Allow()` on any parse error to avoid blocking Claude. The exception is `phase_guard`, `agent_guard` and `release_guard` (`strictHooks` in `hooks/handler.go`): they block the call when they cannot read their input.
+- Hook errors are silently ignored (fail-open) — hooks call `Allow()` on any parse error to avoid blocking Claude. The exception is `phase_guard` and `agent_guard` (`strictHooks` in `hooks/handler.go`): they block the call when they cannot read their input.
 - The `retrieve` endpoint fans out in auto mode (`corpus=""`): queries hit Vexor (code), FTS5 `docs_fts` (governance), and FTS5 wiki in parallel, and results are merged. Wiki is capped at `top_k/3` in auto mode and stale pages (staleness > 0.7) have their score halved. Pass `corpus=code|governance|wiki` to target a single source.

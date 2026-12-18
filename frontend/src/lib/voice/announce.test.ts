@@ -65,20 +65,6 @@ describe('announceWait', () => {
     const w = wait({ kind: 'permission', tool_name: 'Bash', detail: 'x'.repeat(120) })
     expect(announceWait(w)).toContain(`Bash ${'x'.repeat(120)}. Povoliť`)
   })
-
-  it('should send the user to the card or terminal for a release card', () => {
-    const w = wait({ kind: 'release', detail: 'git push origin main' })
-    expect(announceWait(w)).toBe(
-      'Claude žiada súhlas: git push origin main. Rozhodni na karte v okne alebo v termináli.',
-    )
-  })
-
-  it('should cut the detail of a release card too', () => {
-    const w = wait({ kind: 'release', detail: 'y'.repeat(121) })
-    expect(announceWait(w)).toBe(
-      `Claude žiada súhlas: ${'y'.repeat(120)}…. Rozhodni na karte v okne alebo v termináli.`,
-    )
-  })
 })
 
 describe('announceSessionWaiting', () => {

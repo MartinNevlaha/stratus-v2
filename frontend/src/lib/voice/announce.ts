@@ -12,9 +12,6 @@ export function announceWait(w: Wait): string {
     const what = [w.tool_name, w.detail && cut(w.detail)].filter(Boolean).join(' ')
     return `Claude žiada povolenie: ${what}. Povoliť sa dá len v termináli alebo cez Remote Control.`
   }
-  if (w.kind === 'release') {
-    return `Claude žiada súhlas: ${cut(w.detail ?? '')}. Rozhodni na karte v okne alebo v termináli.`
-  }
   const questions = w.questions ?? []
   const first = questions[0]
   const labels = (first?.options ?? []).map((o) => o.label).join(', ')

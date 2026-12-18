@@ -356,3 +356,26 @@ func TestDashboardState_IncludesWaits(t *testing.T) {
 		t.Fatalf("waits = %s", state()["waits"])
 	}
 }
+
+// TestHandleOpenPermission_ReleaseCommandIsAPlainPermission: a push waiting for Claude Code's
+// permission is an ordinary permission request; nothing marks it as a release command.
+func TestHandleOpenPermission_ReleaseCommandIsAPlainPermission(t *testing.T) {
+	s, h := waitsTestServer(t)
+	body := `{"session_id":"s1","tool_name":"Bash","detail":"git push origin main","command":"git push origin main"}`
+	if w := doWait(h, "POST", "/api/waits/permissions", body); w.Code != http.StatusCreated {
+		t.Fatalf("open permission = %d %s", w.Code, w.Body.String())
+	}
+	list := s.waits.List()
+	if len(list) != 1 || list[0].Kind != waits.KindPermission {
+		t.Fatalf("waits = %+v, want one permission", list)
+	}
+	raw, err := json.Marshal(list[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"release_kind"`, `"release_kinds"`} {
+		if strings.Contains(string(raw), key) {
+			t.Errorf("wait %s carries %s", raw, key)
+		}
+	}
+}

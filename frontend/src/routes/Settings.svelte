@@ -7,8 +7,6 @@
     updateWikiConfig,
     getQuestionsConfig,
     updateQuestionsConfig,
-    getReleaseConfig,
-    updateReleaseConfig,
     getVoiceConfig,
     updateVoiceConfig,
     getLanguage,
@@ -68,12 +66,6 @@
   let questionsSaveMsg = $state<string | null>(null)
   let questionsSaveError = $state<string | null>(null)
 
-  // Deploy commands (rule 3), one per line.
-  let deployText = $state('')
-  let deploySaving = $state(false)
-  let deploySaveMsg = $state<string | null>(null)
-  let deploySaveError = $state<string | null>(null)
-
   // Voice settings. The server never sends a key back; a key typed here is sent once and the field is cleared.
   let voice = $state<VoiceConfig>({
     stt: { endpoint: '', model: '', language: '', has_key: false },
@@ -88,19 +80,17 @@
 
   onMount(async () => {
     try {
-      const [llmCfg, wCfg, langRes, qCfg, rCfg, vCfg] = await Promise.all([
+      const [llmCfg, wCfg, langRes, qCfg, vCfg] = await Promise.all([
         getLLMConfig(),
         getWikiConfig(),
         getLanguage(),
         getQuestionsConfig(),
-        getReleaseConfig(),
         getVoiceConfig(),
       ])
       globalLLM = llmCfg
       wikiCfg = wCfg
       language = langRes.language as Language
       questionWaitSeconds = qCfg.wait_seconds
-      deployText = rCfg.deploy_commands.join('\n')
       voice = vCfg
     } catch (e) {
       loadError = 'Failed to load config'
@@ -154,23 +144,6 @@
       questionsSaveError = messageOf(e) || 'Uloženie zlyhalo'
     } finally {
       questionsSaving = false
-    }
-  }
-
-  async function saveDeployCommands() {
-    deploySaving = true
-    deploySaveMsg = null
-    deploySaveError = null
-    try {
-      const commands = deployText.split('\n').map(c => c.trim()).filter(c => c !== '')
-      const saved = await updateReleaseConfig({ deploy_commands: commands })
-      deployText = saved.deploy_commands.join('\n')
-      deploySaveMsg = 'Uložené'
-      setTimeout(() => { deploySaveMsg = null }, 3000)
-    } catch (e) {
-      deploySaveError = messageOf(e) || 'Uloženie zlyhalo'
-    } finally {
-      deploySaving = false
     }
   }
 
@@ -292,28 +265,6 @@
         {/if}
         {#if questionsSaveError}
           <span class="err-msg">{questionsSaveError}</span>
-        {/if}
-      </div>
-    </section>
-
-    <section class="card">
-      <h3>Príkazy na nasadenie</h3>
-      <p class="section-desc">Stratus sa pred každým z nich opýta (pravidlo 3). Napríklad make release.</p>
-
-      <div class="form-group">
-        <label for="deploy-commands">Jeden príkaz na riadok</label>
-        <textarea id="deploy-commands" rows="4" bind:value={deployText}></textarea>
-      </div>
-
-      <div class="actions">
-        <button class="btn-primary" onclick={saveDeployCommands} disabled={deploySaving}>
-          {deploySaving ? 'Ukladá sa…' : 'Uložiť'}
-        </button>
-        {#if deploySaveMsg}
-          <span class="ok-msg">{deploySaveMsg}</span>
-        {/if}
-        {#if deploySaveError}
-          <span class="err-msg">{deploySaveError}</span>
         {/if}
       </div>
     </section>
@@ -611,7 +562,6 @@
   input[type="url"],
   input[type="password"],
   input[type="number"],
-  textarea,
   select {
     background: #0d1117;
     border: 1px solid #30363d;
@@ -624,10 +574,7 @@
     box-sizing: border-box;
   }
 
-  textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
-
   input:focus,
-  textarea:focus,
   select:focus {
     border-color: #58a6ff;
   }

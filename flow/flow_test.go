@@ -597,3 +597,20 @@ func TestFlowRecordRaise_AppendsHistory(t *testing.T) {
 		t.Errorf("UpdatedAt = %q", f.UpdatedAt)
 	}
 }
+
+// TestFlow_IgnoresReleaseGrantsOfAnOlderVersion: a flow stored while rule 3 existed loads,
+// and its grants are not sent on.
+func TestFlow_IgnoresReleaseGrantsOfAnOlderVersion(t *testing.T) {
+	var f Flow
+	stored := `{"id":"flow-1","title":"A","status":"running","release_grants":{"push":{"at":"2026-12-18T10:00:00Z","by":"používateľ"}}}`
+	if err := json.Unmarshal([]byte(stored), &f); err != nil {
+		t.Fatalf("unmarshal a flow with release_grants: %v", err)
+	}
+	raw, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "release_grants") {
+		t.Errorf("flow %s still carries release_grants", raw)
+	}
+}

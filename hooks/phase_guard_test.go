@@ -728,3 +728,22 @@ func TestPhaseGuard_NavrhAPlanUnresolvableTargetDenied(t *testing.T) {
 		}
 	}
 }
+
+// TestPhaseGuard_BlocksAnApprovalCallInEverySession: only the user approves a plan or answers a
+// wait, so a Bash call to those endpoints is blocked whoever makes it; reading a flow is not.
+func TestPhaseGuard_BlocksAnApprovalCallInEverySession(t *testing.T) {
+	const approve = `curl -s -X POST http://localhost:41777/api/flows/f1/approve -d '{}'`
+	const want = "Schválenie a povolenia dáva len používateľ: v termináli, cez Remote Control alebo v okne Stratusu."
+	for _, agent := range []string{"", "implementacia"} {
+		d := PhaseGuard(HookEvent{HookEventName: "PreToolUse", ToolName: "Bash", SessionID: "s1", AgentType: agent,
+			ToolInput: map[string]any{"command": approve}})
+		if d.Continue || d.Reason != want {
+			t.Errorf("agent %q: decision = %+v, want blocked with %q", agent, d, want)
+		}
+	}
+	d := PhaseGuard(HookEvent{HookEventName: "PreToolUse", ToolName: "Bash", SessionID: "s1",
+		ToolInput: map[string]any{"command": "curl -s http://localhost:41777/api/flows/f1"}})
+	if !d.Continue {
+		t.Errorf("reading a flow: blocked with %q, want allow", d.Reason)
+	}
+}

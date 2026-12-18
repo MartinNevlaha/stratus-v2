@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { DIFFICULTY_LABELS, STEP_LABELS, grantedLabels, releaseKindsText, releaseLabel, stepClass, taskProgress } from './flow'
+import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from './flow'
 import type { Flow } from './types'
 
 const base = { tasks: [] } as unknown as Flow
@@ -46,38 +46,3 @@ describe('DIFFICULTY_LABELS', () => {
   })
 })
 
-describe('releaseLabel', () => {
-  it('should name every release kind like the server does', () => {
-    expect(['push', 'merge-main', 'pr-merge', 'deploy'].map(releaseLabel))
-      .toEqual(['push', 'zlúčenie do hlavnej vetvy', 'zlúčenie PR', 'nasadenie'])
-  })
-
-  it('should show an unknown kind as it is', () => {
-    expect(releaseLabel('tag')).toBe('tag')
-  })
-})
-
-describe('releaseKindsText', () => {
-  it('should join the labels with commas and a before the last one', () => {
-    expect(releaseKindsText(['push'])).toBe('push')
-    expect(releaseKindsText(['push', 'deploy'])).toBe('push a nasadenie')
-    expect(releaseKindsText(['push', 'pr-merge', 'deploy'])).toBe('push, zlúčenie PR a nasadenie')
-  })
-
-  it('should give an empty text when there are no kinds', () => {
-    expect(releaseKindsText(undefined)).toBe('')
-  })
-})
-
-describe('grantedLabels', () => {
-  const grant = { at: '2026-12-17T10:00:00Z', by: 'používateľ' }
-
-  it('should list the granted kinds in the order push, merge, PR merge, deploy', () => {
-    const flow = { ...base, release_grants: { deploy: grant, push: grant, 'merge-main': grant } } as Flow
-    expect(grantedLabels(flow)).toEqual(['push', 'zlúčenie do hlavnej vetvy', 'nasadenie'])
-  })
-
-  it('should give no labels when the flow has no grants', () => {
-    expect(grantedLabels(base)).toEqual([])
-  })
-})

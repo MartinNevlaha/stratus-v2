@@ -650,7 +650,7 @@ describe('what is read aloud', () => {
   })
 
   it('should not announce a waiting session that has an open wait', async () => {
-    world.waits = [permissionWait({ kind: 'release', tool_name: undefined, detail: 'git push' })]
+    world.waits = [permissionWait({ detail: 'git push' })]
     await startVoice()
     emit('session_state', session({ state: 'waiting', waiting_type: 'elicitation_dialog' }))
     expect(player.say).not.toHaveBeenCalled()

@@ -9,14 +9,22 @@ import (
 	"strings"
 
 	"github.com/MartinNevlaha/stratus-v2/roles"
+	"github.com/MartinNevlaha/stratus-v2/shellcmd"
 )
+
+// decisionByUserText is the reason a Bash call to a Stratus approval endpoint is blocked.
+const decisionByUserText = "Schválenie a povolenia dáva len používateľ: v termináli, cez Remote Control alebo v okne Stratusu."
 
 // PhaseGuard holds the role agents to rule 2: navrh-a-plan writes only Markdown under docs/,
 // kontrola writes nothing, diagnostika writes only inside its own git worktree. Every other
-// agent, and every other tool call, is allowed.
+// agent, and every other tool call, is allowed, except that no session may call Stratus's
+// approval endpoints from Bash with an HTTP client: only the user approves a plan or answers.
 func PhaseGuard(event HookEvent) Decision {
 	if event.ToolName == "" || !isWriteTool(event.ToolName) {
 		return Decision{Continue: true}
+	}
+	if event.ToolName == "Bash" && shellcmd.CallsDecisionEndpoint(bashCommand(event)) {
+		return blockAudited(event, "phase_guard", decisionByUserText, nil)
 	}
 	if reason := roleWriteDenial(event); reason != "" {
 		return blockAudited(event, "phase_guard", reason, nil)

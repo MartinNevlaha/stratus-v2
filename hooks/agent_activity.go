@@ -26,16 +26,11 @@ func AgentActivity(event HookEvent) Decision {
 	}
 	// AskUserQuestion is asked through its own wait (PreToolUse); a permission card would duplicate it.
 	if event.HookEventName == "PermissionRequest" && event.SessionID != "" && event.ToolName != "AskUserQuestion" {
-		// detail is cut for the card; the server finds release commands in the full command,
-		// judging its branches where it runs (cwd).
-		payload := map[string]any{
+		// detail is cut for the card.
+		postJSON(client, "/api/waits/permissions", map[string]any{
 			"session_id": event.SessionID, "agent_id": event.AgentID, "terminal_id": os.Getenv("STRATUS_TERMINAL_ID"),
-			"tool_name": event.ToolName, "detail": toolSummary(event), "cwd": event.Cwd,
-		}
-		if command, _ := event.ToolInput["command"].(string); len(command) <= maxPermissionCommand {
-			payload["command"] = command
-		}
-		postJSON(client, "/api/waits/permissions", payload)
+			"tool_name": event.ToolName, "detail": toolSummary(event),
+		})
 	}
 	if payload, ok := flowObservation(event); ok {
 		postJSON(client, "/api/flows/observe", payload)
@@ -241,10 +236,6 @@ func agentResultEvent(event HookEvent) (map[string]any, bool) {
 }
 
 const maxToolSummary = 160
-
-// maxPermissionCommand is the longest Bash command a permission request carries in full;
-// a longer one is left out, so the request stays well under the server's body limit.
-const maxPermissionCommand = 64 << 10
 
 // waitingEvent maps the moments Claude waits for the human to a "waiting" API event: a
 // Notification (permission or idle prompt) or a PreToolUse of AskUserQuestion.

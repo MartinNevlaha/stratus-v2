@@ -21,8 +21,8 @@ export function routeSentence(input: RouteInput): Route {
   if (!normalize(text)) return { kind: 'ignore' }
 
   const waits = input.waits.filter((w) => w.session_id === input.sessionId)
-  // A permission request or release card is decided in the terminal, never by voice, and a
-  // question that is not held is shown in the terminal.
+  // A permission request is decided in the terminal, never by voice, and a question that is
+  // not held is shown in the terminal.
   if (waits.some((w) => w.kind !== 'question' || w.state !== 'held')) {
     return { kind: 'hold', reason: 'permission' }
   }

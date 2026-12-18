@@ -343,7 +343,6 @@ func (s *Server) Handler() http.Handler {
 
 	// Waits: open questions and permission requests
 	s.registerWaitsRoutes(mux)
-	s.registerReleaseRoutes(mux)
 
 	// System
 	mux.HandleFunc("GET /api/system/version", s.handleVersion)
@@ -419,8 +418,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/config/language", s.handlePutLanguage)
 	mux.HandleFunc("GET /api/config/questions", s.handleGetQuestionsConfig)
 	mux.HandleFunc("PUT /api/config/questions", s.handlePutQuestionsConfig)
-	mux.HandleFunc("GET /api/config/release", s.handleGetReleaseConfig)
-	mux.HandleFunc("PUT /api/config/release", s.handlePutReleaseConfig)
 	mux.HandleFunc("GET /api/config/worktree", s.handleGetWorktreeConfig)
 	mux.HandleFunc("PUT /api/config/worktree", s.handlePutWorktreeConfig)
 	mux.HandleFunc("GET /api/config/voice", s.handleGetVoiceConfig)

@@ -19,14 +19,15 @@
 # dashboard handed back to the terminal, and a permission request opened and closed by hooks.
 #
 # Stage 4a: the roles table (GET/PUT /api/roles, the project layer), rule 1 (the agent_guard hook),
-# rule 2 (phase_guard for kontrola) and rule 3 (release_guard: ask in the terminal, a hold released
-# through the API, a hold with no dashboard window). The global roles table lives in the temp dir
+# rule 2 (phase_guard for kontrola), phase_guard blocking a Bash call to an approval endpoint while
+# a commit message that only mentions one passes, and a `stratus hook release_guard` of an older
+# hooks.json that is allowed. The global roles table lives in the temp dir
 # (XDG_CONFIG_HOME), and the `stratus serve` processes of the machine are listed before and after
 # to show that none of them was touched.
 #
 # Stage 4b: the Koordinátor. The temp project is a git repository with an ignored .env that
 # .worktreeinclude names, and the server's PATH holds only git and a fake claude, which records
-# how it was started and sleeps (no model call). The approval starts the Koordinátor; the script
+# how it was started and sleeps (no model call). The approval asks for the Koordinátor and starts it; the script
 # checks its terminal, the fake's working directory (the flow worktree), arguments and environment,
 # the copied .env, the coordinator and worktree on the flow, the 409 of a second start, agent_guard
 # in a Koordinátor session and the 3 reminders of coordinator_stop while a plan task is open. It
@@ -265,7 +266,7 @@ code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X PUT "$api/api/flows/$fl
 jq -e '.tasks[1].difficulty == "hard" and .tasks[1].difficulty_by == "používateľ"' "$work/resp.json" >/dev/null ||
 	fail "task 2 is not hard by the user after the override" "$(cat "$work/resp.json")"
 code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/flows/$flow_id/approve" \
-	-H 'Content-Type: application/json' -d '{"summary":"Two tasks: the parser and its wiring."}')
+	-H 'Content-Type: application/json' -d '{"summary":"Two tasks: the parser and its wiring.","coordinator":true}')
 [ "$code" = 200 ] || fail "POST approve answered $code" "$(cat "$work/resp.json")"
 jq -e '.approval.tasks == 2' "$work/resp.json" >/dev/null || fail "approval does not cover 2 tasks" "$(cat "$work/resp.json")"
 jq -e '.coordinator.started == true and .coordinator.label == "Koordinátor"' "$work/resp.json" >/dev/null ||
@@ -551,55 +552,21 @@ expect_block "kontrola, hard, sonnet high" "model opus, úroveň high"
 run_hook agent_guard '{not json'
 expect_block "agent_guard with malformed stdin" "nedá prečítať"
 
-# rule 3: release_guard
+# approvals: phase_guard blocks a Bash call to an approval endpoint in any session, a commit
+# message that only mentions one passes, and release_guard of an older hooks.json is allowed
 rsession="$session-r"
-bash_pre_event() { # bash_pre_event <command> <permission mode>
-	jq -nc --arg s "$rsession" --arg c "$proj" --arg m "$1" --arg p "$2" \
-		'{session_id:$s, cwd:$c, hook_event_name:"PreToolUse", tool_name:"Bash", permission_mode:$p, tool_input:{command:$m}}'
+bash_pre_event() { # bash_pre_event <command>
+	jq -nc --arg s "$rsession" --arg c "$proj" --arg m "$1" \
+		'{session_id:$s, cwd:$c, hook_event_name:"PreToolUse", tool_name:"Bash", permission_mode:"bypassPermissions", tool_input:{command:$m}}'
 }
-run_hook release_guard "$(bash_pre_event 'git push' default)"
-[ "$hook_rc" = 0 ] || fail "release_guard git push in default mode: exit $hook_rc" "$hook_out $hook_err"
-jq -e '.hookSpecificOutput.permissionDecision == "ask"' <<<"$hook_out" >/dev/null ||
-	fail "git push in default mode is not an ask" "$hook_out"
-run_hook release_guard "$(bash_pre_event 'echo "git push"' default)"
-expect_allow "echo \"git push\""
-
-# bypass mode with a dashboard: a release wait the "window" decides through the API
-start_ws
-(cd "$proj" && bash_pre_event 'git push' bypassPermissions | timeout 30 env -i PATH="$work/nobin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" \
-	STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" "$work/stratus" hook release_guard >"$work/rel1.out" 2>"$work/rel1.err") &
-hook_pid=$!
-wait_id=""
-for _ in $(seq 1 25); do
-	wait_id=$(waits_json | jq -r '[.waits[] | select(.kind == "release" and .state == "held")] | first | .id // empty') || true
-	[ -n "$wait_id" ] && break
-	sleep 0.2
-done
-if [ -z "$wait_id" ]; then
-	kill "$hook_pid" 2>/dev/null || true
-	fail "no held release wait within 5 s" "$(waits_json || true)"
-fi
-code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/waits/$wait_id/decide" \
-	-H 'Content-Type: application/json' -d '{"decision":"once"}')
-[ "$code" = 200 ] || { kill "$hook_pid" 2>/dev/null || true; fail "POST decide answered $code" "$(cat "$work/resp.json")"; }
-hook_rc=0
-wait "$hook_pid" || hook_rc=$?
-[ "$hook_rc" = 0 ] || fail "the release hold ended with exit $hook_rc after once" "$(cat "$work/rel1.out" "$work/rel1.err")"
-jq -e '.hookSpecificOutput.permissionDecision == "allow"' "$work/rel1.out" >/dev/null ||
-	fail "the release hold did not allow after once" "$(cat "$work/rel1.out")"
-
-# bypass mode without a dashboard: the hold is released after about 5 s (a window reload
-# reconnects within that) and blocks
-stop_ws
-started_at=$(date +%s%N)
-run_hook release_guard "$(bash_pre_event 'git push' bypassPermissions)"
-elapsed_ms=$((($(date +%s%N) - started_at) / 1000000))
-expect_block "git push in bypass mode without a window" "okno Stratusu nie je otvorené"
-[ "$elapsed_ms" -ge 4000 ] && [ "$elapsed_ms" -lt 10000 ] ||
-	fail "the release hold without a window took $elapsed_ms ms, want about 5000 (4000–10000)"
-list=$(waits_json) || fail "GET /api/waits failed"
-jq -e '[.waits[] | select(.kind == "release" and .state == "held")] | length == 0' <<<"$list" >/dev/null ||
-	fail "a release wait stayed held after its hook ended" "$list"
+run_hook phase_guard "$(bash_pre_event "curl -s -X POST $api/api/flows/$flow_id/approve")"
+expect_block "curl to the approve endpoint" "Schválenie a povolenia dáva len používateľ"
+run_hook phase_guard "$(bash_pre_event "git commit -F - <<'EOF'
+docs: note that curl -X POST $api/api/flows/$flow_id/approve is blocked
+EOF")"
+expect_allow "a commit message that mentions the approve endpoint"
+run_hook release_guard "$(bash_pre_event 'git push origin main')"
+expect_allow "release_guard of an older hooks.json"
 
 # rule 2: phase_guard, kontrola writes nothing
 run_hook phase_guard "$(jq -nc --arg s "$asession" --arg c "$proj" \
