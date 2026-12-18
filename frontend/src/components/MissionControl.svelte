@@ -2,11 +2,13 @@
   import { onMount } from 'svelte'
   import { appState } from '$lib/store'
   import { listAllAgents } from '$lib/api'
+  import { agentRoleLine } from '$lib/flow'
   import { formatDuration, formatTokens } from '$lib/ui'
   import type { MissionAgent } from '$lib/types'
 
-  let open = $state(false)
+  let open = $state(true)
   let agents = $state<MissionAgent[]>([])
+  let failed = $state(false)
   let status = $state('')
   let agentType = $state('')
   let allTypes = $state<string[]>([])
@@ -22,9 +24,11 @@
       const res = await listAllAgents(params)
       if (seq !== loadSeq) return
       agents = res.agents
+      failed = false
       if (!status && !agentType) allTypes = [...new Set(res.agents.map(a => a.agent_type))].sort()
     } catch (e) {
       console.error('[mission-control] load failed', e)
+      failed = true
     }
   }
 
@@ -73,7 +77,9 @@
         {#each allTypes as t}<option value={t}>{t.replace('delivery-', '')}</option>{/each}
       </select>
     </div>
-    {#if agents.length === 0}
+    {#if failed}
+      <div class="muted">Agentov sa nepodarilo načítať.</div>
+    {:else if agents.length === 0}
       <div class="empty">No agents match.</div>
     {:else}
       <table>
@@ -81,13 +87,19 @@
         <tbody>
           {#each agents as a (a.id)}
             <tr class:idle={a.idle}>
-              <td>{a.agent_type.replace('delivery-', '')}</td>
+              <td class="agent-cell">
+                {#if agentRoleLine(a)}
+                  <span class="role-line">{agentRoleLine(a)}</span>
+                {:else}
+                  {a.agent_type.replace('delivery-', '')}{a.model ? ` · ${a.model}` : ''}
+                {/if}
+              </td>
               <td><a href="#/workflow/{encodeURIComponent(a.workflow_id)}" title={a.workflow_title}>{a.workflow_id}</a></td>
               <td>{a.phase}</td>
               <td>{a.idle ? 'idle' : a.status}{a.verdict ? ` · ${a.verdict}` : ''}</td>
               <td>{a.tool_calls}</td>
               <td>{a.tokens_in + a.tokens_out > 0 ? formatTokens(a.tokens_in + a.tokens_out) : '–'}</td>
-              <td>{(void now, formatDuration(a.started_at, a.status === 'running' ? undefined : a.ended_at))}</td>
+              <td>{a.status === 'running' && !a.idle && a.last_tool ? `${a.last_tool} · ` : ''}{(void now, formatDuration(a.started_at, a.status === 'running' ? undefined : a.ended_at))}</td>
             </tr>
           {/each}
         </tbody>
@@ -110,4 +122,5 @@
   td a { color: #58a6ff; text-decoration: none; }
   td a:hover { text-decoration: underline; }
   .empty { font-size: 12px; color: #484f58; padding: 4px 14px 12px; }
+  .muted { font-size: 12px; color: #8b949e; padding: 4px 14px 12px; }
 </style>

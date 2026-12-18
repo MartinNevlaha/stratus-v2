@@ -1,6 +1,6 @@
 <script lang="ts">
   import { formatDuration, formatTokens, isAgentStale, relativeTime, workerStatusColor } from '$lib/ui'
-  import { DIFFICULTY_LABELS } from '$lib/flow'
+  import { agentRoleLine } from '$lib/flow'
   import AgentTranscript from './AgentTranscript.svelte'
   import type { WorkflowAgent } from '$lib/types'
 
@@ -16,18 +16,7 @@
   let color = $derived(workerStatusColor(stale ? 'stale' : agent.status === 'running' ? 'active' : agent.status))
   let name = $derived(agent.agent_type.replace('delivery-', '') || 'agent')
   let open = $state(false)
-  let roleLine = $derived(agent.role_label ? roleParts(agent).join(' · ') : '')
-
-  // "Implementácia · úloha 6 · náročná · sonnet/high"
-  function roleParts(a: WorkflowAgent): string[] {
-    const parts = [a.role_label ?? '']
-    if (a.final) parts.push('záverečná kontrola')
-    else if (a.tasks?.length === 1) parts.push(`úloha ${a.tasks[0]}`)
-    else if (a.tasks?.length) parts.push(`úlohy ${a.tasks.join(', ')}`)
-    if (a.difficulty) parts.push(DIFFICULTY_LABELS[a.difficulty])
-    if (a.model) parts.push(a.effort ? `${a.model}/${a.effort}` : a.model)
-    return parts
-  }
+  let roleLine = $derived(agentRoleLine(agent))
 </script>
 
 <div class="agent" class:failed={agent.status === 'failed'} class:stale>

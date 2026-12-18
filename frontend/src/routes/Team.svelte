@@ -6,6 +6,8 @@
   import CommsPeers from '../components/CommsPeers.svelte'
   import CommsFeed from '../components/CommsFeed.svelte'
   import RolesTable from '../components/RolesTable.svelte'
+  import SessionsCheck from '../components/SessionsCheck.svelte'
+  import UsageTable from '../components/UsageTable.svelte'
   import type { Peer, CommsMessage } from '$lib/types'
 
   let peers = $state<Peer[]>([])
@@ -50,6 +52,8 @@
 
 <div class="comms">
   <RolesTable />
+  <SessionsCheck />
+  <UsageTable />
   {#if error}<div class="error-banner" role="alert">{error}</div>{/if}
   {#if loading}
     <div class="loading">Loading…</div>

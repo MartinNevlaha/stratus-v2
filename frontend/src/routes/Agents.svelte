@@ -5,13 +5,15 @@
     assignSkills, createSkill, updateSkill, deleteSkill,
     listRules, createRule, updateRule, deleteRule
   } from '$lib/api'
+  import LiveSessions from '../components/LiveSessions.svelte'
+  import MissionControl from '../components/MissionControl.svelte'
   import type { AgentDef, SkillDef, AgentsResponse, SkillsResponse, RuleDef, RulesResponse } from '$lib/types'
 
   let agents = $state<AgentsResponse | null>(null)
   let skills = $state<SkillDef[]>([])
   let loading = $state(true)
   let error = $state<string | null>(null)
-  let activeView = $state<'agents' | 'skills' | 'rules'>('agents')
+  let activeView = $state<'live' | 'agents' | 'skills' | 'rules'>('live')
   let selectedAgent = $state<string | null>(null)
   let showCreateAgent = $state(false)
   let showCreateSkill = $state(false)
@@ -352,6 +354,9 @@
     {/if}
     <div class="toolbar">
       <div class="view-toggle">
+        <button class:active={activeView === 'live'} onclick={() => (activeView = 'live')}>
+          Živé
+        </button>
         <button class:active={activeView === 'agents'} onclick={() => (activeView = 'agents')}>
           Agents ({allAgentNames.length})
         </button>
@@ -363,7 +368,9 @@
         </button>
       </div>
       <div class="actions">
-        {#if activeView === 'agents'}
+        {#if activeView === 'live'}
+          <!-- nothing to create: the live view only shows what runs -->
+        {:else if activeView === 'agents'}
           <button class="btn-primary" onclick={() => (showAgentPicker = true)}>+ New Agent</button>
         {:else if activeView === 'skills'}
           <button class="btn-primary" onclick={() => (showSkillPicker = true)}>+ New Skill</button>
@@ -373,8 +380,14 @@
       </div>
     </div>
 
+    <!-- LIVE VIEW -->
+    <div data-view="live" hidden={activeView !== 'live'}>
+      <LiveSessions />
+      <MissionControl />
+    </div>
+
     <!-- AGENTS VIEW -->
-    <div hidden={activeView !== 'agents'}>
+    <div data-view="agents" hidden={activeView !== 'agents'}>
       <div class="agents-grid">
         {#each allAgentNames as name (name)}
           {@const ccAgent = getAgentDef(name)}

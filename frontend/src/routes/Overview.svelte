@@ -6,7 +6,6 @@
   import PhaseTimeline from '../components/PhaseTimeline.svelte'
   import WorkflowActivity from '../components/WorkflowActivity.svelte'
   import WorkflowDetail from '../components/WorkflowDetail.svelte'
-  import MissionControl from '../components/MissionControl.svelte'
   import FlowCard from '../components/FlowCard.svelte'
   import WaitCard from '../components/WaitCard.svelte'
   import type { WorkflowState, PastItem, Flow } from '$lib/types'
@@ -200,11 +199,6 @@
       {#each visibleDoneFlows as flow (flow.id)}
         <FlowCard {flow} collapsed />
       {/each}
-    {/if}
-
-    {#if activeWfs.length > 0}
-      <div class="section-title">Staré workflowy (len na čítanie)</div>
-      <MissionControl />
     {/if}
   {/if}
   {#if focusId}

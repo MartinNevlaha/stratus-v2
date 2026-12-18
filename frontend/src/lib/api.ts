@@ -38,6 +38,9 @@ import type {
   RolesResponse,
   RolesTable,
   RoleBlocks,
+  ClaudeSession,
+  SessionsCheckResponse,
+  UsageResponse,
 } from './types'
 
 const BASE = '/api'
@@ -144,6 +147,9 @@ export const getRoles = () => get<RolesResponse>('/roles')
 export const saveRoles = (scope: 'global' | 'project', table: RolesTable) =>
   put<RolesResponse>(`/roles?scope=${scope}`, table)
 export const getRoleBlocks = () => get<RoleBlocks>('/roles/blocks')
+export const listClaudeSessions = () => get<{ sessions: ClaudeSession[] }>('/claude-sessions')
+export const getSessionsCheck = () => get<SessionsCheckResponse>('/sessions/check')
+export const getUsage = (days = 30) => get<UsageResponse>('/usage', { days: String(days) })
 export const setTaskDifficulty = (flowId: string, index: number, difficulty: Difficulty) =>
   put<Flow>(`/flows/${encodeURIComponent(flowId)}/tasks/${index}/difficulty`, { difficulty })
 export const listWorkflows = () => get<WorkflowState[]>('/workflows')

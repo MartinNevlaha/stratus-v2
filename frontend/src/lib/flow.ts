@@ -1,4 +1,4 @@
-import type { Difficulty, Flow, FlowStepStatus, ReleaseKind } from './types'
+import type { Difficulty, Flow, FlowStepStatus, ReleaseKind, SessionCheck, WorkflowAgent } from './types'
 
 export const STEP_LABELS: Record<string, string> = {
   clarify: 'Ujasnenie',
@@ -12,6 +12,41 @@ export const DIFFICULTY_LABELS: Record<Difficulty, string> = {
   simple: 'jednoduchá',
   normal: 'bežná',
   hard: 'náročná',
+}
+
+// Slovak names of the roles, as the roles table shows them: the four agent roles and the
+// two sessions Stratus starts.
+export const ROLE_LABELS: Record<string, string> = {
+  plan: 'Návrh a plán',
+  diagnose: 'Diagnostika',
+  implement: 'Implementácia',
+  review: 'Kontrola',
+  lead: 'Vedenie',
+  coordinator: 'Koordinátor',
+}
+
+export function roleLabel(role: string): string {
+  return ROLE_LABELS[role] ?? role
+}
+
+// "Implementácia · úloha 6 · náročná · sonnet/high"; empty for an agent without a role.
+export function agentRoleLine(a: WorkflowAgent): string {
+  if (!a.role_label) return ''
+  const parts = [a.role_label]
+  if (a.final) parts.push('záverečná kontrola')
+  else if (a.tasks?.length === 1) parts.push(`úloha ${a.tasks[0]}`)
+  else if (a.tasks?.length) parts.push(`úlohy ${a.tasks.join(', ')}`)
+  if (a.difficulty) parts.push(DIFFICULTY_LABELS[a.difficulty])
+  if (a.model) parts.push(a.effort ? `${a.model}/${a.effort}` : a.model)
+  return parts.join(' · ')
+}
+
+const EFFORT_OVERRIDE = 'CLAUDE_CODE_EFFORT_LEVEL='
+
+// The effort a session runs with: its override variable when set, else the one it was launched with.
+export function sessionEffort(s: SessionCheck): string {
+  const override = s.overrides.find(o => o.startsWith(EFFORT_OVERRIDE))
+  return override ? override.slice(EFFORT_OVERRIDE.length) : s.launched_effort
 }
 
 // Labels of release.Kind.Label(), in the order the window lists the kinds.

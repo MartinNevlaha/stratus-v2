@@ -88,6 +88,8 @@ export interface WorkflowAgent {
   model?: string
   effort?: string
   raised?: string
+  // The Agent call of the main thread that ran the agent; set once its result arrived.
+  tool_use_id?: string
 }
 
 export interface TranscriptStep {
@@ -559,4 +561,62 @@ export interface RolesResponse {
 export interface RoleBlocks {
   days: number
   counts: Record<string, number>
+}
+
+// GET /api/claude-sessions: a Claude Code session and what it is doing now
+export interface ClaudeSession {
+  session_id: string
+  terminal_id: string
+  terminal_label?: string
+  state: 'working' | 'waiting' | 'idle' | 'failed' | 'ended'
+  role: string
+  model: string
+  tokens_in: number
+  tokens_out: number
+}
+
+// GET /api/sessions/check: a session compared with the roles table
+export interface SessionCheck {
+  session_id: string
+  terminal_label: string
+  role: string
+  model: string
+  expected_model: string
+  expected_effort: string
+  launched_effort: string
+  overrides: string[]
+  mismatch: string[]
+  tokens_in: number
+  tokens_out: number
+  outside_app: boolean
+}
+
+export interface SessionsCheckResponse {
+  sessions: SessionCheck[]
+  fast_mode_user: boolean
+}
+
+// GET /api/usage: token usage of the last days
+export interface AgentUsage {
+  flow_id: string
+  flow_title: string
+  role: string
+  difficulty: Difficulty | ''
+  model: string
+  count: number
+  tokens_in: number
+  tokens_out: number
+}
+
+export interface SessionUsage {
+  role: string
+  model: string
+  flow_id: string
+  tokens_in: number
+  tokens_out: number
+}
+
+export interface UsageResponse {
+  agents: AgentUsage[]
+  sessions: SessionUsage[]
 }
