@@ -56,7 +56,8 @@ func frontmatterLine(t *testing.T, content, key string) (string, bool) {
 	return "", false
 }
 
-// The embedded agents are the four role agents and Explore on Haiku: the delivery agents are gone.
+// The embedded agents are the four role agents, Explore on Haiku and koordinator, the agent
+// of a Koordinátor session: the delivery agents are gone.
 func TestEmbeddedAgents_AreTheRoleAgents(t *testing.T) {
 	entries, err := agentsFS.ReadDir("agents")
 	if err != nil {
@@ -67,8 +68,10 @@ func TestEmbeddedAgents_AreTheRoleAgents(t *testing.T) {
 		got = append(got, strings.TrimSuffix(e.Name(), ".md"))
 	}
 	slices.Sort(got)
-	if !slices.Equal(got, roleAgentNames) {
-		t.Fatalf("embedded agents = %v, want %v", got, roleAgentNames)
+	want := append([]string{"koordinator"}, roleAgentNames...)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("embedded agents = %v, want %v", got, want)
 	}
 
 	for _, name := range roleAgentNames {
@@ -150,6 +153,45 @@ func TestEmbeddedAgents_ReadOnlyAgentsGetReadOnlyStratusTools(t *testing.T) {
 		}
 		if !slices.Contains(agent.Tools, "mcp__stratus__retrieve") {
 			t.Errorf("%s lacks mcp__stratus__retrieve: %v", name, agent.Tools)
+		}
+	}
+}
+
+// koordinator is the main-thread agent of a Koordinátor session (claude --agent koordinator).
+// It sets no tools, model, effort or permission mode: the session gets them from its launch,
+// and the role agents it dispatches carry their own.
+func TestKoordinatorDefinition_Frontmatter(t *testing.T) {
+	data, err := agentsFS.ReadFile("agents/koordinator.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(data)
+	if v, _ := frontmatterLine(t, content, "name"); v != "koordinator" {
+		t.Errorf("name = %q, want koordinator", v)
+	}
+	if v, _ := frontmatterLine(t, content, "description"); v == "" {
+		t.Error("description is empty")
+	}
+	for _, key := range []string{"tools", "model", "effort", "permissionMode"} {
+		if v, found := frontmatterLine(t, content, key); found {
+			t.Errorf("%s = %q, want the key absent", key, v)
+		}
+	}
+	agent, err := agents.ParseAgentFile(filepath.Join("agents", "koordinator.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shout := range []string{"MUSÍŠ", "NIKDY", "MUST", "NEVER"} {
+		if strings.Contains(agent.Body, shout) {
+			t.Errorf("body shouts %q", shout)
+		}
+	}
+	if lines := strings.Count(agent.Body, "\n") + 1; lines > 60 {
+		t.Errorf("body has %d lines, want at most 60", lines)
+	}
+	for _, name := range []string{"subagent-driven-development", "implementacia", "kontrola", "navrh-a-plan", "diagnostika", "AskUserQuestion", "SendMessage"} {
+		if !strings.Contains(agent.Body, name) {
+			t.Errorf("body does not mention %s", name)
 		}
 	}
 }

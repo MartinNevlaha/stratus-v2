@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -146,5 +147,78 @@ func TestAgentGuard_DenyWithEmptyReasonBlocksWithText(t *testing.T) {
 
 	if got.Continue || got.Reason != agentGuardDownText {
 		t.Fatalf("decision = %+v, want a block with the fallback text", got)
+	}
+}
+
+// The verbatim reason of the brief, kept apart from the production constant on purpose.
+const wantCoordinatorDeny = "V relácii Koordinátora bežia len agenti rolí a Explore. Namiesto %s použi implementacia (úlohy), kontrola (kontroly), navrh-a-plan (plán) alebo diagnostika (príčina)."
+
+func TestAgentGuard_CoordinatorDeniesGeneralPurpose(t *testing.T) {
+	t.Setenv("STRATUS_ROLE", "coordinator")
+	t.Setenv("STRATUS_PORT", "1") // the denial audit must not reach a real server
+	var calls int32
+	srv := checkServer(t, 200, `{"allow":true}`, nil, &calls)
+
+	for subagent, shown := range map[string]string{
+		"general-purpose":           "general-purpose",
+		"":                          "general-purpose",
+		"delivery-code-reviewer":    "delivery-code-reviewer",
+		"superpowers:code-reviewer": "superpowers:code-reviewer",
+	} {
+		got := agentGuard(agentEvent("Agent", subagent), srv.URL, &http.Client{})
+		if got.Continue || got.Reason != fmt.Sprintf(wantCoordinatorDeny, shown) {
+			t.Errorf("subagent %q: decision = %+v, want a block naming %q", subagent, got, shown)
+		}
+	}
+	if got := agentGuard(agentEvent("Task", "general-purpose"), srv.URL, &http.Client{}); got.Continue {
+		t.Errorf("legacy Task tool: decision = %+v, want a block", got)
+	}
+	if calls != 0 {
+		t.Fatalf("%d requests, want none: the coordinator restriction needs no server", calls)
+	}
+}
+
+func TestAgentGuard_CoordinatorAllowsExploreWithoutCheck(t *testing.T) {
+	t.Setenv("STRATUS_ROLE", "coordinator")
+	var calls int32
+	srv := checkServer(t, 200, `{"allow":false,"reason":"x"}`, nil, &calls)
+
+	if got := agentGuard(agentEvent("Agent", "Explore"), srv.URL, &http.Client{}); !got.Continue {
+		t.Fatalf("decision = %+v, want allow", got)
+	}
+	if calls != 0 {
+		t.Fatalf("%d requests, want none for Explore", calls)
+	}
+}
+
+func TestAgentGuard_CoordinatorRoleAgentsStillGoThroughTheServerCheck(t *testing.T) {
+	t.Setenv("STRATUS_ROLE", "coordinator")
+	var calls int32
+	srv := checkServer(t, 200, `{"allow":true}`, nil, &calls)
+
+	for _, name := range []string{"implementacia", "kontrola", "navrh-a-plan", "diagnostika"} {
+		if got := agentGuard(agentEvent("Agent", name), srv.URL, &http.Client{}); !got.Continue {
+			t.Errorf("%s: decision = %+v, want allow", name, got)
+		}
+	}
+	if calls != 4 {
+		t.Fatalf("%d requests, want 4: every role agent is checked", calls)
+	}
+}
+
+func TestAgentGuard_LeadUnchanged(t *testing.T) {
+	var calls int32
+	srv := checkServer(t, 200, `{"allow":true}`, nil, &calls)
+
+	for _, role := range []string{"", "lead"} {
+		t.Setenv("STRATUS_ROLE", role)
+		for _, subagent := range []string{"general-purpose", "", "Explore"} {
+			if got := agentGuard(agentEvent("Agent", subagent), srv.URL, &http.Client{}); !got.Continue {
+				t.Errorf("STRATUS_ROLE=%q subagent %q: decision = %+v, want allow", role, subagent, got)
+			}
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("%d requests, want none", calls)
 	}
 }
