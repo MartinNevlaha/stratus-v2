@@ -308,14 +308,29 @@ func (t *Tracker) Nudge(id string) (reason string, ok bool, err error) {
 		return "", false, nil
 	}
 	at := t.stamp()
-	if reason, ok = f.Nudge(at); !ok {
+	// Ledger lines are often appended by a shell command no event reported; read the file
+	// again so a coordinator that has just finished is not reminded. A ledger that is gone
+	// means the work is wrapped up: no reminder.
+	seen := f.LedgerMTime
+	if err := t.followLedger(f, at); err != nil {
+		return "", false, fmt.Errorf("nudge coordinator: %w", err)
+	}
+	gone := false
+	if f.LedgerPath != "" {
+		_, statErr := t.stat(f.LedgerPath)
+		gone = errors.Is(statErr, fs.ErrNotExist)
+	}
+	if !gone {
+		reason, ok = f.Nudge(at)
+	}
+	if !ok && !gone && f.LedgerMTime == seen {
 		return "", false, nil
 	}
 	if err := t.save(f, at); err != nil {
 		return "", false, fmt.Errorf("nudge coordinator: %w", err)
 	}
 	t.publish(f, false)
-	return reason, true, nil
+	return reason, ok, nil
 }
 
 // CoordinatorExited forgets the coordinator tab of the running flow whose coordinator ran in

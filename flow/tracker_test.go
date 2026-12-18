@@ -1677,3 +1677,52 @@ func TestAttachCoordinatorSession_EndedAndUnknown(t *testing.T) {
 		t.Errorf("unknown flow: err = %v, want ErrNotFound", err)
 	}
 }
+
+// ledgerOnDisk rewrites the ledger the flow follows, as a shell append would: the tracker
+// is told nothing, only the file's content and mtime change.
+func ledgerOnDisk(t *testing.T, s *fakeStore, id, lines string) string {
+	t.Helper()
+	path := storedFlow(t, s, id).LedgerPath
+	if err := appendFile(path, lines); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestNudge_ReadsTheLedgerAgain(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+
+	done := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
+	ledgerOnDisk(t, s, done.ID, "Task 2: complete (commits b..c)\nTask 3: complete (commits c..d)\n")
+	if reason, ok, err := tr.Nudge(done.ID); err != nil || ok || reason != "" {
+		t.Errorf("ledger on disk is complete: Nudge = %q %v %v, want no nudge", reason, ok, err)
+	}
+	if st := storedFlow(t, s, done.ID); st.DoneTasks() != 3 || st.Coordinator.Nudges != 0 {
+		t.Errorf("stored: done %d, coordinator %+v, want the ledger read and no nudge counted", st.DoneTasks(), st.Coordinator)
+	}
+
+	partial := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
+	ledgerOnDisk(t, s, partial.ID, "Task 2: complete (commits b..c)\n")
+	reason, ok, err := tr.Nudge(partial.ID)
+	if err != nil || !ok || !strings.Contains(reason, "chýbajú úlohy 3.") {
+		t.Errorf("2 of 3 on disk: Nudge = %q %v %v, want a nudge naming task 3", reason, ok, err)
+	}
+}
+
+func TestNudge_GoneLedgerMeansNoNudge(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
+	if err := os.Remove(storedFlow(t, s, f.ID).LedgerPath); err != nil {
+		t.Fatal(err)
+	}
+	if reason, ok, err := tr.Nudge(f.ID); err != nil || ok || reason != "" {
+		t.Errorf("ledger removed: Nudge = %q %v %v, want no nudge", reason, ok, err)
+	}
+	if st := storedFlow(t, s, f.ID); st.Coordinator.Nudges != 0 {
+		t.Errorf("nudges = %d, want 0", st.Coordinator.Nudges)
+	}
+}
