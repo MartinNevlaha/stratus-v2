@@ -1,0 +1,94 @@
+// Reads reply texts aloud one after another through the AudioContext it is given.
+// The context is created in the user's click, so WebKit lets it play.
+
+import { speak } from '../api'
+
+// The microphone stays muted for this long after the last sound, so the room echo is not heard.
+const TAIL_MS = 300
+
+export interface Player {
+  say(text: string): void
+  stop(): void
+}
+
+export interface PlayerOpts {
+  onSpeaking(on: boolean): void
+}
+
+export function createPlayer(ctx: AudioContext, opts: PlayerOpts): Player {
+  let queue: string[] = []
+  let running = false
+  let speaking = false
+  let generation = 0
+  let tail: ReturnType<typeof setTimeout> | undefined
+  let current: { source: AudioBufferSourceNode; done: () => void } | undefined
+
+  const setSpeaking = (on: boolean) => {
+    if (speaking === on) return
+    speaking = on
+    opts.onSpeaking(on)
+  }
+
+  const play = (buffer: AudioBuffer) =>
+    new Promise<void>((resolve) => {
+      const source = ctx.createBufferSource()
+      source.buffer = buffer
+      source.connect(ctx.destination)
+      current = { source, done: resolve }
+      source.onended = () => resolve()
+      source.start()
+    })
+
+  const run = async () => {
+    running = true
+    const gen = generation
+    while (queue.length > 0 && gen === generation) {
+      const text = queue.shift() as string
+      let buffer: AudioBuffer
+      try {
+        buffer = await ctx.decodeAudioData(await speak(text))
+      } catch (e) {
+        console.warn('voice player: speech failed', e)
+        if (gen === generation) setSpeaking(false)
+        continue
+      }
+      if (gen !== generation) break
+      setSpeaking(true)
+      await play(buffer)
+      current = undefined
+    }
+    if (gen !== generation) return
+    running = false
+    if (speaking) {
+      tail = setTimeout(() => {
+        tail = undefined
+        setSpeaking(false)
+      }, TAIL_MS)
+    }
+  }
+
+  return {
+    say(text) {
+      clearTimeout(tail)
+      tail = undefined
+      queue.push(text)
+      // The microphone is muted from the moment a text is queued, not once its audio arrives.
+      setSpeaking(true)
+      if (!running) void run()
+    },
+    stop() {
+      generation++
+      queue = []
+      running = false
+      clearTimeout(tail)
+      tail = undefined
+      if (current) {
+        current.source.onended = null
+        current.source.stop()
+        current.done()
+        current = undefined
+      }
+      setSpeaking(false)
+    },
+  }
+}
