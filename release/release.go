@@ -4,6 +4,7 @@
 package release
 
 import (
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -199,17 +200,30 @@ func joinDir(base, target string) string {
 }
 
 // resolveDir is the directory a cd or git -C target names from base, and whether it is
-// known: a leading $PWD or $HOME (also ${PWD}, ${HOME}) is read as base or ~, and any other
-// expansion leaves the directory unknown.
+// known: a leading $PWD or $HOME (also ${PWD}, ${HOME}) is read as base or ~, and a leading
+// $STRATUS_PROJECT_ROOT or $CLAUDE_PROJECT_DIR as its value in this process's environment
+// when that is an absolute path. Any other expansion, or one of those two unset, leaves the
+// directory unknown.
 func resolveDir(base, target string) (string, bool) {
-	for _, v := range [...]struct{ name, dir string }{{"PWD", base}, {"HOME", "~"}} {
+	for _, v := range [...]struct{ name, dir string }{
+		{"PWD", base}, {"HOME", "~"},
+		{"STRATUS_PROJECT_ROOT", absEnv("STRATUS_PROJECT_ROOT")}, {"CLAUDE_PROJECT_DIR", absEnv("CLAUDE_PROJECT_DIR")},
+	} {
 		for _, ref := range []string{"$" + v.name, "${" + v.name + "}"} {
-			if rest, ok := strings.CutPrefix(target, ref); ok && (rest == "" || rest[0] == '/') {
+			if rest, ok := strings.CutPrefix(target, ref); ok && (rest == "" || rest[0] == '/') && v.dir != "" {
 				return path.Join(v.dir, "."+rest), !strings.ContainsAny(rest, "$`")
 			}
 		}
 	}
 	return joinDir(base, target), !strings.ContainsAny(target, "$`")
+}
+
+// absEnv is the environment variable's value when it is an absolute path, else "".
+func absEnv(name string) string {
+	if v := os.Getenv(name); path.IsAbs(v) {
+		return v
+	}
+	return ""
 }
 
 // commandOptions are git options that make git run a command the caller chooses.

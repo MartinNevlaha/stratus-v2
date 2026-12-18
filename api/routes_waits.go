@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
@@ -152,6 +154,7 @@ func (s *Server) handleOpenPermission(w http.ResponseWriter, r *http.Request) {
 		ToolName   string `json:"tool_name"`
 		Detail     string `json:"detail"`  // the start of the command, shown on the card
 		Command    string `json:"command"` // the full Bash command
+		Cwd        string `json:"cwd"`     // where the command runs
 	}
 	if err := decodeBody(r, &in); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
@@ -168,7 +171,7 @@ func (s *Server) handleOpenPermission(w http.ResponseWriter, r *http.Request) {
 	wait := s.waits.OpenPermission(in.SessionID, in.AgentID, in.TerminalID, in.ToolName, in.Detail)
 	f := s.annotateWithFlow(wait.ID, in.SessionID)
 	if in.ToolName == "Bash" {
-		if kinds := release.DetectAll(in.Command, hooks.BranchResolver(s.projectRoot), s.deployCommands()); len(kinds) > 0 {
+		if kinds := release.DetectAll(in.Command, hooks.BranchResolver(s.commandDir(in.Cwd)), s.deployCommands()); len(kinds) > 0 {
 			var kind release.Kind
 			if pending := pendingKinds(f, kinds); len(pending) > 0 {
 				kind = pending[0]
@@ -178,6 +181,21 @@ func (s *Server) handleOpenPermission(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusCreated)
 	json200(w, map[string]any{"id": wait.ID})
+}
+
+// commandDir is where a permission request's command runs, for judging its branches: the
+// session's cwd when it is an absolute path at or inside the project root (a coordinator's
+// worktree under .stratus/worktrees), else the project root. The server reads git files
+// there, so it takes no other path from the request.
+func (s *Server) commandDir(cwd string) string {
+	if !filepath.IsAbs(cwd) {
+		return s.projectRoot
+	}
+	rel, err := filepath.Rel(s.projectRoot, cwd)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return s.projectRoot
+	}
+	return filepath.Clean(cwd)
 }
 
 // GET /api/waits/{id}/await blocks while the dashboard may answer: up to

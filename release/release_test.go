@@ -248,6 +248,53 @@ func TestDetectAll_SubshellAndCdDash(t *testing.T) {
 	}
 }
 
+func TestDetectAll_ProjectRootVariableCd(t *testing.T) {
+	hasMergeMain := func(cmd string, branchOf BranchOf) bool {
+		for _, k := range DetectAll(cmd, branchOf, nil) {
+			if k == MergeMain {
+				return true
+			}
+		}
+		return false
+	}
+	// The coordinator runs in its worktree on flow/f1; /src/shop is the project root.
+	inWorktree := at(map[string]string{".": "flow/f1", "/src/shop": "main", "/src/shop/web": "main", "/src/wt": "flow/f1"})
+	commands := []string{
+		`cd "$STRATUS_PROJECT_ROOT" && git merge flow/f1`,
+		`cd ${STRATUS_PROJECT_ROOT} && git merge flow/f1`,
+		`cd "${STRATUS_PROJECT_ROOT}/web" && git merge flow/f1`,
+		`git -C "$STRATUS_PROJECT_ROOT" merge flow/f1`,
+		`cd "$CLAUDE_PROJECT_DIR" && git merge flow/f1`,
+		`git -C ${CLAUDE_PROJECT_DIR} merge flow/f1`,
+	}
+
+	t.Setenv("STRATUS_PROJECT_ROOT", "/src/shop")
+	t.Setenv("CLAUDE_PROJECT_DIR", "/src/shop")
+	for _, cmd := range commands {
+		if !hasMergeMain(cmd, inWorktree) {
+			t.Errorf("root on main: DetectAll(%q) has no merge-main", cmd)
+		}
+	}
+	t.Setenv("CLAUDE_PROJECT_DIR", "/src/wt")
+	if hasMergeMain(`cd "$CLAUDE_PROJECT_DIR" && git merge x`, inWorktree) {
+		t.Errorf("CLAUDE_PROJECT_DIR is the worktree: a merge there is not merge-main")
+	}
+
+	// Unset, or not an absolute path: an unknown cd, judged by the unsure rule.
+	for _, value := range []string{"", "relative/dir"} {
+		t.Setenv("STRATUS_PROJECT_ROOT", value)
+		t.Setenv("CLAUDE_PROJECT_DIR", value)
+		for _, cmd := range commands {
+			if hasMergeMain(cmd, inWorktree) {
+				t.Errorf("variables %q, cwd on flow/f1: DetectAll(%q) has merge-main, want none", value, cmd)
+			}
+			if !hasMergeMain(cmd, at(map[string]string{".": "main"})) {
+				t.Errorf("variables %q, cwd on main: DetectAll(%q) has no merge-main", value, cmd)
+			}
+		}
+	}
+}
+
 func TestDetect_TimeWithOptions(t *testing.T) {
 	for _, cmd := range []string{"time -p git push", "time -p -- git push"} {
 		if kind, _ := Detect(cmd, on("feature"), nil); kind != Push {

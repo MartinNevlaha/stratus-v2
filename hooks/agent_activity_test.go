@@ -464,7 +464,7 @@ func TestAgentActivity_PermissionRequestOpensWait(t *testing.T) {
 
 	d := AgentActivity(HookEvent{
 		HookEventName: "PermissionRequest", SessionID: "s1", AgentID: "a1", ToolName: "Bash",
-		ToolInput: map[string]any{"command": "rm -rf build"},
+		Cwd: "/p/shop/.stratus/worktrees/f1", ToolInput: map[string]any{"command": "rm -rf build"},
 	})
 
 	if !d.Continue || d.PreToolUse != nil {
@@ -477,6 +477,9 @@ func TestAgentActivity_PermissionRequestOpensWait(t *testing.T) {
 	if b["session_id"] != "s1" || b["agent_id"] != "a1" || b["terminal_id"] != "lead-1" ||
 		b["tool_name"] != "Bash" || b["detail"] != "rm -rf build" || b["command"] != "rm -rf build" {
 		t.Errorf("body = %v", b)
+	}
+	if b["cwd"] != "/p/shop/.stratus/worktrees/f1" {
+		t.Errorf("cwd = %v, want the session's cwd, where the server judges the command's branches", b["cwd"])
 	}
 }
 

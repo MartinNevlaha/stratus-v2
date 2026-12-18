@@ -460,6 +460,54 @@ func TestPermissionWait_GetsReleaseKind(t *testing.T) {
 	}
 }
 
+// gitOrFail runs git in dir and fails the test on error.
+func gitOrFail(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if _, err := runGit(dir, args...); err != nil {
+		t.Fatalf("in %s: %v", dir, err)
+	}
+}
+
+func TestOpenPermission_ResolvesBranchesInSessionCwd(t *testing.T) {
+	t.Setenv("STRATUS_PROJECT_ROOT", "")
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
+	s, h := releaseTestServer(t)
+	// The project root is on main; a coordinator's linked worktree inside it is on flow/f1.
+	root := s.projectRoot
+	gitOrFail(t, root, "init", "-q", "-b", "main")
+	gitOrFail(t, root, "-c", "user.email=t@example.com", "-c", "user.name=Test", "-c", "commit.gpgsign=false",
+		"commit", "-q", "--allow-empty", "-m", "init")
+	worktree := filepath.Join(root, ".stratus", "worktrees", "f1")
+	gitOrFail(t, root, "worktree", "add", "-q", "-b", "flow/f1", worktree)
+	if err := os.MkdirAll(filepath.Join(worktree, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	gitOrFail(t, outside, "init", "-q", "-b", "feature")
+
+	for _, c := range []struct{ name, cwd, want string }{
+		{"the coordinator's worktree", worktree, ""},
+		{"a subdirectory of the worktree", filepath.Join(worktree, "web"), ""},
+		{"the project root", root, "merge-main"},
+		{"a repository outside the root", outside, "merge-main"},
+		{"a path that climbs out of the root", worktree + "/../../../..", "merge-main"},
+		{"a relative path", ".stratus/worktrees/f1", "merge-main"},
+		{"no cwd", "", "merge-main"},
+	} {
+		body, _ := json.Marshal(map[string]string{"session_id": "s1", "tool_name": "Bash",
+			"detail": "git merge feature", "command": "git merge feature", "cwd": c.cwd})
+		w := doWait(h, "POST", "/api/waits/permissions", string(body))
+		var out struct{ ID string }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusCreated {
+			t.Fatalf("%s: open permission = %d %s", c.name, w.Code, w.Body.String())
+		}
+		got, _ := s.waits.Get(out.ID)
+		if kinds := strings.Join(got.ReleaseKinds, ","); got.ReleaseKind != c.want || kinds != c.want {
+			t.Errorf("%s (cwd %q): release kind = %q, kinds = %q; want %q", c.name, c.cwd, got.ReleaseKind, kinds, c.want)
+		}
+	}
+}
+
 func TestPermissionWait_DetectsKindPastTheSummaryCut(t *testing.T) {
 	s, h := releaseTestServer(t)
 	command := strings.Repeat("echo krok; ", 26) + "git push origin feature"
