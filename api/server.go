@@ -395,6 +395,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/config/questions", s.handlePutQuestionsConfig)
 	mux.HandleFunc("GET /api/config/release", s.handleGetReleaseConfig)
 	mux.HandleFunc("PUT /api/config/release", s.handlePutReleaseConfig)
+	mux.HandleFunc("GET /api/config/worktree", s.handleGetWorktreeConfig)
+	mux.HandleFunc("PUT /api/config/worktree", s.handlePutWorktreeConfig)
 
 	// LLM config, status, usage, and connectivity test
 	mux.HandleFunc("GET /api/llm/config", s.handleGetLLMConfig)

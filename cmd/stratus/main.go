@@ -98,6 +98,8 @@ func main() {
 		cmdIngest()
 	case "pty-host":
 		cmdPtyHost()
+	case "coordinator-run":
+		cmdCoordinatorRun()
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
 		printUsage()
@@ -122,7 +124,9 @@ Commands:
   port        Print the configured API port (reads .stratus.json / STRATUS_PORT env)
   onboard     Auto-generate project documentation wiki pages
   ingest      Ingest a PDF/URL/YouTube/markdown/text source into the wiki
-              Flags: --tags a,b,c --title "..." --no-synth --skip-links`)
+              Flags: --tags a,b,c --title "..." --no-synth --skip-links
+  coordinator-run  Prepare a flow's worktree, then start claude in it
+              Usage: coordinator-run --flow <id> -- <claude argv...>`)
 }
 
 // llmAutodocEnricher calls an LLM to rewrite the base autodoc markdown into a

@@ -171,6 +171,8 @@ type Config struct {
 	Questions QuestionsConfig `json:"questions"`
 	// Release configures rule 3: which commands deploy the project.
 	Release ReleaseConfig `json:"release"`
+	// Worktree configures the dependency setup of a flow's worktree.
+	Worktree WorktreeConfig `json:"worktree"`
 }
 
 // Bounds of ReleaseConfig.DeployCommands.
@@ -198,6 +200,36 @@ func ValidateReleaseConfig(r ReleaseConfig) error {
 		}
 		if n := utf8.RuneCountInString(strings.TrimSpace(c)); n < 1 || n > MaxDeployCommandRunes {
 			return fmt.Errorf("deploy_commands[%d] must be 1 to %d characters, got %d", i, MaxDeployCommandRunes, n)
+		}
+	}
+	return nil
+}
+
+// Bounds of WorktreeConfig.SetupCommands.
+const (
+	MaxSetupCommands     = 10
+	MaxSetupCommandRunes = 300
+)
+
+// WorktreeConfig configures how a flow's worktree is prepared.
+type WorktreeConfig struct {
+	// SetupCommands run in the worktree root after it is created, in place of the detected
+	// dependency installs. Default none: Stratus detects them from lock files.
+	SetupCommands []string `json:"setup_commands"`
+}
+
+// ValidateWorktreeConfig rejects more than 10 setup commands, an entry with a line break, and
+// an entry that is empty or longer than 300 characters after trimming.
+func ValidateWorktreeConfig(w WorktreeConfig) error {
+	if len(w.SetupCommands) > MaxSetupCommands {
+		return fmt.Errorf("setup_commands may list at most %d commands, got %d", MaxSetupCommands, len(w.SetupCommands))
+	}
+	for i, c := range w.SetupCommands {
+		if strings.ContainsAny(c, "\r\n") {
+			return fmt.Errorf("setup_commands[%d] must be a single line", i)
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(c)); n < 1 || n > MaxSetupCommandRunes {
+			return fmt.Errorf("setup_commands[%d] must be 1 to %d characters, got %d", i, MaxSetupCommandRunes, n)
 		}
 	}
 	return nil
