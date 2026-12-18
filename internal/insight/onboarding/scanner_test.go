@@ -25,7 +25,7 @@ func TestScanProject_GoProject(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "main.go"), "package main\n\nfunc main() {}\n")
 	writeFile(t, filepath.Join(dir, "handler.go"), "package main\n\nfunc handle() {}\n")
 
-	profile, err := ScanProject(dir, "standard")
+	profile, err := ScanProject(dir, "standard", 0)
 	if err != nil {
 		t.Fatalf("ScanProject: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestScanProject_MultiLanguage(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "app.ts"), "const x: number = 1;\n")
 	writeFile(t, filepath.Join(dir, "script.py"), "def main():\n    pass\n")
 
-	profile, err := ScanProject(dir, "standard")
+	profile, err := ScanProject(dir, "standard", 0)
 	if err != nil {
 		t.Fatalf("ScanProject: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestScanProject_SkipsSecrets(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "server.key"), "-----BEGIN PRIVATE KEY-----\n")
 	writeFile(t, filepath.Join(dir, "id_rsa"), "-----BEGIN RSA PRIVATE KEY-----\n")
 
-	profile, err := ScanProject(dir, "standard")
+	profile, err := ScanProject(dir, "standard", 0)
 	if err != nil {
 		t.Fatalf("ScanProject: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestScanProject_DepthLimitsTree(t *testing.T) {
 	deepPath := filepath.Join(dir, "l1", "l2", "l3", "l4", "l5", "l6")
 	writeFile(t, filepath.Join(deepPath, "deep.go"), "package deep\n")
 
-	shallowProfile, err := ScanProject(dir, "shallow")
+	shallowProfile, err := ScanProject(dir, "shallow", 0)
 	if err != nil {
 		t.Fatalf("ScanProject shallow: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestScanProject_DepthLimitsTree(t *testing.T) {
 	}
 
 	// With depth "deep" (limit 5), l5 should appear but not l6
-	deepProfile, err := ScanProject(dir, "deep")
+	deepProfile, err := ScanProject(dir, "deep", 0)
 	if err != nil {
 		t.Fatalf("ScanProject deep: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestScanProject_NoGitRepo(t *testing.T) {
 	// No .git directory — not a git repo
 	writeFile(t, filepath.Join(dir, "main.go"), "package main\n\nfunc main() {}\n")
 
-	profile, err := ScanProject(dir, "standard")
+	profile, err := ScanProject(dir, "standard", 0)
 	if err != nil {
 		t.Fatalf("ScanProject: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestScanProject_ConfigFileCap(t *testing.T) {
 	largContent := strings.Repeat("// comment line\n", 300) // ~5100 bytes
 	writeFile(t, filepath.Join(dir, "go.mod"), largContent)
 
-	profile, err := ScanProject(dir, "standard")
+	profile, err := ScanProject(dir, "standard", 0)
 	if err != nil {
 		t.Fatalf("ScanProject: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestScanProject_ReadmeTruncation(t *testing.T) {
 	longReadme := strings.Repeat("A", 3000)
 	writeFile(t, filepath.Join(dir, "README.md"), longReadme)
 
-	profile, err := ScanProject(dir, "standard")
+	profile, err := ScanProject(dir, "standard", 0)
 	if err != nil {
 		t.Fatalf("ScanProject: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestScanProject_DetectedPatterns(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "cmd", "main.go"), "package main\n\nfunc main() {}\n")
 	writeFile(t, filepath.Join(dir, "Dockerfile"), "FROM ubuntu:22.04\n")
 
-	profile, err := ScanProject(dir, "standard")
+	profile, err := ScanProject(dir, "standard", 0)
 	if err != nil {
 		t.Fatalf("ScanProject: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestScanProject_CIProvider(t *testing.T) {
 	// Create .github/workflows/ci.yml
 	writeFile(t, filepath.Join(dir, ".github", "workflows", "ci.yml"), "name: CI\non: push\n")
 
-	profile, err := ScanProject(dir, "standard")
+	profile, err := ScanProject(dir, "standard", 0)
 	if err != nil {
 		t.Fatalf("ScanProject: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestScanProject_TestStructure(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "main_test.go"), "package main\n\nfunc TestFoo(t *testing.T) {}\n")
 	writeFile(t, filepath.Join(dir, "handler_test.go"), "package main\n\nfunc TestBar(t *testing.T) {}\n")
 
-	profile, err := ScanProject(dir, "standard")
+	profile, err := ScanProject(dir, "standard", 0)
 	if err != nil {
 		t.Fatalf("ScanProject: %v", err)
 	}
@@ -309,7 +309,7 @@ func TestScanProject_SkipsNodeModules(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "node_modules", "lodash", "index.js"), "module.exports = {};\n")
 	writeFile(t, filepath.Join(dir, "src", "app.ts"), "const x = 1;\n")
 
-	profile, err := ScanProject(dir, "standard")
+	profile, err := ScanProject(dir, "standard", 0)
 	if err != nil {
 		t.Fatalf("ScanProject: %v", err)
 	}
@@ -319,5 +319,33 @@ func TestScanProject_SkipsNodeModules(t *testing.T) {
 		if lang.Language == "JavaScript" {
 			t.Errorf("found JavaScript (from node_modules) which should be skipped")
 		}
+	}
+}
+
+func TestScanProject_ContextTokensWidenCaps(t *testing.T) {
+	dir := t.TempDir()
+	readme := strings.Repeat("A", 10000)
+	gomod := strings.Repeat("// comment line\n", 640) // 10 240 bytes
+	writeFile(t, filepath.Join(dir, "README.md"), readme)
+	writeFile(t, filepath.Join(dir, "go.mod"), gomod)
+
+	profile, err := ScanProject(dir, "standard", 1048576)
+	if err != nil {
+		t.Fatalf("ScanProject: %v", err)
+	}
+	if profile.ReadmeContent != readme {
+		t.Errorf("ReadmeContent length = %d, want the whole README (%d)", len(profile.ReadmeContent), len(readme))
+	}
+	found := false
+	for _, cf := range profile.ConfigFiles {
+		if strings.HasSuffix(cf.Path, "go.mod") {
+			found = true
+			if cf.Content != gomod {
+				t.Errorf("go.mod content length = %d, want the whole file (%d)", len(cf.Content), len(gomod))
+			}
+		}
+	}
+	if !found {
+		t.Error("ConfigFiles missing go.mod")
 	}
 }

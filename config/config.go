@@ -77,6 +77,9 @@ type LLMConfig struct {
 	Effort               string  `json:"effort,omitempty"`
 	Concurrency          int     `json:"concurrency,omitempty"`
 	MinRequestIntervalMs int     `json:"min_request_interval_ms,omitempty"`
+	// ContextTokens is the model's context window in tokens; 0 means unknown.
+	// The wiki and onboarding input limits grow with it above 32768.
+	ContextTokens int `json:"context_tokens,omitempty"`
 }
 
 // LearnConfig configures the workflow `learn → complete` pipeline.

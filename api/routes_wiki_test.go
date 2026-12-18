@@ -640,7 +640,7 @@ func TestHandleWikiQuery_NoLLM_Returns503(t *testing.T) {
 	defer database.Close()
 
 	// The wiki runtime is on but no LLM is configured.
-	host := wikihost.New(database, config.WikiConfig{Enabled: true}, nil, t.TempDir())
+	host := wikihost.New(database, config.WikiConfig{Enabled: true}, nil, t.TempDir(), 0)
 	server := &Server{db: database, wiki: host}
 
 	bodyBytes, _ := json.Marshal(map[string]any{"query": "What is the architecture?"})
@@ -681,7 +681,7 @@ func TestHandleWikiQuery_CallsWikiHost(t *testing.T) {
 	if err := database.SaveWikiPage(page); err != nil {
 		t.Fatalf("SaveWikiPage: %v", err)
 	}
-	host := wikihost.New(database, config.WikiConfig{Enabled: true}, fakeWikiLLM{answer: "On Rottnest Island."}, t.TempDir())
+	host := wikihost.New(database, config.WikiConfig{Enabled: true}, fakeWikiLLM{answer: "On Rottnest Island."}, t.TempDir(), 0)
 	server := &Server{db: database, wiki: host}
 
 	bodyBytes, _ := json.Marshal(map[string]any{"query": "quokka", "max_sources": 5})

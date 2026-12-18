@@ -60,7 +60,7 @@ func stopWithin(t *testing.T, h *Host, d time.Duration) {
 }
 
 func TestHost_WithoutLLM_ReturnsErrNoLLM(t *testing.T) {
-	h := New(setupTestDB(t), testWikiCfg(), nil, t.TempDir())
+	h := New(setupTestDB(t), testWikiCfg(), nil, t.TempDir(), 0)
 	ctx := context.Background()
 
 	if _, err := h.SynthesizeWikiAnswer(ctx, "q", 5, false); !errors.Is(err, ErrNoLLM) {
@@ -84,7 +84,7 @@ func TestHost_SynthesizeWikiAnswer_UsesWikiPages(t *testing.T) {
 		t.Fatalf("SaveWikiPage: %v", err)
 	}
 	client := &fakeClient{answer: "Rottnest Island [concept:" + page.ID + "]"}
-	h := New(database, testWikiCfg(), client, t.TempDir())
+	h := New(database, testWikiCfg(), client, t.TempDir(), 0)
 
 	res, err := h.SynthesizeWikiAnswer(context.Background(), "quokka", 5, false)
 	if err != nil {
@@ -145,7 +145,7 @@ func TestHost_RunMaintenanceCycle_IngestsThenScoresPages(t *testing.T) {
 	if err := database.SaveWikiPage(page); err != nil {
 		t.Fatalf("SaveWikiPage: %v", err)
 	}
-	h := New(database, testWikiCfg(), &fakeClient{}, t.TempDir())
+	h := New(database, testWikiCfg(), &fakeClient{}, t.TempDir(), 0)
 
 	h.runMaintenanceCycle(context.Background())
 
@@ -162,7 +162,7 @@ func TestHost_StartStop_WithoutLLM_RunsOnlyTheStalenessCheck(t *testing.T) {
 	dir := t.TempDir()
 	sha := initGitRepo(t, dir)
 	database := setupTestDB(t)
-	h := New(database, testWikiCfg(), nil, dir)
+	h := New(database, testWikiCfg(), nil, dir, 0)
 
 	h.Start(context.Background())
 	// The check runs in the background: wait for its baseline before Stop
@@ -189,19 +189,19 @@ func TestHost_StartStop_WithLLM_StopsEveryGoroutine(t *testing.T) {
 	cfg.ClusterIntervalMinutes = 10
 	cfg.VaultPath = t.TempDir()
 	cfg.InboxWatcherEnabled = true
-	h := New(setupTestDB(t), cfg, &fakeClient{}, t.TempDir())
+	h := New(setupTestDB(t), cfg, &fakeClient{}, t.TempDir(), 0)
 
 	h.Start(context.Background())
 	stopWithin(t, h, 10*time.Second)
 }
 
 func TestHost_Stop_WithoutStart_IsSafe(t *testing.T) {
-	h := New(setupTestDB(t), testWikiCfg(), nil, t.TempDir())
+	h := New(setupTestDB(t), testWikiCfg(), nil, t.TempDir(), 0)
 	stopWithin(t, h, time.Second)
 }
 
 func TestHost_Stop_CalledTwice_IsSafe(t *testing.T) {
-	h := New(setupTestDB(t), testWikiCfg(), &fakeClient{}, t.TempDir())
+	h := New(setupTestDB(t), testWikiCfg(), &fakeClient{}, t.TempDir(), 0)
 	h.Start(context.Background())
 	stopWithin(t, h, 10*time.Second)
 	stopWithin(t, h, time.Second)
@@ -222,7 +222,7 @@ func seedStalePage(t *testing.T, database *db.DB) *db.WikiPage {
 func TestHost_RunMaintenanceCycle_WithoutLLM_RunsMaintenanceOnly(t *testing.T) {
 	database := setupTestDB(t)
 	page := seedStalePage(t, database)
-	h := New(database, testWikiCfg(), nil, t.TempDir())
+	h := New(database, testWikiCfg(), nil, t.TempDir(), 0)
 
 	h.runMaintenanceCycle(context.Background())
 
@@ -245,7 +245,7 @@ func TestHost_RunMaintenanceCycle_WithoutLLM_RunsMaintenanceOnly(t *testing.T) {
 func TestHost_Start_WithoutLLM_RunsHourlyMaintenance(t *testing.T) {
 	database := setupTestDB(t)
 	page := seedStalePage(t, database)
-	h := New(database, testWikiCfg(), nil, t.TempDir())
+	h := New(database, testWikiCfg(), nil, t.TempDir(), 0)
 	h.maintenanceEvery = 20 * time.Millisecond
 
 	h.Start(context.Background())
@@ -263,4 +263,56 @@ func TestHost_Start_WithoutLLM_RunsHourlyMaintenance(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("maintenance did not run after Start without an LLM")
+}
+
+func TestHost_ContextTokens_WidenWikiAnswerSources(t *testing.T) {
+	database := setupTestDB(t)
+	long := "## Detail\n" + strings.Repeat("quokka facts ", 4000) // ~52 000 chars
+	page := &db.WikiPage{PageType: "concept", Title: "Quokka", Status: "published", Content: long}
+	if err := database.SaveWikiPage(page); err != nil {
+		t.Fatalf("SaveWikiPage: %v", err)
+	}
+	for _, tc := range []struct {
+		window   int
+		wantFull bool
+	}{{0, false}, {1048576, true}} {
+		client := &fakeClient{answer: "ok"}
+		h := New(database, testWikiCfg(), client, t.TempDir(), tc.window)
+		if _, err := h.SynthesizeWikiAnswer(context.Background(), "quokka", 5, false); err != nil {
+			t.Fatalf("window %d: SynthesizeWikiAnswer: %v", tc.window, err)
+		}
+		prompt := client.requests[0].Messages[0].Content
+		if got := strings.Contains(prompt, long); got != tc.wantFull {
+			t.Errorf("window %d: prompt carries the whole page = %v, want %v (prompt %d chars)", tc.window, got, tc.wantFull, len(prompt))
+		}
+	}
+}
+
+func TestHost_ContextTokens_WidenClusterSources(t *testing.T) {
+	body := strings.Repeat("rottnest ", 2500) // ~22 500 chars per raw page
+	for _, tc := range []struct {
+		window  int
+		minSize int
+		maxSize int
+	}{{0, 0, 16500}, {1048576, 5 * len(body), 1 << 30}} {
+		database := setupTestDB(t)
+		for i := 0; i < 5; i++ {
+			p := &db.WikiPage{PageType: "raw", Title: "raw " + string(rune('a'+i)), Status: "published", Tags: []string{"island"}, Content: body}
+			if err := database.SaveWikiPage(p); err != nil {
+				t.Fatalf("SaveWikiPage: %v", err)
+			}
+		}
+		client := &fakeClient{answer: "# Island\n\nSynthesis."}
+		h := New(database, testWikiCfg(), client, t.TempDir(), tc.window)
+		if _, err := h.RunClusterSynthesis(context.Background()); err != nil {
+			t.Fatalf("window %d: RunClusterSynthesis: %v", tc.window, err)
+		}
+		if len(client.requests) == 0 {
+			t.Fatalf("window %d: cluster synthesis sent no LLM request", tc.window)
+		}
+		n := len(client.requests[0].Messages[0].Content)
+		if n < tc.minSize || n > tc.maxSize {
+			t.Errorf("window %d: cluster prompt = %d chars, want %d..%d", tc.window, n, tc.minSize, tc.maxSize)
+		}
+	}
 }

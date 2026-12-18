@@ -73,18 +73,21 @@ type Host struct {
 }
 
 // New builds the wiki subsystems. client may be nil: the Host then runs only
-// the startup staleness check and its LLM calls return ErrNoLLM.
-func New(database *db.DB, cfg config.WikiConfig, client llm.Client, projectRoot string) *Host {
+// the startup staleness check and its LLM calls return ErrNoLLM. contextTokens
+// is the model context window (llm.context_tokens; 0 = unknown): the text fed
+// to answers, link suggestions and cluster topics grows with it.
+func New(database *db.DB, cfg config.WikiConfig, client llm.Client, projectRoot string, contextTokens int) *Host {
 	h := &Host{database: database, cfg: cfg, client: client, projectRoot: projectRoot, maintenanceEvery: maintenanceInterval}
 
 	store := wiki_engine.NewDBWikiStore(database)
 	cfgFn := func() config.WikiConfig { return h.cfg }
 	// A nil llm.Client converts to a nil wiki_engine.LLMClient.
 	h.engine = wiki_engine.NewWikiEngine(store, client, cfgFn)
-	h.synth = wiki_engine.NewSynthesizer(store, client)
-	suggester := wiki_engine.NewLinkSuggester(store, client)
+	h.synth = wiki_engine.NewSynthesizer(store, client).WithContextTokens(contextTokens)
+	suggester := wiki_engine.NewLinkSuggester(store, client).WithContextTokens(contextTokens)
 	h.cluster = wiki_engine.NewClusterSynthesizer(store, client, wiki_engine.ClusterConfig{
-		MinSources: cfg.ClusterMinSources,
+		MinSources:      cfg.ClusterMinSources,
+		MaxContextChars: llm.ScaleToContext(wiki_engine.DefaultClusterContextChars, contextTokens),
 	})
 	h.ingester = ingest.New(store, h.engine, cfgFn, suggester)
 	return h

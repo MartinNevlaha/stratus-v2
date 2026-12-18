@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 )
 
 // LanguageStat holds statistics for a single programming language.
@@ -117,6 +119,8 @@ var scanSkipDirs = map[string]bool{
 	"obj":          true,
 }
 
+// The caps below hold at a model context window of llm.BaseContextTokens or
+// less; ScanProject grows them with a larger window.
 const (
 	configFileCap = 4 * 1024 // 4KB
 	readmeCap     = 2000     // 2000 characters
@@ -124,7 +128,9 @@ const (
 
 // ScanProject scans the project at rootPath and returns a ProjectProfile.
 // depth controls how deep the directory tree is rendered: "shallow" (3), "standard" (4), "deep" (5).
-func ScanProject(rootPath string, depth string) (*ProjectProfile, error) {
+// contextTokens is the model context window (0 = unknown): the README and
+// config file excerpts grow with it (see llm.ScaleToContext).
+func ScanProject(rootPath string, depth string, contextTokens int) (*ProjectProfile, error) {
 	absRoot, err := filepath.Abs(rootPath)
 	if err != nil {
 		return nil, fmt.Errorf("scan project: resolve path: %w", err)
@@ -253,7 +259,7 @@ func ScanProject(rootPath string, depth string) (*ProjectProfile, error) {
 			if isGHWorkflow {
 				cfgType = "github-workflow"
 			}
-			if content, readErr := readCapped(path, configFileCap); readErr == nil {
+			if content, readErr := readCapped(path, llm.ScaleToContext(configFileCap, contextTokens)); readErr == nil {
 				configFiles = append(configFiles, ConfigFile{
 					Path:    rel,
 					Type:    cfgType,
@@ -280,7 +286,7 @@ func ScanProject(rootPath string, depth string) (*ProjectProfile, error) {
 
 		// README
 		if lowerBase == "readme.md" && len(parts) == 1 {
-			if content, readErr := readCapped(path, readmeCap); readErr == nil {
+			if content, readErr := readCapped(path, llm.ScaleToContext(readmeCap, contextTokens)); readErr == nil {
 				profile.ReadmeContent = content
 			}
 		}

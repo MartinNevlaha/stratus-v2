@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
+	"github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 )
 
 // validateLLMConfig checks LLM config bounds. If allowEmpty is true, a fully
@@ -13,7 +14,8 @@ func validateLLMConfig(c config.LLMConfig, allowEmpty bool) error {
 	isZero := c.Provider == "" && c.Model == "" && c.BaseURL == "" &&
 		c.APIKey == "" && c.Timeout == 0 && c.MaxTokens == 0 &&
 		c.Temperature == 0 && c.MaxRetries == 0 &&
-		c.Concurrency == 0 && c.MinRequestIntervalMs == 0 && c.Effort == ""
+		c.Concurrency == 0 && c.MinRequestIntervalMs == 0 && c.Effort == "" &&
+		c.ContextTokens == 0
 	if isZero {
 		if allowEmpty {
 			return nil
@@ -58,6 +60,11 @@ func validateLLMConfig(c config.LLMConfig, allowEmpty bool) error {
 	// MinRequestIntervalMs ∈ [0, 60000] (0 = disabled; max 60s)
 	if c.MinRequestIntervalMs < 0 || c.MinRequestIntervalMs > 60000 {
 		return fmt.Errorf("llm.min_request_interval_ms: %d out of range [0, 60000]", c.MinRequestIntervalMs)
+	}
+
+	// ContextTokens ∈ [0, llm.MaxContextTokens] (0 = unknown window)
+	if c.ContextTokens < 0 || c.ContextTokens > llm.MaxContextTokens {
+		return fmt.Errorf("llm.context_tokens: %d out of range [0, %d]", c.ContextTokens, llm.MaxContextTokens)
 	}
 
 	return nil

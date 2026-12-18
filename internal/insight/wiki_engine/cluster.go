@@ -18,9 +18,12 @@ import (
 // ClusterConfig tunes ClusterSynthesizer.
 type ClusterConfig struct {
 	MinSources         int // minimum raw pages per tag bucket
-	MaxContextChars    int // chars of raw content fed to LLM per cluster (default 16000)
+	MaxContextChars    int // chars of raw content fed to LLM per cluster (default DefaultClusterContextChars)
 	RegenerateHalfStep bool // if true, bump topic page when #new raw >= MinSources/2
 }
+
+// DefaultClusterContextChars is ClusterConfig.MaxContextChars when unset.
+const DefaultClusterContextChars = 16000
 
 // ClusterResult reports counts from a SynthesizeClusters call.
 type ClusterResult struct {
@@ -47,7 +50,7 @@ func NewClusterSynthesizer(store WikiStore, llmClient LLMClient, cfg ClusterConf
 		cfg.MinSources = 5
 	}
 	if cfg.MaxContextChars <= 0 {
-		cfg.MaxContextChars = 16000
+		cfg.MaxContextChars = DefaultClusterContextChars
 	}
 	return &ClusterSynthesizer{store: store, llmClient: llmClient, cfg: cfg}
 }

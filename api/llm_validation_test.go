@@ -216,3 +216,25 @@ func TestValidateLLMConfig_Effort(t *testing.T) {
 		t.Errorf("effort-only override: unexpected error: %v", err)
 	}
 }
+
+func TestValidateLLMConfig_ContextTokensOnlyPayloadIsValidated(t *testing.T) {
+	for _, n := range []int{-1, 4194305} {
+		if err := validateLLMConfig(config.LLMConfig{ContextTokens: n}, true); err == nil {
+			t.Errorf("expected error for a payload with only context_tokens=%d, got nil", n)
+		}
+	}
+}
+
+func TestValidateLLMConfig_ContextTokensBounds(t *testing.T) {
+	for _, n := range []int{-1, 4194305} {
+		err := validateLLMConfig(config.LLMConfig{Provider: "openai", Model: "m", ContextTokens: n}, false)
+		if err == nil {
+			t.Errorf("expected error for context_tokens=%d, got nil", n)
+		}
+	}
+	for _, n := range []int{0, 32768, 1048576, 4194304} {
+		if err := validateLLMConfig(config.LLMConfig{Provider: "openai", Model: "m", ContextTokens: n}, false); err != nil {
+			t.Errorf("expected nil for context_tokens=%d, got %v", n, err)
+		}
+	}
+}

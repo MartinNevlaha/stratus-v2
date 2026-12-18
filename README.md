@@ -494,6 +494,16 @@ Two optional keys belong to the roles. `roles` overrides cells of the roles tabl
 
 **Vexor indexing.** Vexor reindexes the whole project, so Stratus does not run it after every edit. When files change, it reindexes at most once per `vexor.index_interval_min` minutes (default 30; the first run comes at least one interval after the server starts), and only when something changed. The run uses idle priority (`ionice -c 3` and `nice -n 19` when they are installed), and a run that exceeds `vexor.index_timeout_sec` is killed together with its child processes. A failed run is retried after the next interval and its error shows in the status. To reindex at once, call `POST /api/retrieve/vexor-index` (202 when the run starts, 409 while a run is going, 503 when Vexor is not installed). `GET /api/retrieve/status` reports the state under `vexor_index`. The dashboard shows the state and a "Reindex now" button in Settings → "Code index (Vexor)" and in Wiki → "Code & rules".
 
+**Model context window.** `llm.context_tokens` is the context window of the model in `llm` (0 = unknown, at most 4 194 304). The Wiki's input limits were sized for a 32 768-token window. Above that they grow in proportion. This covers the source text of an answer (12 000 characters), a cluster topic (16 000), the page a link suggestion reads (8 000), and the README (2 000) and config files (4 KB) onboarding reads. At 1 048 576 tokens each limit is 32 times larger. `wiki.max_page_size_tokens` caps a flow's Wiki page when the LLM rewrites it. Its default is 4096 tokens, up from the earlier fixed 2048, and 0 means 2048. Larger excerpts use more of `daily_token_budget` (default 2 000 000 tokens a day, shared by every LLM job of the project). With a 1M window, raise it too, or the Wiki's LLM jobs stop until midnight UTC once it is spent. The server reads `context_tokens` and `max_page_size_tokens` at start. Set `context_tokens` in Settings → "Global LLM", or all three in `.stratus.json`, then restart the server:
+
+```json
+{
+  "llm": {"provider": "openai", "model": "main-chat", "base_url": "http://llm.example:8000/v1", "context_tokens": 1048576},
+  "wiki": {"max_page_size_tokens": 32768},
+  "daily_token_budget": 20000000
+}
+```
+
 ---
 
 ## Voice Input (STT) — Talk to Your Terminal

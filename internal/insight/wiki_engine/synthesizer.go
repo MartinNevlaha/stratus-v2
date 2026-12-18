@@ -29,18 +29,28 @@ type Citation struct {
 }
 
 var citationPattern = regexp.MustCompile(`\[(\w+):([^\]]+)\]`)
-const maxContextChars = 12000
+// defaultSourceContextChars is how much wiki text an answer gets at a model
+// context window of llm.BaseContextTokens or less.
+const defaultSourceContextChars = 12000
 var pageTypePriority = map[string]int{
 	"concept": 0, "entity": 1, "summary": 2, "topic": 3,
 	"raw": 4, "answer": 5, "index": 6,
 }
 type Synthesizer struct {
-	store     WikiStore
-	llmClient LLMClient
+	store         WikiStore
+	llmClient     LLMClient
+	contextTokens int // model context window; 0 = unknown
 }
 
 func NewSynthesizer(store WikiStore, llm LLMClient) *Synthesizer {
 	return &Synthesizer{store: store, llmClient: llm}
+}
+
+// WithContextTokens sets the model context window the answer's source text
+// grows with (see llm.ScaleToContext) and returns s.
+func (s *Synthesizer) WithContextTokens(n int) *Synthesizer {
+	s.contextTokens = n
+	return s
 }
 func (s *Synthesizer) SynthesizeAnswer(ctx context.Context, query string, maxSources int, persist bool) (*SynthesisResult, error) {
 	if maxSources <= 0 || maxSources > 50 {
@@ -212,6 +222,7 @@ func (s *Synthesizer) expandLinkedPages(ctx context.Context, primaryPages []db.W
 }
 
 func (s *Synthesizer) buildSourceContext(ctx context.Context, pages []db.WikiPage) string {
+	maxContextChars := llm.ScaleToContext(defaultSourceContextChars, s.contextTokens)
 	summaryBudget := maxContextChars * 30 / 100
 	graphBudget := maxContextChars * 15 / 100
 	detailBudget := maxContextChars - summaryBudget - graphBudget
