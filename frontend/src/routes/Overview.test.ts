@@ -28,3 +28,21 @@ it('should not render the agents list of Mission control', async () => {
     expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/api/workflow-agents'))).toBe(false)
   } finally { await unmount(app); target.remove() }
 })
+
+it('should not offer the removed /resume skill or /spec and /bug on an old workflow card', async () => {
+  const old = { ...workflow, session_id: '' }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), 'http://localhost').pathname
+    if (path === '/api/workflows') return new Response(JSON.stringify([old]))
+    return new Response(JSON.stringify({ flows: [], items: [], total: 0, agents: [], denials: [], conflicts: [] }))
+  }))
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const app = mount(Overview, { target })
+  await settle()
+  try {
+    expect(target.textContent).toContain('claude --resume')
+    expect(target.textContent).not.toContain('/resume spec-export')
+    expect(target.innerHTML).not.toMatch(/\/spec or \/bug/)
+  } finally { await unmount(app); target.remove() }
+})
