@@ -268,7 +268,8 @@ func (s *Server) attachCoordinatorSession(in sessionEventInput) {
 }
 
 // handleNudgeCoordinator answers a stopping coordinator session whether to carry on, and why.
-// Only the flow's coordinator session is nudged.
+// Only the flow's coordinator session is nudged, and not while an agent it started still runs:
+// it stops to wait for that agent's result, which wakes it again.
 func (s *Server) handleNudgeCoordinator(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SessionID string `json:"session_id"`
@@ -293,6 +294,18 @@ func (s *Server) handleNudgeCoordinator(w http.ResponseWriter, r *http.Request) 
 	if f.Coordinator != nil && f.Coordinator.SessionID != "" && f.Coordinator.SessionID != in.SessionID {
 		json200(w, map[string]any{"nudge": false, "reason": ""})
 		return
+	}
+	agents, err := s.db.ListWorkflowAgents(id)
+	if err != nil {
+		log.Printf("nudge coordinator: list agents of flow %s: %v", id, err)
+		jsonErr(w, http.StatusInternalServerError, "list agents failed")
+		return
+	}
+	for _, a := range agents {
+		if a.Status == "running" && a.SessionID == in.SessionID {
+			json200(w, map[string]any{"nudge": false, "reason": ""})
+			return
+		}
 	}
 	reason, ok, err := s.flows.Nudge(id)
 	if err != nil {

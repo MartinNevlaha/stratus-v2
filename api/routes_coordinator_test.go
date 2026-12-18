@@ -606,6 +606,33 @@ func TestNudgeRoute_RemindsTheCoordinatorSession(t *testing.T) {
 	}
 }
 
+func TestNudgeRoute_WaitsWhileTheCoordinatorsAgentRuns(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := nudgeFlow(t, s, h)
+	// The coordinator ends its turn to wait for a background agent's result.
+	if err := s.db.StartWorkflowAgent(db.WorkflowAgent{ID: "a1", WorkflowID: f.ID, SessionID: "coord-1", AgentType: "implementacia"}); err != nil {
+		t.Fatal(err)
+	}
+	// An agent another session runs in the flow is not the coordinator's wait.
+	if err := s.db.StartWorkflowAgent(db.WorkflowAgent{ID: "b1", WorkflowID: f.ID, SessionID: "lead", AgentType: "Explore"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := postNudge(t, h, f.ID, `{"session_id":"coord-1"}`, http.StatusOK); got.Nudge {
+		t.Errorf("answer = %+v, want no nudge while the coordinator's agent runs", got)
+	}
+	if stored, _ := s.flows.Get(f.ID); stored.Coordinator.Nudges != 0 {
+		t.Errorf("nudges = %d, want 0: a wait does not use up a reminder", stored.Coordinator.Nudges)
+	}
+
+	if err := s.db.StopWorkflowAgent("a1", "done", db.ReviewVerdict{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := postNudge(t, h, f.ID, `{"session_id":"coord-1"}`, http.StatusOK); !got.Nudge {
+		t.Errorf("answer = %+v, want a nudge once the agent has stopped", got)
+	}
+}
+
 func TestNudgeRoute_OtherSessionIsNotNudged(t *testing.T) {
 	s, _, h := coordinatorTestServer(t)
 	f := nudgeFlow(t, s, h)
