@@ -53,6 +53,7 @@ Stratus follows a larger change through the [Superpowers](https://github.com/obr
 - **Start** — for a larger change Claude calls `flow_start` with a title, the steps it will take and a reason
 - **Steps** — `clarify` (`superpowers:brainstorming`), `diagnose` (`superpowers:systematic-debugging`), `plan` (`superpowers:writing-plans`), `implement` (`superpowers:subagent-driven-development` or `superpowers:executing-plans`), `finish` (`superpowers:finishing-a-development-branch`); `flow_steps` changes the steps, with a reason
 - **Difficulty and approval** — each plan task carries a `**Náročnosť:**` line (`jednoduchá`, `bežná` or `náročná`, with a one-line reason); once the plan is written, Claude calls `flow_approve` and Claude Code asks you to approve it before implementation starts
+- **Koordinátor** — the approval opens a Koordinátor tab that carries out the plan in the flow's own git worktree with the role agents and sends the result to Vedenie (see [Koordinátor](#koordinátor))
 - **Follows by itself** — progress is read from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`; nobody has to report phases
 - **Shown in Prehľad** — the running flow with its steps and plan progress; when it ends Stratus writes a Wiki page about it
 - **History** — workflows from earlier versions stay readable in Prehľad; the `orchestration` package still holds their state machine
@@ -69,6 +70,8 @@ Pre-configured, automatically written to `.claude/agents/`:
 | `implementacia` | One task of an approved plan, with tests and a commit |
 | `kontrola` | Review of a change against the plan and design; writes nothing |
 | `Explore` | Read-only codebase search, runs on Haiku |
+
+`koordinator` is written there too: it is the agent of the Koordinátor session, not a role agent (see [Koordinátor](#koordinátor)).
 
 ### Roles, models and the launch line
 Each launch of a role agent states a difficulty, and the roles table turns role plus difficulty into a model and an effort. The prompt carries one line for Stratus:
@@ -87,19 +90,37 @@ Each launch of a role agent states a difficulty, and the roles table turns role 
 | Implementácia | sonnet/low | sonnet/medium | sonnet/high |
 | Kontrola | opus/low | opus/medium | opus/high |
 
-The table is layered cell by cell and changed in the Tím table of the window, with `PUT /api/roles`, or by editing the files: built-in defaults, then the global file `$XDG_CONFIG_HOME/stratus/roles.json` (`~/.config/stratus/roles.json` when `XDG_CONFIG_HOME` is not set), then the `roles` key of the project's `.stratus.json`. The lead (Vedenie) and the coordinator have a cell each.
+The table is layered cell by cell and changed in the Tím table of the window, with `PUT /api/roles`, or by editing the files: built-in defaults, then the global file `$XDG_CONFIG_HOME/stratus/roles.json` (`~/.config/stratus/roles.json` when `XDG_CONFIG_HOME` is not set), then the `roles` key of the project's `.stratus.json`. The lead (Vedenie) and the coordinator have a cell each, with the model, the effort and the permission mode the session starts in (`default`, `acceptEdits`, `plan`, `auto` or `bypassPermissions`): Vedenie opus/high in `default`, Koordinátor opus/medium in `auto`. A new Vedenie starts in its mode unless you pick another one in the „+“ menu of the terminals.
 
 ### Rules of the roles
 - **Rule 1 — a plan first.** `implementacia` runs only in a flow with an approved plan; `agent_guard` checks that at launch.
 - **Rule 2 — who writes what.** `kontrola` writes nothing, `diagnostika` writes only in its own worktree and `navrh-a-plan` writes only Markdown under `docs/`; `phase_guard` enforces it.
 - **Rule 3 — you decide on release.** A `git push`, a merge into the main branch, a `gh pr merge` and every command listed in `release.deploy_commands` of `.stratus.json` (for example `make release`) ask you first. In bypass mode the command waits for your decision in the Stratus window (Povoliť raz, Povoliť do konca flow, Zamietnuť). Until a decision is made it stays held for at most 600 s and is then blocked with the reason; when no window is connected, it is blocked with the reason after about 5 s (a window reload within that time keeps it held). „Povoliť do konca flow“ grants one kind of command (for example push) until the flow ends; in the other modes the permission request of a release command in a flow carries the same button in the window, and that request itself is still allowed in the terminal. Granted kinds show on the flow card. Only you decide: a Bash call to Stratus's own approval and decision endpoints is blocked. Set the deploy commands in Settings → Príkazy na nasadenie, with `PUT /api/config/release` or in `.stratus.json`.
 
+### Koordinátor
+When you approve a plan, Stratus opens a terminal tab „Koordinátor“ (a second one is „Koordinátor 2“) that runs `stratus coordinator-run`. It works in the foreground of that tab, so you see each step and Ctrl+C stops a command that hangs:
+
+1. **Worktree** — it creates `<project>/.stratus/worktrees/<flow id>` on the branch `flow/<flow id>` from the project's `HEAD`, or reuses the worktree or the branch of an earlier start. `.stratus/` gets a `.gitignore` with `*`, so the worktree stays out of the main checkout's `git status`.
+2. **Files** — it copies the files that `.worktreeinclude` names (`.gitignore` syntax) and git ignores, for example `.env`, and the untracked files under `.claude/` (the agents, skills and plugin hooks `stratus init` wrote). A file already in the worktree stays as it is.
+3. **Setup** — it runs the commands of `worktree.setup_commands` in the worktree root. When that list is empty, it runs `go mod download`, `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `uv sync` or `poetry install` for each `go.mod`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock` or `poetry.lock` in the worktree root and in its first-level directories. A failed command is reported and the launch goes on; once every command has succeeded, a later start skips the setup.
+4. **Claude** — it starts `claude --agent koordinator` in the worktree with the model, effort and permission mode of the roles table's coordinator cell, Remote Control named `Koordinátor · <flow title>`, and the plan's path and the flow's id in the first prompt.
+
+The Koordinátor carries out the plan with `superpowers:subagent-driven-development` and the role agents, and when Realizácia ends it sends the result to Vedenie through SendMessage. The flow card shows its tab („Otvoriť terminál“) and the worktree with its branch. One Koordinátor runs per flow; another start answers 409 with the tab it runs in. When it cannot start (claude not found, no plan, a terminal error), the approval stands, `flow_approve` tells Vedenie to carry out the plan itself, and the flow card offers „Spustiť Koordinátora“. The card offers it again when the Koordinátor's tab closes.
+
+- **Session** — the Koordinátor gets `STRATUS_ROLE=coordinator`, `STRATUS_FLOW_ID`, `STRATUS_PORT`, `STRATUS_PROJECT_ROOT`, `CLAUDE_CODE_DISABLE_WORKFLOWS=1` and `CLAUDE_CODE_DISABLE_FAST_MODE=1` (no fast mode). A Vedenie tab gets `STRATUS_ROLE=lead`, `STRATUS_PORT` and `STRATUS_PROJECT_ROOT`. When the Koordinátor's session starts, it joins the flow, so the agents it runs belong to the flow.
+- **Role agents only** — in a Koordinátor session `agent_guard` lets only `navrh-a-plan`, `diagnostika`, `implementacia`, `kontrola` and `Explore` run; any other type, `general-purpose` included, is blocked with a reason that names the role agent to use.
+- **Reminders** — when the Koordinátor stops while a plan task is not complete in the SDD ledger (`progress.md` under `.superpowers/sdd/`), the `coordinator_stop` hook keeps the session going with the numbers of the open tasks and a hint to ask you through AskUserQuestion when it needs your decision. That happens at most 3 times per flow. Before the ledger exists, once every task is complete, and on any error, the stop goes through.
+
 ### Dashboard
-- **Overview** — the running flow with its steps and plan progress, earlier workflows as history, delegated agents
+- **Overview** — the running flow with its steps and plan progress, earlier workflows as history
+- **Agenti → Živé** — the first view of the Agenti tab: the sessions with label, role, model, state and tokens, and below them the agents. A role agent reads like `Implementácia · úloha 6 · náročná · sonnet/high`, with its last tool and running time; a finished one shows its verdict and tokens; any other agent shows its type and model
+- **Tím** — under the roles table, `Relácie` lists each session with label, role, model, effort and tokens, and names what differs from the roles table: another model (`Model nesedí s tabuľkou: …`) and each variable that overrides the model or effort (`Prepísané premennou …`). A session started outside the app is marked `Spustená mimo appky` and compared with nothing, and a line says when fast mode is on in `~/.claude/settings.json`. `Spotreba za 30 dní` sums the tokens of the agents by flow, role, level and model, and of the sessions by role, model and flow
 - **Čaká na teba** — what Claude waits for (open questions, permission requests and release commands held in bypass mode) is listed at the top of the overview; while the dashboard is open you answer an `AskUserQuestion` there instead of in the terminal, and Settings → Otázky od Clauda sets how many seconds a question waits for your answer (`questions.wait_seconds`, default 60, 0 = straight to the terminal)
 - **Terminal** — full PTY terminal embedded 50/50 next to the overview via xterm.js + WebSocket
 - **Voice input (STT)** — talk instead of type: describe a feature, dictate a bug report, or think out loud while your hands stay on code. One click to record, one click to transcribe. Runs locally via faster-whisper — no cloud, no API keys, no latency
 - **Real-time** — all updates via WebSocket, no polling
+
+Models and tokens are the ones Claude Code reports. A session's model comes from SessionStart and from a model switch (PostModelSwitch), its tokens from its transcript under `~/.claude/projects`. An agent's model and tokens come from the result of its Agent call (`resolvedModel`, `usage`); a background agent's tokens come from its transcript when it stops. Claude Code does not report effort, so a session shows the effort it was started with, or `CLAUDE_CODE_EFFORT_LEVEL` when that is set, and an agent the effort of its launch. The variables reported as overrides are `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_SUBAGENT_EFFORT`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `ANTHROPIC_DEFAULT_FABLE_MODEL`.
 
 ### Analytics Dashboard
 
@@ -156,11 +177,12 @@ Real-time metrics visualization for the workflows recorded so far:
 | Hook | Behaviour |
 |------|-----------|
 | `phase_guard` | Holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own git worktree; blocks the call when its input cannot be read |
-| `agent_guard` | Checks the `Stratus: …` launch line, the model and the effort of every role agent launch (`Agent`, `Task`) against the roles table; blocks the launch with the reason |
+| `agent_guard` | Checks the `Stratus: …` launch line, the model and the effort of every role agent launch (`Agent`, `Task`) against the roles table; blocks the launch with the reason. In a Koordinátor session it lets only the role agents and `Explore` run |
 | `release_guard` | Asks before a push, a merge into the main branch, a pull request merge and the `release.deploy_commands`; in bypass mode holds them up to 600 s for your decision in the window, about 5 s when no window is connected; blocks Bash calls to Stratus's own approval endpoints; records released kinds in the flow |
 | `watcher` | Queues written files for Vexor re-indexing |
 | `session_start` | Registers the session and tells it how flows work, which flow it takes part in and which role agents to use with which model and effort |
-| `agent_activity` | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files |
+| `agent_activity` | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files; reports a session's model at SessionStart and on PostModelSwitch, its role, its overriding variables and its transcript path, and the resolved model and usage of each Agent call |
+| `coordinator_stop` | On Stop of a Koordinátor session, keeps it going with a reminder while a plan task is open in the SDD ledger, at most 3 times per flow; every other stop, and any error, lets it through |
 | `ask_question` | Holds an `AskUserQuestion` for the dashboard window while it is open; otherwise the terminal asks as usual |
 | `inbox` | Delivers messages from other agent sessions into this session |
 | `session_end` | Marks the session as ended for messaging |
@@ -324,6 +346,17 @@ GET    /api/flows/{id}                   Get a flow with its steps and plan prog
 PUT    /api/flows/{id}/steps             Change the steps, with a reason
 POST   /api/flows/{id}/close             End a flow
 POST   /api/flows/observe                Hooks report Superpowers skills and files (best-effort)
+POST   /api/flows/{id}/coordinator       Start the Koordinátor of an approved flow (201 {terminal_id, label}; 409 with the reason, e.g. one runs)
+POST   /api/flows/{id}/coordinator/ready `stratus coordinator-run` records the worktree and branch it prepared, or its error
+POST   /api/flows/{id}/nudge             Whether a stopping Koordinátor session gets a reminder ({session_id}) — used by coordinator_stop
+GET    /api/config/worktree              Setup commands of a flow's worktree
+PUT    /api/config/worktree              Replace them (at most 10, each 1–300 characters on one line)
+```
+
+### Sessions and usage
+```
+GET    /api/sessions/check               Sessions of the last 24 h against the roles table: model, effort, overrides, mismatch lines, tokens; the user's fast mode
+GET    /api/usage?days=30                Tokens of the agents by flow, role, level and model, and of the sessions by role, model and flow (days 1–365)
 ```
 
 ### Roles and release rules
@@ -429,6 +462,14 @@ Two optional keys belong to the roles. `roles` overrides cells of the roles tabl
 }
 ```
 
+`worktree.setup_commands` replaces the detected dependency setup of the Koordinátor's worktree (see [Koordinátor](#koordinátor)): at most 10 commands, each 1–300 characters on one line, run in the worktree root. Change it with `PUT /api/config/worktree` or in `.stratus.json`:
+
+```json
+{
+  "worktree": {"setup_commands": ["npm ci", "make generate"]}
+}
+```
+
 **Vexor indexing.** Vexor reindexes the whole project, so Stratus does not run it after every edit. When files change, it reindexes at most once per `vexor.index_interval_min` minutes (default 30; the first run comes at least one interval after the server starts), and only when something changed. The run uses idle priority (`ionice -c 3` and `nice -n 19` when they are installed), and a run that exceeds `vexor.index_timeout_sec` is killed together with its child processes. A failed run is retried after the next interval and its error shows in the status. To reindex at once, call `POST /api/retrieve/vexor-index` (202 when the run starts, 409 while a run is going, 503 when Vexor is not installed). `GET /api/retrieve/status` reports the state under `vexor_index`. The dashboard shows the state and a "Reindex now" button in Settings → "Code index (Vexor)" and in Wiki → "Code & rules".
 
 ---
@@ -475,10 +516,11 @@ orchestration/      Phase state machine of the earlier spec + bug workflows (his
 flow/               Flow tracker: steps, Superpowers progress, Wiki page at the end
 api/                HTTP server, all REST routes, WebSocket hub, SPA handler
 mcp/                MCP stdio server (JSON-RPC, 18 tools) — thin HTTP proxy
-hooks/              Hook handlers: phase_guard, agent_guard, release_guard, watcher, session_start, agent_activity, ask_question, inbox, session_end
+hooks/              Hook handlers: phase_guard, agent_guard, release_guard, watcher, session_start, agent_activity, coordinator_stop, ask_question, inbox, session_end
 roles/              Roles table (model and effort per role and difficulty), the role instruction, the launch line parser
 release/            Detects push, merge and deploy commands for rule 3
 terminal/           PTY session management + WebSocket I/O (creack/pty + xterm.js)
+worktree/           The Koordinátor's flow worktree: git worktree, .worktreeinclude, dependency setup
 vexor/              CLI wrapper for Vexor code embedding
 frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)
 ```

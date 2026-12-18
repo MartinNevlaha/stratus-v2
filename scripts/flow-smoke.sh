@@ -5,7 +5,8 @@
 # the flow API, and asserts what the dashboard would show:
 #
 #   flow_start -> brainstorming -> spec written -> writing-plans -> plan written (2 tasks)
-#   -> subagent-driven-development -> ledger with both tasks complete -> rm -rf <workspace>
+#   -> approval -> subagent-driven-development -> ledger with task 1 complete
+#   -> ledger with both tasks complete -> rm -rf <workspace>
 #   -> finishing-a-development-branch -> `gh pr create`
 #
 # Expected: the flow is done with outcome pr, 2/2 tasks, the steps clarify/plan/implement/finish
@@ -23,7 +24,15 @@
 # (XDG_CONFIG_HOME), and the `stratus serve` processes of the machine are listed before and after
 # to show that none of them was touched.
 #
-# Needs bash, curl, jq and go. Touches nothing but its own temp dir and the server it starts.
+# Stage 4b: the Koordinátor. The temp project is a git repository with an ignored .env that
+# .worktreeinclude names, and the server's PATH holds only git and a fake claude, which records
+# how it was started and sleeps (no model call). The approval starts the Koordinátor; the script
+# checks its terminal, the fake's working directory (the flow worktree), arguments and environment,
+# the copied .env, the coordinator and worktree on the flow, the 409 of a second start, agent_guard
+# in a Koordinátor session and the 3 reminders of coordinator_stop while a plan task is open. It
+# closes the Koordinátor's terminal through the API before the server stops.
+#
+# Needs bash, curl, jq, git and go. Touches nothing but its own temp dir and the server it starts.
 # Usage: bash scripts/flow-smoke.sh   (prints OK on success, exits non-zero on the first failure)
 set -euo pipefail
 
@@ -33,9 +42,21 @@ work=$(mktemp -d)
 serves_before=$(pgrep -f 'stratus serve' | sort -n || true)
 server_pid=""
 ws_pid=""
+port=""
+# close_terminals closes every terminal of this script's server through its API. A terminal
+# outlives its server, so the Koordinátor's is closed before the server stops.
+close_terminals() {
+	[ -n "$port" ] || return 0
+	local ids id
+	ids=$(curl -sf "http://127.0.0.1:$port/api/terminals" 2>/dev/null | jq -r '.terminals[]?.id' 2>/dev/null) || true
+	for id in $ids; do
+		curl -s -o /dev/null -X DELETE "http://127.0.0.1:$port/api/terminals/$id" || true
+	done
+}
 cleanup() {
 	if [ -n "$ws_pid" ]; then kill "$ws_pid" 2>/dev/null || true; wait "$ws_pid" 2>/dev/null || true; fi
 	if [ -n "$server_pid" ]; then
+		close_terminals
 		kill "$server_pid" 2>/dev/null || true
 		for _ in $(seq 1 50); do # up to 5 s for a clean shutdown
 			kill -0 "$server_pid" 2>/dev/null || break
@@ -62,12 +83,11 @@ fail() { # fail <what> [json]
 	exit 1
 }
 
-for tool in curl jq go python3; do
+for tool in curl jq go python3 git; do
 	command -v "$tool" >/dev/null || { echo "FAIL: $tool is required" >&2; exit 1; }
 done
 
 # free port: the first one in the range nothing listens on
-port=""
 for _ in $(seq 1 50); do
 	candidate=$((RANDOM % 20000 + 30000))
 	if ! (exec 3<>"/dev/tcp/127.0.0.1/$candidate") 2>/dev/null; then
@@ -81,19 +101,62 @@ proj="$work/project"
 mkdir -p "$proj/docs/superpowers/specs" "$proj/docs/superpowers/plans" "$work/data"
 printf '{"port": %s, "data_dir": "%s/data"}\n' "$port" "$work" >"$proj/.stratus.json"
 
+# The project is a git repository: the Koordinátor's worktree is made from its HEAD, and
+# .worktreeinclude names the ignored .env that the worktree gets a copy of. No user or system git
+# configuration takes part.
+project_git() {
+	GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$proj" -c user.name=flow-smoke -c user.email=flow-smoke@example.invalid "$@"
+}
+printf '.env\n' >"$proj/.gitignore"
+printf '.env\n' >"$proj/.worktreeinclude"
+printf 'SMOKE_TOKEN=local\n' >"$proj/.env"
+project_git init -q -b main
+project_git add .gitignore .worktreeinclude
+project_git commit -q -m "smoke: the project"
+
 go build -C "$repo" -o "$work/stratus" ./cmd/stratus
 
-# A clean environment: no Claude Code session variables, no port of another server, and a PATH
-# without docker (and without vexor) so this server never touches the shared speech-to-text
-# container of the machine.
+# The server's PATH holds git and a fake claude, nothing else. The fake records its pid, working
+# directory, arguments and STRATUS_*/CLAUDE_CODE_* environment, then sleeps until its terminal is
+# closed (at most 120 s). A headless call (claude -p, the model catalog) gets no answer, so the
+# server uses its static catalog.
+srvbin="$work/srvbin"
+claude_record="$work/claude.record"
+mkdir -p "$srvbin"
+ln -s "$(command -v git)" "$srvbin/git"
+{
+	printf "#!/bin/sh\nrecord='%s'\nenv_bin='%s'\nsleep_bin='%s'\n" "$claude_record" "$(command -v env)" "$(command -v sleep)"
+	cat <<'EOF'
+case "$1" in -p) exit 1 ;; esac
+{
+	printf 'pid=%s\n' "$$"
+	printf 'cwd=%s\n' "$(pwd -P)"
+	for a in "$@"; do printf 'arg=%s\n' "$a"; done
+	"$env_bin" | while IFS= read -r line; do
+		case "$line" in STRATUS_*|CLAUDE_CODE_*) printf 'env=%s\n' "$line" ;; esac
+	done
+	echo done
+} >"$record"
+exec "$sleep_bin" 120
+EOF
+} >"$srvbin/claude"
+chmod +x "$srvbin/claude"
+# The server looks for claude on its PATH first and only then in ~/.local/bin, where the real one
+# may be: the fake has to be the one it finds.
+found=$(env -i PATH="$srvbin" /bin/sh -c 'command -v claude') || true
+[ "$found" = "$srvbin/claude" ] || fail "claude on the server's PATH is \"$found\", not the fake $srvbin/claude"
+
+# A clean environment: no Claude Code session variables and no port of another server. The hooks
+# get an empty PATH, the server only $srvbin: neither has docker (or vexor), so this server never
+# touches the shared speech-to-text container of the machine.
 mkdir -p "$work/nobin" "$work/config"
 clean_env() {
 	env -i PATH="$work/nobin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" "$@"
 }
 
 # exec, so that $! is the server itself and not a wrapper shell that the kill would miss
-(cd "$proj" && exec env -i PATH="$work/nobin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" \
-	"$work/stratus" serve >"$work/server.log" 2>&1) &
+(cd "$proj" && exec env -i PATH="$srvbin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" \
+	GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$work/stratus" serve >"$work/server.log" 2>&1) &
 server_pid=$!
 
 api="http://127.0.0.1:$port"
@@ -124,6 +187,24 @@ bash_event() { # bash_event <command>
 		'{session_id:$s, cwd:$c, hook_event_name:"PostToolUse", tool_name:"Bash", tool_input:{command:$m}}'
 }
 flow_json() { curl -sf "$api/api/flows/$flow_id"; }
+
+# run_hook <name> <payload> [NAME=value...]: the real hook from the project directory, with the
+# extra variables of the session it runs in; sets hook_rc, hook_out, hook_err
+run_hook() {
+	hook_rc=0
+	(cd "$proj" && printf '%s' "$2" | timeout 30 env -i PATH="$work/nobin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" \
+		STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" "${@:3}" "$work/stratus" hook "$1" >"$work/hook.out" 2>"$work/hook.err") || hook_rc=$?
+	hook_out=$(cat "$work/hook.out")
+	hook_err=$(cat "$work/hook.err")
+}
+expect_block() { # expect_block <what> <text the reason must contain>
+	[ "$hook_rc" = 2 ] || fail "$1: exit $hook_rc, want 2" "$hook_out $hook_err"
+	grep -qF -- "$2" <<<"$hook_err" || fail "$1: the reason lacks \"$2\"" "$hook_err"
+}
+expect_allow() { # expect_allow <what>
+	[ "$hook_rc" = 0 ] || fail "$1: exit $hook_rc, want 0" "$hook_out $hook_err"
+	jq -e '.continue == true' <<<"$hook_out" >/dev/null || fail "$1: no {\"continue\":true}" "$hook_out"
+}
 
 # 1. flow_start
 started=$(curl -s -X POST "$api/api/flows" -H 'Content-Type: application/json' \
@@ -179,15 +260,112 @@ code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/flows/$f
 	-H 'Content-Type: application/json' -d '{"summary":"Two tasks: the parser and its wiring."}')
 [ "$code" = 200 ] || fail "POST approve answered $code" "$(cat "$work/resp.json")"
 jq -e '.approval.tasks == 2' "$work/resp.json" >/dev/null || fail "approval does not cover 2 tasks" "$(cat "$work/resp.json")"
+jq -e '.coordinator.started == true and .coordinator.label == "Koordinátor"' "$work/resp.json" >/dev/null ||
+	fail "the approval did not start the Koordinátor" "$(cat "$work/resp.json")"
 code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/flows/$flow_id/approve" \
 	-H 'Content-Type: application/json' -d '{"summary":"again"}')
 [ "$code" = 409 ] || fail "a second approve answered $code, want 409" "$(cat "$work/resp.json")"
 
-# 4. subagent-driven-development, the ledger with both tasks complete
+# 3c. the Koordinátor: its terminal runs `stratus coordinator-run`, which prepares the flow's
+# worktree and then starts (the fake) claude in it
+coord_tid=$(curl -sf "$api/api/terminals" |
+	jq -r --arg f "$flow_id" '[.terminals[] | select(.kind == "coordinator" and .flow_id == $f)] | first | .id // empty') || true
+[ -n "$coord_tid" ] || fail "no coordinator terminal for the flow" "$(curl -s "$api/api/terminals"; flow_json || true)"
+for _ in $(seq 1 50); do
+	grep -qx done "$claude_record" 2>/dev/null && break
+	sleep 0.2
+done
+grep -qx done "$claude_record" 2>/dev/null || fail "the fake claude did not start within 10 s" "$(flow_json || true)"
+record=$(cat "$claude_record")
+rec_lines() { sed -n "s/^$1=//p" <<<"$record"; } # rec_lines <key>: the values of the record's <key>= lines
+claude_args=()
+while IFS= read -r a; do claude_args+=("$a"); done < <(rec_lines arg)
+has_args() { # has_args <a> <b>: the fake got <a> <b> as two arguments in a row
+	local i
+	for ((i = 0; i + 1 < ${#claude_args[@]}; i++)); do
+		[ "${claude_args[i]}" = "$1" ] && [ "${claude_args[i + 1]}" = "$2" ] && return 0
+	done
+	return 1
+}
+root_real=$(cd "$proj" && pwd -P)
+wt="$root_real/.stratus/worktrees/$flow_id"
+[ "$(rec_lines cwd)" = "$wt" ] || fail "the fake claude runs in \"$(rec_lines cwd)\", want the flow worktree $wt" "$record"
+has_args --agent koordinator || fail "the fake claude did not get --agent koordinator" "$record"
+has_args --permission-mode auto || fail "the fake claude did not get --permission-mode auto" "$record"
+prompt="Zrealizuj schválený plán $plan skillom superpowers:subagent-driven-development. Flow: $flow_id. "
+[ "${#claude_args[@]}" -gt 0 ] && [[ "${claude_args[${#claude_args[@]} - 1]}" == "$prompt"* ]] ||
+	fail "the fake claude's last argument is not the plan prompt" "$record"
+claude_env=$(rec_lines env)
+for kv in STRATUS_ROLE=coordinator "STRATUS_FLOW_ID=$flow_id" "STRATUS_PORT=$port" "STRATUS_PROJECT_ROOT=$root_real" \
+	CLAUDE_CODE_DISABLE_WORKFLOWS=1 CLAUDE_CODE_DISABLE_FAST_MODE=1; do
+	grep -qxF -- "$kv" <<<"$claude_env" || fail "the fake claude's environment lacks $kv" "$record"
+done
+[ "$(cat "$wt/.env" 2>/dev/null)" = "SMOKE_TOKEN=local" ] ||
+	fail "the worktree has no copy of the ignored .env that .worktreeinclude names" "$(ls -A "$wt" 2>&1)"
+flow=$(flow_json) || fail "GET /api/flows/$flow_id failed"
+jq -e --arg t "$coord_tid" --arg w "$wt" --arg b "flow/$flow_id" \
+	'.coordinator.label == "Koordinátor" and .coordinator.terminal_id == $t and .worktree == $w and .branch == $b' <<<"$flow" >/dev/null ||
+	fail "the flow does not show the Koordinátor's tab and worktree" "$flow"
+code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/flows/$flow_id/coordinator")
+[ "$code" = 409 ] || fail "a second coordinator start answered $code, want 409" "$(cat "$work/resp.json")"
+grep -qF "Koordinátor už beží v záložke „Koordinátor“" "$work/resp.json" ||
+	fail "the 409 does not name the running tab" "$(cat "$work/resp.json")"
+
+# a Koordinátor session launches role agents and Explore only
+csession="$session-c"
+coord_env=(STRATUS_ROLE=coordinator "STRATUS_FLOW_ID=$flow_id")
+run_hook agent_guard "$(jq -nc --arg s "$csession" --arg c "$wt" \
+	'{session_id:$s, cwd:$c, hook_event_name:"PreToolUse", tool_name:"Agent", tool_use_id:"toolu_smoke_c",
+	  tool_input:{subagent_type:"general-purpose", description:"smoke", prompt:"Do the task."}}')" "${coord_env[@]}"
+expect_block "general-purpose in a Koordinátor session" "Namiesto general-purpose použi implementacia"
+
+# 4. subagent-driven-development, the ledger with task 1 complete
 hook "$(skill_event superpowers:subagent-driven-development)"
 ws="$proj/.superpowers/sdd/2026-12-17-smoke"
 mkdir -p "$ws"
 ledger="$ws/progress.md"
+cat >"$ledger" <<'EOF'
+# SDD ledger — plan: docs/superpowers/plans/2026-12-17-smoke.md
+
+Task 1: complete (commits a1b2c3d..e4f5a6b, review clean)
+EOF
+hook "$(write_event "$ledger")"
+
+# 4b. the Koordinátor's session starts (its hooks see the terminal's STRATUS_* variables) and
+# joins the flow; while task 2 is open, its Stop is answered with a reminder, 3 times
+run_hook agent_activity "$(jq -nc --arg s "$csession" --arg c "$wt" \
+	'{session_id:$s, cwd:$c, hook_event_name:"SessionStart", source:"startup", model:"claude-opus-5-5"}')" \
+	"${coord_env[@]}" "STRATUS_TERMINAL_ID=$coord_tid"
+expect_allow "SessionStart of the Koordinátor"
+flow=$(flow_json) || fail "GET /api/flows/$flow_id failed"
+jq -e --arg s "$csession" '.coordinator.session_id == $s' <<<"$flow" >/dev/null ||
+	fail "the Koordinátor's session is not the flow's coordinator session" "$flow"
+stop_event=$(jq -nc --arg s "$csession" --arg c "$wt" '{session_id:$s, cwd:$c, hook_event_name:"Stop", stop_hook_active:false}')
+for n in 1 2 3; do
+	run_hook coordinator_stop "$stop_event" "${coord_env[@]}"
+	expect_block "stop $n of the Koordinátor with task 2 open" "chýbajú úlohy 2."
+done
+run_hook coordinator_stop "$stop_event" "${coord_env[@]}"
+expect_allow "stop 4 of the Koordinátor, after 3 reminders"
+flow=$(flow_json) || fail "GET /api/flows/$flow_id failed"
+jq -e '.coordinator.nudges == 3' <<<"$flow" >/dev/null || fail "the flow does not count 3 reminders" "$flow"
+
+# the Koordinátor's terminal closes through the API, and the fake claude ends with it
+code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X DELETE "$api/api/terminals/$coord_tid")
+[ "$code" = 204 ] || fail "DELETE the Koordinátor's terminal answered $code" "$(cat "$work/resp.json")"
+fake_pid=$(rec_lines pid)
+terms=""
+for _ in $(seq 1 50); do
+	terms=$(curl -sf "$api/api/terminals") || fail "GET /api/terminals failed"
+	if ! kill -0 "$fake_pid" 2>/dev/null && jq -e '.terminals | length == 0' <<<"$terms" >/dev/null; then break; fi
+	sleep 0.1
+done
+if kill -0 "$fake_pid" 2>/dev/null; then
+	fail "the fake claude (pid $fake_pid) still runs 5 s after its terminal was closed"
+fi
+jq -e '.terminals | length == 0' <<<"$terms" >/dev/null || fail "a terminal is still listed after the close" "$terms"
+
+# the ledger with both tasks complete
 cat >"$ledger" <<'EOF'
 # SDD ledger — plan: docs/superpowers/plans/2026-12-17-smoke.md
 
@@ -347,23 +525,6 @@ roles=$(curl -sf "$api/api/roles") || fail "GET /api/roles failed"
 jq -e '.sources["implement.hard"] == "project" and .table.agents.implement.hard.effort == "max" and .sources["review.hard"] == "default"' \
 	<<<"$roles" >/dev/null || fail "GET /api/roles does not show implement.hard from the project" "$roles"
 [ ! -e "$work/config/stratus/roles.json" ] || fail "a project save wrote the global roles file"
-
-# run_hook <name> <payload>: the real hook from the project directory; sets hook_rc, hook_out, hook_err
-run_hook() {
-	hook_rc=0
-	(cd "$proj" && printf '%s' "$2" | timeout 30 env -i PATH="$work/nobin" HOME="${HOME:-$work}" XDG_CONFIG_HOME="$work/config" \
-		STRATUS_PORT="$port" STRATUS_DATA_DIR="$work/data" "$work/stratus" hook "$1" >"$work/hook.out" 2>"$work/hook.err") || hook_rc=$?
-	hook_out=$(cat "$work/hook.out")
-	hook_err=$(cat "$work/hook.err")
-}
-expect_block() { # expect_block <what> <text the reason must contain>
-	[ "$hook_rc" = 2 ] || fail "$1: exit $hook_rc, want 2" "$hook_out $hook_err"
-	grep -qF -- "$2" <<<"$hook_err" || fail "$1: the reason lacks \"$2\"" "$hook_err"
-}
-expect_allow() { # expect_allow <what>
-	[ "$hook_rc" = 0 ] || fail "$1: exit $hook_rc, want 0" "$hook_out $hook_err"
-	jq -e '.continue == true' <<<"$hook_out" >/dev/null || fail "$1: no {\"continue\":true}" "$hook_out"
-}
 
 # rule 1: agent_guard
 asession="$session-a"
