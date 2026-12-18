@@ -27,7 +27,7 @@ export interface SessionInfo {
 
 export interface TerminalInfo {
   id: string
-  kind: 'lead' | 'shell'
+  kind: 'lead' | 'coordinator' | 'shell'
   label: string
   permission_mode: string
   created_at: string

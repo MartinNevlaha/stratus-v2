@@ -15,6 +15,8 @@ import (
 const (
 	KindLead  = "lead"  // a Claude Code session leading the project (Vedenie)
 	KindShell = "shell" // the user's shell
+	// KindCoordinator is the Claude Code session that runs an approved plan (Koordinátor).
+	KindCoordinator = "coordinator"
 )
 
 // defaultLabel is the label of a terminal created without one, and of a
@@ -23,11 +25,13 @@ const defaultLabel = "Terminál"
 
 // CreateOptions says what terminal CreateWith starts.
 type CreateOptions struct {
-	Kind           string   // KindLead or KindShell; "" is KindShell
+	Kind           string   // KindLead, KindCoordinator or KindShell; "" is KindShell
 	Label          string   // "" is "Terminál"
 	PermissionMode string   // launch mode of a lead
 	Command        []string // nil runs the user's shell
 	Unset          []string // variables the holder and its child do not get
+	Env            []string // extra NAME=value pairs the holder and its child get; they win over inherited ones
+	FlowID         string   // the flow a coordinator runs
 }
 
 // Info describes a live terminal.
@@ -36,6 +40,7 @@ type Info struct {
 	Kind           string    `json:"kind"`
 	Label          string    `json:"label"`
 	PermissionMode string    `json:"permission_mode"`
+	FlowID         string    `json:"flow_id,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
@@ -45,13 +50,14 @@ type sidecar struct {
 	Kind           string    `json:"kind"`
 	Label          string    `json:"label"`
 	PermissionMode string    `json:"permission_mode"`
+	FlowID         string    `json:"flow_id,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
 // writeSidecar saves info as the sidecar of the holder at sock, readable only
 // by the user.
 func writeSidecar(sock string, info Info) error {
-	data, err := json.Marshal(sidecar{Kind: info.Kind, Label: info.Label, PermissionMode: info.PermissionMode, CreatedAt: info.CreatedAt})
+	data, err := json.Marshal(sidecar{Kind: info.Kind, Label: info.Label, PermissionMode: info.PermissionMode, FlowID: info.FlowID, CreatedAt: info.CreatedAt})
 	if err != nil {
 		return fmt.Errorf("encode terminal sidecar: %w", err)
 	}
@@ -69,7 +75,7 @@ func readInfo(sock, id string) Info {
 	if err == nil {
 		var sc sidecar
 		if err = json.Unmarshal(data, &sc); err == nil {
-			return Info{ID: id, Kind: sc.Kind, Label: sc.Label, PermissionMode: sc.PermissionMode, CreatedAt: sc.CreatedAt}
+			return Info{ID: id, Kind: sc.Kind, Label: sc.Label, PermissionMode: sc.PermissionMode, FlowID: sc.FlowID, CreatedAt: sc.CreatedAt}
 		}
 	}
 	if !errors.Is(err, os.ErrNotExist) {
