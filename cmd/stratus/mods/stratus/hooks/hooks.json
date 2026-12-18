@@ -3,7 +3,6 @@
     "PreToolUse": [
       {"matcher": "Write|Edit|Bash|NotebookEdit", "hooks": [{"type": "command", "command": "stratus hook phase_guard", "onFailure": "block"}]},
       {"matcher": "Agent|Task", "hooks": [{"type": "command", "command": "stratus hook agent_guard", "onFailure": "block"}]},
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "stratus hook release_guard", "timeout": 660, "onFailure": "block"}]},
       {"matcher": "AskUserQuestion", "hooks": [
         {"type": "command", "command": "stratus hook agent_activity"},
         {"type": "command", "command": "stratus hook ask_question", "timeout": 660}
@@ -22,7 +21,6 @@
     ],
     "PostToolUse": [
       {"matcher": "Write|Edit|NotebookEdit", "hooks": [{"type": "command", "command": "stratus hook watcher"}]},
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "stratus hook release_guard"}]},
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]},
       {"matcher": "*", "hooks": [{"type": "command", "command": "stratus hook inbox"}]}
     ],

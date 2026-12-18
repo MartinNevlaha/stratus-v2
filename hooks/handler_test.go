@@ -123,14 +123,15 @@ func TestRun_StrictHookBlocksUnreadableInput(t *testing.T) {
 		return code, strings.TrimSpace(out.String()), strings.TrimSpace(errb.String())
 	}
 
-	for _, name := range []string{"phase_guard", "agent_guard", "release_guard"} {
+	for _, name := range []string{"phase_guard", "agent_guard"} {
 		code, _, stderr := run(name)
 		want := "Stratus: vstup hooku " + name + " sa nedá prečítať, akcia sa preto zablokovala."
 		if code != 2 || stderr != want {
 			t.Errorf("%s: exit %d, stderr %q; want exit 2, stderr %q", name, code, stderr, want)
 		}
 	}
-	for _, name := range []string{"watcher", "inbox"} {
+	// release_guard is gone; a session started before the update still calls it and must go on.
+	for _, name := range []string{"watcher", "inbox", "release_guard"} {
 		code, stdout, stderr := run(name)
 		if code != 0 || stdout != `{"continue":true}` {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 0 and {\"continue\":true}", name, code, stdout, stderr)

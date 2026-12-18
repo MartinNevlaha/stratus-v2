@@ -142,7 +142,7 @@ func writeDecision(d Decision) {
 
 // strictHooks enforce a rule. When their input cannot be read they block the call: letting it
 // through unchecked would make the rule optional. Every other hook only observes, so it fails open.
-var strictHooks = map[string]bool{"phase_guard": true, "agent_guard": true, "release_guard": true}
+var strictHooks = map[string]bool{"phase_guard": true, "agent_guard": true}
 
 // Run is the main hook dispatch function.
 // name must match the hook name passed as the first CLI arg (e.g., "phase_guard").
