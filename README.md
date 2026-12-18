@@ -117,6 +117,7 @@ The Koordinátor carries out the plan with `superpowers:subagent-driven-developm
 - **Tím** — under the roles table, `Relácie` lists each session with label, role, model, effort and tokens, and names what differs from the roles table: another model (`Model nesedí s tabuľkou: …`), another reported effort (`Effort nesedí s tabuľkou: …`) and each variable that overrides the model or effort (`Prepísané premennou …`). A session started outside the app is marked `Spustená mimo appky` and compared with nothing, and a line says when fast mode is on in `~/.claude/settings.json`. `Spotreba za 30 dní` sums the tokens of the agents by flow, role, level and model, and of the sessions by role, model and flow
 - **Čaká na teba** — what Claude waits for (open questions, permission requests and release commands held in bypass mode) is listed at the top of the overview; while the dashboard is open you answer an `AskUserQuestion` there instead of in the terminal, and Settings → Otázky od Clauda sets how many seconds a question waits for your answer (`questions.wait_seconds`, default 60, 0 = straight to the terminal)
 - **Terminal** — full PTY terminal embedded 50/50 next to the overview via xterm.js + WebSocket
+- **Voice mode** — talk to Vedenie or the Koordinátor and hear the answers, hands-free (see [Voice mode](#voice-mode--talk-and-listen))
 - **Voice input (STT)** — talk instead of type: describe a feature, dictate a bug report, or think out loud while your hands stay on code. One click to record, one click to transcribe. Runs locally via faster-whisper — no cloud, no API keys, no latency
 - **Real-time** — all updates via WebSocket, no polling
 
@@ -186,6 +187,7 @@ Real-time metrics visualization for the workflows recorded so far:
 | `ask_question` | Holds an `AskUserQuestion` for the dashboard window while it is open; otherwise the terminal asks as usual |
 | `inbox` | Delivers messages from other agent sessions into this session |
 | `session_end` | Marks the session as ended for messaging |
+| `voice_prompt` | On UserPromptSubmit, adds the brief-answer instruction (`additionalContext`) to a prompt that the user spoke in voice mode; any other prompt, and any error, passes unchanged (timeout 5 s, not in `strictHooks`) |
 
 The rule hooks read a Bash command as text and cannot look inside strings handed to an interpreter. A command run through `python -c`, `perl -pi`, `bash -c`, `sh -c` or `eval` is not seen by `phase_guard` or `release_guard`, so a write or a push made that way passes. Treat the hooks as a guard against slips, not as a sandbox.
 
@@ -321,6 +323,7 @@ The dashboard includes a terminal and has no login, so it answers only on the ma
 | `index_status` | Index freshness and Vexor/FTS backend availability |
 | `flow_start` | Start a flow for a larger change (title, steps, reason) |
 | `flow_steps` | Change the steps of a running flow, with a reason |
+| `agents_status` | State of the agents of a session's flow, one line per agent (role, task, running time, last step, id for SendMessage); `session_id` is required. Voice mode uses it when you ask what the agents do |
 | `get_workflow` | Read a workflow from earlier versions (history) |
 | `list_workflows` | List workflows from earlier versions (history) |
 | `wiki_search` / `wiki_query` | Search and ask the project Wiki |
@@ -416,6 +419,17 @@ GET    /api/workflows/{id}/brief            Compact, capped brief for a worker (
 
 The brief also includes, automatically and without agents saving anything, the latest review verdict (PASS/FAIL with must_fix/should_fix counts, the phase it happened in, and a note when later work or a running re-review has outdated it).
 
+### Voice
+```
+GET    /api/config/voice                 Transcription and speech settings: stt {endpoint, model, language, has_key}, tts {endpoint, model, voice, has_key}, silence_ms; never a key
+PUT    /api/config/voice                 Replace them; 400 with the field name on a value out of bounds (silence_ms 300–3000, keys at most 500 characters)
+POST   /api/voice/speech                 Read {"text"} (at most 2000 characters) aloud through the speech endpoint; answers its wav audio, 503 when the speech endpoint, model or voice is empty
+POST   /api/voice/sentences              Record a spoken sentence {session_id, terminal_id, text}; answers 201 {id}, and starts reading the answer from the session transcript
+POST   /api/voice/prompt                 Is this prompt a recorded sentence? {session_id, prompt} → {voice} — used by the voice_prompt hook
+GET    /api/workflow-agents?session_id=  Agents of that session's flow (the agents_status tool reads it)
+WS     voice_reply                       Event {session_id, terminal_id, sentence_id, text}: the text of Claude's answer to a spoken sentence, to be read aloud
+```
+
 ### System
 ```
 GET    /api/dashboard/state    Aggregated dashboard state
@@ -446,7 +460,15 @@ WS     /api/terminal/ws        PTY terminal I/O
   "stt": {
     "endpoint": "http://localhost:8011",
     "model": "matoog/whisper-large-v3-turbo-sk-ct2",
-    "language": "sk"
+    "language": "sk",
+    "api_key": ""
+  },
+  "voice": {
+    "tts_endpoint": "http://localhost:8011",
+    "tts_model": "speaches-ai/piper-sk_SK-lili-medium",
+    "tts_voice": "lili",
+    "tts_api_key": "",
+    "silence_ms": 800
   }
 }
 ```
@@ -491,9 +513,9 @@ The fastest way to give instructions to an AI agent is to just say them out loud
 1. Click the microphone icon in the terminal header
 2. Speak your prompt
 3. Click again — audio is transcribed and injected at the terminal cursor
-4. Press Enter
+4. Press Enter (dictation never sends the prompt for you; [voice mode](#voice-mode--talk-and-listen) does, because there the whole sentence is yours)
 
-The container (`stratus-stt`) starts with the first `stratus serve` and is shared by every project on the machine, so exiting one `stratus serve` leaves it running (`docker stop stratus-stt` to stop it). If it is down when you transcribe, stratus starts it again and resends the recording. First launch pulls the model; subsequent starts are instant.
+The container (`stratus-stt`) starts with the first `stratus serve` that needs it (see [the container rule](#the-local-container)) and is shared by every project on the machine, so exiting one `stratus serve` leaves it running (`docker stop stratus-stt` to stop it). If it is down when you transcribe, stratus starts it again and resends the recording. First launch pulls the model; subsequent starts are instant.
 
 | Model | Size | Speed | Use case |
 |-------|------|-------|----------|
@@ -506,6 +528,33 @@ Set `stt.model` in `.stratus.json` to switch models. `stt.language` (default `"s
 
 ---
 
+## Voice mode — talk and listen
+
+Dictation puts text at the cursor and waits for you. Voice mode is the hands-free version: you speak whole sentences to Vedenie or the Koordinátor, they are typed and sent for you, and Claude's answers are read aloud.
+
+**Turn it on.** The `Hlasový režim` button sits in the tab of a Vedenie or Koordinátor terminal (not on shell terminals). One terminal has voice mode at a time in a dashboard, and in the app window one across all projects: turning it on elsewhere turns it off here. Turning it off stops every microphone track and closes the capture `AudioContext`. The microphone listens continuously; a sentence ends after `voice.silence_ms` of quiet (default 800 ms). While the window speaks, and for 300 ms after, the microphone input is discarded, so it does not hear itself.
+
+**What happens to a sentence.** Each sentence is transcribed (`/api/stt/transcribe`) and then handled by what the session waits for:
+
+- nothing open — the text is typed into the terminal, and Enter is sent as a separate `"\r"` write 150 ms later. Stratus never types on its own: only your spoken sentence, followed by Enter;
+- one open question (`AskUserQuestion`) held for the dashboard — it answers the question: if the sentence names an option label, that option is chosen (several for a multi-select), otherwise the sentence is the custom answer. A question with more parts, or more open waits, keeps the sentence in the panel and tells you to answer on the card;
+- a permission request or a release card — the sentence is **held** in the panel until the request is gone. **Permissions are never given by voice**: they are decided only in the terminal, on the release card by click, or through Remote Control. The same holds when a permission dialog is on the terminal screen at the moment of typing, and for the Enter, which is held too.
+
+Before it is typed, the sentence is recorded on the server (`POST /api/voice/sentences`). The `voice_prompt` hook then recognises the prompt on UserPromptSubmit and adds the instruction to answer briefly, in whole sentences, without code, tables, lists and file paths, and to use `agents_status` when you ask what the agents do. The instruction is best effort: a message Claude Code takes in the middle of a turn without UserPromptSubmit is still read aloud, only without it.
+
+**What is spoken.**
+
+- Claude's reply: the server follows the session transcript from the point where the sentence was recorded and sends the assistant text after your message as `voice_reply`; it ends at the first tool call after some text, at your next message, or at the end of the turn, so progress between steps stays silent. Code blocks, tables, bare URLs and long inline code are left out, and a text over 1500 characters is cut at a sentence end;
+- announcements composed in the window, with no model: a new question (`Claude sa pýta: …`), a permission request or release card (`Claude žiada povolenie: …`, `Claude žiada súhlas: …`), a session that waits for you (`Relácia čaká na teba.`) and a flow that ended (`Flow „…“ skončil.`).
+
+**The panel.** The last five sentences show with their state: `Odoslané`, `Odpoveď na otázku: „…“`, `Vlastná odpoveď na otázku`, `Podržané, kým je otvorená žiadosť o povolenie`, `Otázka má viac častí, odpovedz na karte.` and `Neodoslané: terminál nie je pripojený.`. A held sentence is sent when the session has no wait left; `Zahodiť` drops it. Errors read `Mikrofón sa nepodarilo zapnúť.`, `Prepis zlyhal.`, `Hlas sa nepodarilo prehrať.`.
+
+**Settings → Hlas** sets the transcription endpoint, model, language and key, the speech endpoint, model, voice and key, and the silence length. Both endpoints speak the OpenAI-compatible API (`/v1/audio/transcriptions`, `/v1/audio/speech`; the speech proxy asks for `wav`). A key is write-only: it stays on the server, the window only learns that one is stored (`has_key`), an empty value clears it, and a key is dropped when its endpoint changes to another server. The defaults point at the local speaches container with the Piper Slovak voice `speaches-ai/piper-sk_SK-lili-medium` / `lili`; check that it sounds acceptable on your machine, or set another model and voice. `POST /api/voice/speech` answers 503 while the speech endpoint, model or voice is empty.
+
+<a id="the-local-container"></a>**The local container.** `stratus serve` starts the shared `stratus-stt` Docker container only when the transcription or the speech endpoint points at it: host `localhost`, `127.0.0.1` or `::1` and port `8011`. With both endpoints elsewhere (a cloud service, another machine) Stratus does not touch Docker.
+
+---
+
 ## Architecture
 
 ```
@@ -515,8 +564,9 @@ db/                 SQLite wrapper — all queries in one package
 orchestration/      Phase state machine of the earlier spec + bug workflows (history)
 flow/               Flow tracker: steps, Superpowers progress, Wiki page at the end
 api/                HTTP server, all REST routes, WebSocket hub, SPA handler
-mcp/                MCP stdio server (JSON-RPC, 18 tools) — thin HTTP proxy
-hooks/              Hook handlers: phase_guard, agent_guard, release_guard, watcher, session_start, agent_activity, coordinator_stop, ask_question, inbox, session_end
+mcp/                MCP stdio server (JSON-RPC, 20 tools) — thin HTTP proxy
+hooks/              Hook handlers: phase_guard, agent_guard, release_guard, watcher, session_start, agent_activity, coordinator_stop, ask_question, inbox, session_end, voice_prompt
+voice/              Voice mode on the server: spoken-sentence store, reply reader (session transcript), Speakable text for the speech
 roles/              Roles table (model and effort per role and difficulty), the role instruction, the launch line parser
 release/            Detects push, merge and deploy commands for rule 3
 terminal/           PTY session management + WebSocket I/O (creack/pty + xterm.js)

@@ -66,11 +66,12 @@ Stratus is a single-binary Claude Code extension framework. The binary embeds fi
 | `orchestration` | Phase state machine of the earlier `spec`, `bug` and `e2e` workflows (history), and the Wiki autodoc pipeline |
 | `api` | HTTP server, all REST routes, WebSocket hub, SPA handler |
 | `mcp` | MCP stdio server (JSON-RPC); proxies all tool calls to the HTTP API |
-| `hooks` | `phase_guard`, `agent_guard`, `release_guard`, `watcher`, `session_start`, `agent_activity`, `coordinator_stop`, `ask_question`, `inbox`, `session_end` hook handlers |
+| `hooks` | `phase_guard`, `agent_guard`, `release_guard`, `watcher`, `session_start`, `agent_activity`, `coordinator_stop`, `ask_question`, `inbox`, `session_end`, `voice_prompt` hook handlers |
 | `roles` | Roles table (model and effort per role agent and difficulty, three layers), the role instruction every session gets, the `Stratus: …` launch line parser |
 | `release` | Detects push, merge into the main branch, PR merge and `release.deploy_commands` in a Bash command (rule 3) |
 | `terminal` | PTY session management + WebSocket I/O via `creack/pty`; kinds `lead`, `coordinator` and `shell` |
 | `worktree` | The Koordinátor's flow worktree: `git worktree add`, `.worktreeinclude` and `.claude/` copies, dependency setup |
+| `voice` | Voice mode on the server: store of spoken sentences (in memory), reader of the replies in the session transcript, `Speakable` markdown-to-speech text and the brief-answer instruction used by the `voice_prompt` hook |
 | `vexor` | CLI wrapper around the external `vexor` binary for code embeddings |
 | `frontend` | Svelte 5 + TypeScript + xterm.js dashboard, built with Vite |
 

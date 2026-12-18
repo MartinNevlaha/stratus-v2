@@ -32,6 +32,12 @@
 # in a Koordinátor session and the 3 reminders of coordinator_stop while a plan task is open. It
 # closes the Koordinátor's terminal through the API before the server stops.
 #
+# Stage 5: voice mode. GET/PUT /api/config/voice (a silence under 300 ms is a 400, keys are
+# write-only and show as has_key), POST /api/voice/speech with no speech model (503), a spoken
+# sentence recorded through POST /api/voice/sentences and the `voice_prompt` hook that adds the
+# brief-answer instruction to that prompt only, and GET /api/workflow-agents?session_id=. No
+# speech or transcription endpoint is called.
+#
 # Needs bash, curl, jq, git and go. Touches nothing but its own temp dir and the server it starts.
 # Usage: bash scripts/flow-smoke.sh   (prints OK on success, exits non-zero on the first failure)
 set -euo pipefail
@@ -99,7 +105,9 @@ done
 
 proj="$work/project"
 mkdir -p "$proj/docs/superpowers/specs" "$proj/docs/superpowers/plans" "$work/data"
-printf '{"port": %s, "data_dir": "%s/data"}\n' "$port" "$work" >"$proj/.stratus.json"
+# voice.tts_model is empty on purpose: the settings API refuses an empty model, so only a file can
+# leave the speech endpoint unconfigured (POST /api/voice/speech answers 503 until it is set).
+printf '{"port": %s, "data_dir": "%s/data", "voice": {"tts_model": ""}}\n' "$port" "$work" >"$proj/.stratus.json"
 
 # The project is a git repository: the Koordinátor's worktree is made from its HEAD, and
 # .worktreeinclude names the ignored .env that the worktree gets a copy of. No user or system git
@@ -598,6 +606,53 @@ run_hook phase_guard "$(jq -nc --arg s "$asession" --arg c "$proj" \
 	'{session_id:$s, cwd:$c, hook_event_name:"PreToolUse", tool_name:"Write", agent_type:"kontrola", agent_id:"agent-smoke",
 	  tool_input:{file_path:($c + "/note.md"), content:"x"}}')"
 expect_block "kontrola writes a file" "Kontrola nič nezapisuje."
+
+# stage 5: voice mode
+voice_put() { # voice_put <json>: the status code, the body in resp.json
+	curl -s -o "$work/resp.json" -w '%{http_code}' -X PUT "$api/api/config/voice" -H 'Content-Type: application/json' -d "$1"
+}
+code=$(voice_put '{"stt":{"endpoint":"http://localhost:8011","model":"stt-model","language":"sk"},"tts":{"endpoint":"http://localhost:8011","model":"tts-model","voice":"lili"},"silence_ms":100}')
+[ "$code" = 400 ] || fail "PUT /api/config/voice with silence_ms 100 answered $code, want 400" "$(cat "$work/resp.json")"
+grep -qF silence_ms "$work/resp.json" || fail "the silence_ms 400 does not name the field" "$(cat "$work/resp.json")"
+
+# the speech model is empty (see the .stratus.json above): the speech endpoint is not configured
+code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/voice/speech" -H 'Content-Type: application/json' -d '{"text":"Ahoj"}')
+[ "$code" = 503 ] || fail "POST /api/voice/speech with an empty speech model answered $code, want 503" "$(cat "$work/resp.json")"
+
+voice_key="smoke-secret-key-$$"
+code=$(voice_put "$(jq -nc --arg k "$voice_key" '{stt:{endpoint:"http://stt.example.invalid:9000/",model:"stt-model",language:"cs",api_key:$k},tts:{endpoint:"http://tts.example.invalid:9001",model:"tts-model",voice:"smoke-voice",api_key:$k},silence_ms:1200}')")
+[ "$code" = 200 ] || fail "PUT /api/config/voice answered $code" "$(cat "$work/resp.json")"
+voice=$(curl -sf "$api/api/config/voice") || fail "GET /api/config/voice failed"
+jq -e '.stt == {endpoint:"http://stt.example.invalid:9000", model:"stt-model", language:"cs", has_key:true}
+	and .tts == {endpoint:"http://tts.example.invalid:9001", model:"tts-model", voice:"smoke-voice", has_key:true}
+	and .silence_ms == 1200' <<<"$voice" >/dev/null || fail "GET /api/config/voice does not show the saved values with has_key" "$voice"
+! grep -qF "$voice_key" <<<"$voice" || fail "GET /api/config/voice leaked a key" "$voice"
+
+# a spoken sentence: the hook adds the brief-answer instruction to that prompt and to no other
+vsession="$session-v"
+spoken="Čo robia agenti?"
+code=$(curl -s -o "$work/resp.json" -w '%{http_code}' -X POST "$api/api/voice/sentences" -H 'Content-Type: application/json' \
+	-d "$(jq -nc --arg s "$vsession" --arg t "$spoken" '{session_id:$s, terminal_id:"smoke-terminal", text:$t}')")
+[ "$code" = 201 ] || fail "POST /api/voice/sentences answered $code, want 201" "$(cat "$work/resp.json")"
+jq -e '.id | length > 0' "$work/resp.json" >/dev/null || fail "POST /api/voice/sentences returned no id" "$(cat "$work/resp.json")"
+prompt_event() { # prompt_event <prompt>
+	jq -nc --arg s "$vsession" --arg c "$proj" --arg p "$1" \
+		'{session_id:$s, cwd:$c, hook_event_name:"UserPromptSubmit", prompt:$p}'
+}
+run_hook voice_prompt "$(prompt_event 'Napíš testy pre parser.')"
+expect_allow "voice_prompt, a typed prompt"
+jq -e '.hookSpecificOutput.additionalContext | not' <<<"$hook_out" >/dev/null ||
+	fail "voice_prompt added context to a prompt that was not spoken" "$hook_out"
+run_hook voice_prompt "$(prompt_event "$spoken")"
+[ "$hook_rc" = 0 ] || fail "voice_prompt, the spoken prompt: exit $hook_rc, want 0" "$hook_out $hook_err"
+brief="Táto správa prišla hlasom. Odpovedz krátko, v celých vetách, bez kódu, tabuliek, zoznamov a ciest k súborom, aby sa to dalo počúvať. Keď sa pýta, čo robia agenti, použi nástroj agents_status."
+jq -e --arg b "$brief" '.hookSpecificOutput.hookEventName == "UserPromptSubmit" and .hookSpecificOutput.additionalContext == $b' <<<"$hook_out" >/dev/null ||
+	fail "voice_prompt did not print the brief-answer instruction as additionalContext" "$hook_out"
+
+# the agents of a session (none here) for the agents_status tool
+code=$(curl -s -o "$work/resp.json" -w '%{http_code}' "$api/api/workflow-agents?session_id=$vsession")
+[ "$code" = 200 ] || fail "GET /api/workflow-agents?session_id= answered $code" "$(cat "$work/resp.json")"
+jq -e '.agents | type == "array"' "$work/resp.json" >/dev/null || fail "GET /api/workflow-agents?session_id= has no agents array" "$(cat "$work/resp.json")"
 
 # no server of the machine was stopped, signalled or started by this script
 serves_after=$(pgrep -f 'stratus serve' | grep -vx "$server_pid" | sort -n || true)
