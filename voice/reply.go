@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -42,10 +43,25 @@ type expected struct {
 type transcriptLine struct {
 	Type      string `json:"type"`
 	Timestamp string `json:"timestamp"`
-	Message   struct {
+	// IsMeta marks a user line Claude Code wrote itself; SourceToolUseID names the tool call
+	// whose expansion it is (a Skill's instructions).
+	IsMeta          bool   `json:"isMeta"`
+	SourceToolUseID string `json:"sourceToolUseID"`
+	Message         struct {
 		ID      string          `json:"id"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
+	// Attachment is what an attachment line carries; a queued_command is a message the user
+	// typed while Claude was working, absorbed into the running turn.
+	Attachment struct {
+		Type      string `json:"type"`
+		Prompt    string `json:"prompt"`
+		HumanTurn bool   `json:"humanTurn"`
+		Origin    struct {
+			Kind string `json:"kind"`
+		} `json:"origin"`
+		Timestamp string `json:"timestamp"`
+	} `json:"attachment"`
 }
 
 type contentBlock struct {
@@ -70,7 +86,7 @@ func (r *Reader) Expect(s Sentence, from int64) {
 }
 
 // Line reads one transcript line that starts at byte offset and returns the texts of answers
-// it holds. Lines that are not JSON, and line types other than user and assistant, are skipped.
+// it holds. Lines that are not JSON, and other line types and attachments, are skipped.
 func (r *Reader) Line(offset int64, line []byte) []Reply {
 	var l transcriptLine
 	if err := json.Unmarshal(line, &l); err != nil {
@@ -78,29 +94,48 @@ func (r *Reader) Line(offset int64, line []byte) []Reply {
 	}
 	switch l.Type {
 	case "user":
-		r.userMessage(offset, l)
+		r.userMessage(offset, l.Timestamp, userText(l))
+	case "attachment":
+		a := l.Attachment
+		if a.Type == "queued_command" && (a.Origin.Kind == "human" || a.HumanTurn) {
+			r.userMessage(offset, cmp.Or(l.Timestamp, a.Timestamp), a.Prompt)
+		}
 	case "assistant":
 		return r.assistantMessage(l)
 	}
 	return nil
 }
 
-// userMessage ends the answer being read when the line has text (a typed prompt, a task
-// notification, a message from another agent) and starts the answer of the sentence it is.
-// A line with only tool results has no text and changes nothing.
-func (r *Reader) userMessage(offset int64, l transcriptLine) {
+// userText returns the text of a user line that is a message: a typed prompt, a task
+// notification or an agent's hand-back. It is "" for a line with only tool results, a skill's
+// expansion (meta, from a tool call) and an image placeholder (meta, "[Image: …]").
+func userText(l transcriptLine) string {
+	if l.IsMeta && l.SourceToolUseID != "" {
+		return ""
+	}
 	var parts []string
+	placeholders := true
 	for _, b := range contentBlocks(l.Message.Content) {
 		if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
 			parts = append(parts, b.Text)
+			placeholders = placeholders && strings.HasPrefix(strings.TrimSpace(b.Text), "[Image")
 		}
 	}
-	if len(parts) == 0 {
+	if l.IsMeta && placeholders {
+		return ""
+	}
+	return strings.Join(parts, " ")
+}
+
+// userMessage ends the answer being read when text is a message, typed or absorbed mid-turn,
+// and starts the answer of the sentence it is. Empty text (no message) changes nothing.
+func (r *Reader) userMessage(offset int64, timestamp, text string) {
+	text = normalize(text)
+	if text == "" {
 		return
 	}
 	r.endAnswer()
-	text := normalize(strings.Join(parts, " "))
-	at, _ := time.Parse(time.RFC3339Nano, l.Timestamp)
+	at, _ := time.Parse(time.RFC3339Nano, timestamp)
 	for i, e := range r.waiting {
 		if normalize(e.sentence.Text) != text {
 			continue

@@ -173,3 +173,30 @@ func TestReader_ExpiresAfterTenMinutes(t *testing.T) {
 		t.Error("a sentence older than ten minutes still waits for its reply")
 	}
 }
+
+func TestReader_ReadsReplyToQueuedSentence(t *testing.T) {
+	got := readFixture(t, "queued_sentence.jsonl")
+	want := []string{"Agenti práve spúšťajú testy balíka api."}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("replies = %q, want %q: a sentence typed while Claude works is absorbed as a queued command", got, want)
+	}
+}
+
+func TestReader_QueuedTypedCommandEndsReply(t *testing.T) {
+	r := NewReader()
+	r.Expect(spoken("Čo robia agenti?"), 0)
+	if got := feed(r, 0, fixtureLines(t, "queued_command.jsonl")); len(got) != 0 {
+		t.Errorf("replies = %q, want none: the answer to a command typed mid-turn is not the sentence's answer", got)
+	}
+	if r.Open() {
+		t.Error("the reply is still open after a typed command was absorbed")
+	}
+}
+
+func TestReader_SkillExpansionAndImageDoNotEndReply(t *testing.T) {
+	got := readFixture(t, "skill_first.jsonl")
+	want := []string{"Agenti pracujú na úlohe tri."}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("replies = %q, want %q: a skill's expansion and an image placeholder are not user messages", got, want)
+	}
+}
