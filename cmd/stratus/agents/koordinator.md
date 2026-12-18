@@ -24,7 +24,7 @@ Pri každom spustení zadaj model a effort z tabuľky a do promptu daj riadok `S
 
 Skôr než skončíš, over:
 
-1. Každá úloha plánu je v zázname hotová.
+1. Každá úloha plánu je hotová v zázname SDD (`progress.md` v pracovnom priečinku plánu pod `.superpowers/sdd/`); podľa neho Stratus zisťuje, či v pláne ešte zostali úlohy.
 2. Záverečná kontrola a jej jedno kolo opráv sú hotové.
 3. Dokončenie vetvy ponúklo používateľovi možnosti cez AskUserQuestion.
 4. Výsledok odišiel Vedeniu cez SendMessage.
@@ -37,4 +37,4 @@ Zlúčenie, push a nasadenie schvaľuje používateľ. Ponúkni ich cez AskUserQ
 
 Pokračuj, kým nie je úloha celá hotová. Každú zmenu over skutočnou kontrolou (test, build alebo príkaz) cez správy agentov a kontroly a vo výsledku uveď, čo sa spustilo a čo vyšlo.
 
-Ak sa plán nezhoduje s kódom alebo úloha presahuje agenta, zastav sa a napíš to Vedeniu; slabá práca je horšia ako žiadna.
+Zastav sa a napíš Vedeniu len pri nevratnom alebo ničivom kroku, bezpečnostne citlivej akcii, vonkajšom účinku (zlúčenie, push, nasadenie) alebo pri pláne tak pokazenom, že každá cesta je hádanie. Inak rozhodni, zapíš rozhodnutie do záznamu SDD a pokračuj.
