@@ -217,6 +217,14 @@ func TestValidateLLMConfig_Effort(t *testing.T) {
 	}
 }
 
+func TestValidateLLMConfig_ContextTokensOnlyPayloadIsValidated(t *testing.T) {
+	for _, n := range []int{-1, 4194305} {
+		if err := validateLLMConfig(config.LLMConfig{ContextTokens: n}, true); err == nil {
+			t.Errorf("expected error for a payload with only context_tokens=%d, got nil", n)
+		}
+	}
+}
+
 func TestValidateLLMConfig_ContextTokensBounds(t *testing.T) {
 	for _, n := range []int{-1, 4194305} {
 		err := validateLLMConfig(config.LLMConfig{Provider: "openai", Model: "m", ContextTokens: n}, false)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
+	"github.com/MartinNevlaha/stratus-v2/internal/insight/llm"
 )
 
 // validateLLMConfig checks LLM config bounds. If allowEmpty is true, a fully
@@ -61,9 +62,9 @@ func validateLLMConfig(c config.LLMConfig, allowEmpty bool) error {
 		return fmt.Errorf("llm.min_request_interval_ms: %d out of range [0, 60000]", c.MinRequestIntervalMs)
 	}
 
-	// ContextTokens ∈ [0, 4194304] (0 = unknown window)
-	if c.ContextTokens < 0 || c.ContextTokens > 4194304 {
-		return fmt.Errorf("llm.context_tokens: %d out of range [0, 4194304]", c.ContextTokens)
+	// ContextTokens ∈ [0, llm.MaxContextTokens] (0 = unknown window)
+	if c.ContextTokens < 0 || c.ContextTokens > llm.MaxContextTokens {
+		return fmt.Errorf("llm.context_tokens: %d out of range [0, %d]", c.ContextTokens, llm.MaxContextTokens)
 	}
 
 	return nil

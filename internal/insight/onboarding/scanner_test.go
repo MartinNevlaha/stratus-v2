@@ -336,9 +336,16 @@ func TestScanProject_ContextTokensWidenCaps(t *testing.T) {
 	if profile.ReadmeContent != readme {
 		t.Errorf("ReadmeContent length = %d, want the whole README (%d)", len(profile.ReadmeContent), len(readme))
 	}
+	found := false
 	for _, cf := range profile.ConfigFiles {
-		if strings.HasSuffix(cf.Path, "go.mod") && cf.Content != gomod {
-			t.Errorf("go.mod content length = %d, want the whole file (%d)", len(cf.Content), len(gomod))
+		if strings.HasSuffix(cf.Path, "go.mod") {
+			found = true
+			if cf.Content != gomod {
+				t.Errorf("go.mod content length = %d, want the whole file (%d)", len(cf.Content), len(gomod))
+			}
 		}
+	}
+	if !found {
+		t.Error("ConfigFiles missing go.mod")
 	}
 }
