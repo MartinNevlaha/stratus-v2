@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 
+const embed = vi.hoisted(() => ({ channel: null as null | { voiceOn: () => void; onVoiceOff: (cb: () => void) => () => void } }))
+vi.mock('../embed', () => ({ appChannel: () => embed.channel }))
 vi.mock('./listener', () => ({ startListener: vi.fn() }))
 vi.mock('./player', () => ({ createPlayer: vi.fn() }))
 
@@ -105,6 +107,7 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
 }
 
 beforeEach(() => {
+  embed.channel = null
   calls = []
   order = []
   tracks = []
@@ -217,6 +220,63 @@ describe('voiceMode.start', () => {
     expect(contexts[0].close).toHaveBeenCalled()
     expect(voiceMode.active).toBe('lead-2')
     expect(tracks[1].stop).not.toHaveBeenCalled()
+  })
+})
+
+describe('one voice terminal in the app window', () => {
+  let voiceOn: Mock
+  let voiceOff: (() => void) | undefined
+  let unsubscribe: Mock
+
+  beforeEach(() => {
+    voiceOff = undefined
+    voiceOn = vi.fn()
+    unsubscribe = vi.fn()
+    embed.channel = {
+      voiceOn,
+      onVoiceOff: (cb) => {
+        voiceOff = cb
+        return unsubscribe
+      },
+    }
+  })
+
+  it('should tell the app when voice mode starts', async () => {
+    const pending = startVoice()
+    expect(voiceOn).toHaveBeenCalledTimes(1)
+    await pending
+    expect(voiceOn).toHaveBeenCalledTimes(1)
+  })
+
+  it('should stop and release the microphone when the app says voice off', async () => {
+    await startVoice()
+    voiceOff!()
+    await vi.waitFor(() => expect(voiceMode.active).toBeNull())
+    expect(listener.stop).toHaveBeenCalled()
+    expect(tracks[0].stop).toHaveBeenCalled()
+    expect(contexts[0].close).toHaveBeenCalled()
+  })
+
+  it('should stop when the app says voice off while the microphone is still starting', async () => {
+    vi.mocked(startListener).mockClear()
+    const pending = startVoice()
+    voiceOff!()
+    await pending
+    expect(voiceMode.active).toBeNull()
+    expect(startListener).not.toHaveBeenCalled()
+    expect(tracks[0].stop).toHaveBeenCalled()
+  })
+
+  it('should stop listening for voice off once voice mode is off', async () => {
+    await startVoice()
+    await voiceMode.stop()
+    expect(unsubscribe).toHaveBeenCalled()
+  })
+
+  it('should work without an app channel', async () => {
+    embed.channel = null
+    await startVoice()
+    expect(voiceMode.active).toBe('lead-1')
   })
 })
 

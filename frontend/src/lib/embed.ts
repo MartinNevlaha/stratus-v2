@@ -8,6 +8,8 @@ export const APP_MSG = {
   clipboardRead: 'stratus-app:clipboard-read',
   clipboardText: 'stratus-app:clipboard-text',
   clipboardWrite: 'stratus-app:clipboard-write',
+  voiceOn: 'stratus-app:voice-on',
+  voiceOff: 'stratus-app:voice-off',
 } as const
 
 export type ChannelWindow = {
@@ -20,6 +22,10 @@ export interface AppChannel {
   requestClipboard(): Promise<string>
   writeClipboard(text: string): void
   onShowTerminal(cb: (id: string) => void): () => void
+  /** Tells the app this dashboard turned voice mode on; the app turns it off in the other projects. */
+  voiceOn(): void
+  /** Called when the app asks this dashboard to turn voice mode off. */
+  onVoiceOff(cb: () => void): () => void
 }
 
 const CLIPBOARD_TIMEOUT_MS = 3000
@@ -37,6 +43,7 @@ export function createAppChannel(win: ChannelWindow, parentOrigin: string | null
 
   const pending = new Map<string, (text: string) => void>()
   const showTerminalListeners = new Set<(id: string) => void>()
+  const voiceOffListeners = new Set<() => void>()
   let nextReq = 0
 
   win.addEventListener('message', (e) => {
@@ -48,6 +55,8 @@ export function createAppChannel(win: ChannelWindow, parentOrigin: string | null
       if (settle) settle(data.text)
     } else if (data.type === APP_MSG.showTerminal && typeof data.id === 'string') {
       for (const cb of [...showTerminalListeners]) cb(data.id)
+    } else if (data.type === APP_MSG.voiceOff) {
+      for (const cb of [...voiceOffListeners]) cb()
     }
   })
 
@@ -73,6 +82,13 @@ export function createAppChannel(win: ChannelWindow, parentOrigin: string | null
     onShowTerminal(cb) {
       showTerminalListeners.add(cb)
       return () => { showTerminalListeners.delete(cb) }
+    },
+    voiceOn() {
+      win.parent.postMessage({ type: APP_MSG.voiceOn }, parentOrigin)
+    },
+    onVoiceOff(cb) {
+      voiceOffListeners.add(cb)
+      return () => { voiceOffListeners.delete(cb) }
     },
   }
 }

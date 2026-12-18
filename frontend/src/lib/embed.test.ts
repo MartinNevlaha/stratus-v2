@@ -110,6 +110,37 @@ describe('createAppChannel', () => {
   })
 })
 
+describe('voice mode messages', () => {
+  it('should post voice-on to the parent origin', () => {
+    const { win, parent } = fakeWindow()
+    createAppChannel(win, PARENT)!.voiceOn()
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: APP_MSG.voiceOn }, PARENT)
+  })
+
+  it('should call the voice-off callback for a voice-off from the loopback parent', () => {
+    const { win, deliver } = fakeWindow()
+    const ch = createAppChannel(win, PARENT)!
+    const cb = vi.fn()
+    const off = ch.onVoiceOff(cb)
+    deliver({ type: APP_MSG.voiceOff })
+    expect(cb).toHaveBeenCalledTimes(1)
+    off()
+    deliver({ type: APP_MSG.voiceOff })
+    expect(cb).toHaveBeenCalledTimes(1)
+  })
+
+  it('should ignore a voice-off from another origin or another window', () => {
+    const { win, deliver } = fakeWindow()
+    const ch = createAppChannel(win, PARENT)!
+    const cb = vi.fn()
+    ch.onVoiceOff(cb)
+    deliver({ type: APP_MSG.voiceOff }, 'http://evil.example:80')
+    deliver({ type: APP_MSG.voiceOff }, 'http://127.0.0.1:9999')
+    deliver({ type: APP_MSG.voiceOff }, PARENT, { postMessage: vi.fn() })
+    expect(cb).not.toHaveBeenCalled()
+  })
+})
+
 describe('readClipboard', () => {
   it('should return the clipboard text when readText works', async () => {
     const clip = { readText: vi.fn().mockResolvedValue('local') }
@@ -118,12 +149,12 @@ describe('readClipboard', () => {
 
   it('should fall back to the app when readText rejects', async () => {
     const clip = { readText: vi.fn().mockRejectedValue(new Error('denied')) }
-    const channel = { requestClipboard: vi.fn().mockResolvedValue('from app'), writeClipboard: vi.fn(), onShowTerminal: vi.fn() }
+    const channel = { requestClipboard: vi.fn().mockResolvedValue('from app'), writeClipboard: vi.fn(), onShowTerminal: vi.fn(), voiceOn: vi.fn(), onVoiceOff: vi.fn() }
     await expect(readClipboard(clip, channel)).resolves.toBe('from app')
   })
 
   it('should fall back to the app when there is no Clipboard API', async () => {
-    const channel = { requestClipboard: vi.fn().mockResolvedValue('from app'), writeClipboard: vi.fn(), onShowTerminal: vi.fn() }
+    const channel = { requestClipboard: vi.fn().mockResolvedValue('from app'), writeClipboard: vi.fn(), onShowTerminal: vi.fn(), voiceOn: vi.fn(), onVoiceOff: vi.fn() }
     await expect(readClipboard(undefined, channel)).resolves.toBe('from app')
   })
 
@@ -136,7 +167,7 @@ describe('readClipboard', () => {
 describe('writeClipboard', () => {
   it('should not involve the app when writeText works', async () => {
     const clip = { writeText: vi.fn().mockResolvedValue(undefined) }
-    const channel = { requestClipboard: vi.fn(), writeClipboard: vi.fn(), onShowTerminal: vi.fn() }
+    const channel = { requestClipboard: vi.fn(), writeClipboard: vi.fn(), onShowTerminal: vi.fn(), voiceOn: vi.fn(), onVoiceOff: vi.fn() }
     await writeClipboard('t', clip, channel)
     expect(clip.writeText).toHaveBeenCalledWith('t')
     expect(channel.writeClipboard).not.toHaveBeenCalled()
@@ -144,7 +175,7 @@ describe('writeClipboard', () => {
 
   it('should hand the text to the app when writeText rejects', async () => {
     const clip = { writeText: vi.fn().mockRejectedValue(new Error('denied')) }
-    const channel = { requestClipboard: vi.fn(), writeClipboard: vi.fn(), onShowTerminal: vi.fn() }
+    const channel = { requestClipboard: vi.fn(), writeClipboard: vi.fn(), onShowTerminal: vi.fn(), voiceOn: vi.fn(), onVoiceOff: vi.fn() }
     await writeClipboard('t', clip, channel)
     expect(channel.writeClipboard).toHaveBeenCalledWith('t')
   })

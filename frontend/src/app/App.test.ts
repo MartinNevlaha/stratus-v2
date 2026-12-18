@@ -107,6 +107,24 @@ describe('App', () => {
     expect(post).toHaveBeenCalledWith({ type: APP_MSG.showTerminal, id: 'lead-1' }, 'http://127.0.0.1:41777')
   })
 
+  it('should post voice-off to the other project iframes and not back to the sender on a voice-on', async () => {
+    api.openProject.mockImplementation(async (root: string) => {
+      const port = root === '/p/alfa' ? 41777 : 41778
+      return { port, url: `http://127.0.0.1:${port}/` }
+    })
+    await start(stateOf([project('/p/alfa'), project('/p/beta')]))
+    onFocus('/p/alfa', 'lead-1')
+    await vi.waitFor(() => expect(frames()).toHaveLength(1))
+    onFocus('/p/beta', 'lead-2')
+    await vi.waitFor(() => expect(frames()).toHaveLength(2))
+    const [alfa, beta] = frames().map((f) => vi.spyOn(f.contentWindow!, 'postMessage'))
+    window.dispatchEvent(new MessageEvent('message', {
+      data: { type: APP_MSG.voiceOn }, origin: 'http://127.0.0.1:41777', source: frames()[0].contentWindow,
+    }))
+    expect(beta).toHaveBeenCalledWith({ type: APP_MSG.voiceOff }, 'http://127.0.0.1:41778')
+    expect(alfa).not.toHaveBeenCalledWith({ type: APP_MSG.voiceOff }, expect.anything())
+  })
+
   it('should recreate the iframe with the new url after a banner restart', async () => {
     api.openProject.mockResolvedValueOnce({ port: 41777, url: 'http://127.0.0.1:41777/' })
     await start(stateOf([project('/p/alfa', { outdated: true, version: '0.26.0' })], {

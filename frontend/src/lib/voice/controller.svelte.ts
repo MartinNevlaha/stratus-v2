@@ -2,6 +2,7 @@
 // sentence, then answers Claude's open question, holds the sentence or types it with Enter.
 // Replies to spoken sentences and Stratus's own announcements are read aloud.
 
+import { appChannel } from '../embed'
 import { answerWait, getVoiceConfig, listWaits, recordVoiceSentence, transcribeAudio } from '../api'
 import { appState } from '../store.svelte'
 import { listTerminals, terminalShowsDialog, type SessionInfo } from '../terminals'
@@ -87,13 +88,19 @@ class VoiceMode {
   #nextId = 0
 
   // Called from the toggle's click: the playback context is created and resumed before any
-  // await, so WebKit lets it play. Turns voice mode off on any other terminal first.
+  // await, so WebKit lets it play. Turns voice mode off on any other terminal first, and in the
+  // app window on every other project's dashboard too.
   async start(terminalId: string, terminal: () => VoiceTerminal | undefined): Promise<void> {
     void this.#teardown()
     const gen = this.#generation
     this.active = terminalId
     this.error = null
     this.#terminal = terminal
+    const channel = appChannel()
+    if (channel) {
+      this.#offs.push(channel.onVoiceOff(() => void this.stop()))
+      channel.voiceOn()
+    }
     let playback: AudioContext
     try {
       playback = new AudioContext()
@@ -124,7 +131,7 @@ class VoiceMode {
         this.error = PLAYBACK_ERROR
       },
     })
-    this.#offs = [
+    this.#offs.push(
       wsClient.on('voice_reply', (m) => this.#onReply(m.payload as VoiceReply)),
       wsClient.on('waits_changed', () => void this.#refreshWaits()),
       wsClient.on('session_state', (m) => this.#onSessionState(m.payload as SessionInfo)),
@@ -134,7 +141,7 @@ class VoiceMode {
         void this.#refreshTerminal()
         void this.#refreshWaits()
       }),
-    ]
+    )
     // Running flows the dashboard holds: one of them ending is announced.
     for (const f of appState.dashboard?.flows ?? []) this.#flows.set(f.id, f.status)
     await this.#refreshTerminal()
