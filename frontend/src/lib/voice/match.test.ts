@@ -11,7 +11,20 @@ describe('matchOptions', () => {
   })
 
   it('should match a label contained in the sentence as whole words', () => {
-    expect(matchOptions('no tak asi nie, vďaka', yesNo, false)).toEqual(['Nie'])
+    expect(matchOptions('no áno', yesNo, false)).toEqual(['Áno'])
+    expect(matchOptions('áno, prosím', yesNo, false)).toEqual(['Áno'])
+    expect(matchOptions('no tak nie', yesNo, false)).toEqual(['Nie'])
+  })
+
+  it('should match no label when the sentence is much longer than the label', () => {
+    expect(matchOptions('nie som si istý, skús to inak', yesNo, false)).toEqual([])
+    expect(matchOptions('áno ale len testy', yesNo, false)).toEqual([])
+    expect(matchOptions('no tak asi nie, vďaka', yesNo, false)).toEqual([])
+  })
+
+  it('should allow two extra words per label in a multi-select', () => {
+    expect(matchOptions('chcem testy a lint', ['Testy', 'Lint'], true)).toEqual(['Testy', 'Lint'])
+    expect(matchOptions('chcem testy a lint a ešte niečo', ['Testy', 'Lint'], true)).toEqual([])
   })
 
   it('should not match a label that is only part of a word', () => {

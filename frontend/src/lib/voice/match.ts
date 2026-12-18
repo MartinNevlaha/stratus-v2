@@ -1,6 +1,9 @@
 // Which option labels a spoken sentence names. Pure: no I/O.
 
 const MAX_NUMBER_WORDS = 4
+// A sentence names a label only when it is about as short as the label: a longer one is a
+// free-form answer that merely mentions it ("nie som si istý" is not "Nie").
+const EXTRA_WORDS = 2
 
 // Words that pick the option at the same index, as they look after normalize().
 const NUMBER_WORDS: string[][] = [
@@ -37,9 +40,12 @@ export function matchOptions(sentence: string, labels: string[], multi: boolean)
       return o !== n && hasWords(o, n)
     })
   })
-  if (picked.length > 0) return multi || picked.length === 1 ? picked : []
-
   const words = spoken.split(' ')
+  const labelWords = picked.reduce((n, label) => n + normalize(label).split(' ').length, 0)
+  if (picked.length > 0 && words.length <= labelWords + EXTRA_WORDS) {
+    return multi || picked.length === 1 ? picked : []
+  }
+
   if (words.length > MAX_NUMBER_WORDS) return []
   const byNumber = labels.filter((_, i) => NUMBER_WORDS[i]?.some((w) => words.includes(w)))
   return multi || byNumber.length === 1 ? byNumber : []

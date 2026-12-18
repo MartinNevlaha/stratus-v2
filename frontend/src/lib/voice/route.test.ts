@@ -95,6 +95,15 @@ describe('routeSentence', () => {
     expect(route).not.toHaveProperty('label')
   })
 
+  it('should answer with the sentence itself when a label is only a word of a long sentence', () => {
+    const waits = [wait({ questions: [q('Pokračovať?', ['Áno', 'Nie'])] })]
+    expect(routeSentence({ ...base, text: 'Nie som si istý, skús to inak.', waits })).toEqual({
+      kind: 'answer',
+      waitId: 'w1',
+      answers: { 'Pokračovať?': 'Nie som si istý, skús to inak.' },
+    })
+  })
+
   it('should answer a multi-select question with the named labels joined by ", "', () => {
     const waits = [wait({ questions: [q('Čo spustiť?', ['Testy', 'Lint', 'Build'], true)] })]
     expect(routeSentence({ ...base, text: 'build a testy', waits })).toEqual({
