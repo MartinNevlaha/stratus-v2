@@ -95,6 +95,7 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 		json200(w, map[string]any{"changed": false})
 		return
 	}
+	s.followVoiceSession(in)
 	usage := s.readSessionUsage(in)
 	session, changed, err := s.db.ApplySessionEvent(db.SessionEvent{
 		Event: in.Event, SessionID: in.SessionID, TerminalID: in.TerminalID,
@@ -118,6 +119,25 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 		s.attachCoordinatorSession(in)
 	}
 	json200(w, map[string]any{"changed": changed})
+}
+
+// followVoiceSession tells the voice store what reading answers to spoken sentences needs:
+// the session's transcript, the end of its turn and the end of the session. Only events of
+// the session itself count: an agent's event may carry the agent's own transcript.
+func (s *Server) followVoiceSession(in sessionEventInput) {
+	if s.voice == nil || in.AgentID != "" {
+		return
+	}
+	if in.Event == db.SessionEventEnd {
+		s.voice.EndSession(in.SessionID)
+		return
+	}
+	if in.TranscriptPath != "" && s.sessionTranscriptAllowed(in.TranscriptPath) {
+		s.voice.SetTranscript(in.SessionID, in.TranscriptPath)
+	}
+	if in.Event == db.SessionEventStop || in.Event == db.SessionEventStopFailure {
+		s.voice.EndTurn(in.SessionID)
+	}
 }
 
 // readSessionUsage reads the token totals of the session's transcript on stop, at most once

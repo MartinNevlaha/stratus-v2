@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
+	"github.com/MartinNevlaha/stratus-v2/voice"
 )
 
 const (
@@ -20,6 +22,9 @@ const (
 	maxSpeechReqBody = 256 << 10
 	maxSpeechAudio   = 20 << 20
 	speechTimeout    = 60 * time.Second
+	// voicePollInterval is how often the transcript of a session with a spoken sentence is
+	// read for its answer.
+	voicePollInterval = time.Second
 )
 
 // speechSettings returns the speech settings as they are now, read while no config save runs.
@@ -146,9 +151,43 @@ func (s *Server) handleVoiceSentence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sentence := s.voice.Add(in.SessionID, in.TerminalID, in.Text)
+	if tail := s.voice.WatchReplies(in.SessionID); tail != nil {
+		go s.pollVoiceReplies(tail)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(map[string]string{"id": sentence.ID})
+}
+
+// pollVoiceReplies reads the session's transcript every voicePollInterval and broadcasts
+// each answer text to a spoken sentence as voice_reply, until the tail is done.
+func (s *Server) pollVoiceReplies(tail *voice.Tail) {
+	every := s.voicePollEvery
+	if every == 0 {
+		every = voicePollInterval
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	logged := false
+	for range ticker.C {
+		replies, open, err := tail.Poll()
+		if err != nil && !logged {
+			// Logged once per tail: the transcript is read every second.
+			log.Printf("voice: read answers to spoken sentences: %v", err)
+			logged = true
+		}
+		for _, r := range replies {
+			s.hub.BroadcastJSON("voice_reply", map[string]string{
+				"session_id":  r.Sentence.SessionID,
+				"terminal_id": r.Sentence.TerminalID,
+				"sentence_id": r.Sentence.ID,
+				"text":        r.Text,
+			})
+		}
+		if !open {
+			return
+		}
+	}
 }
 
 // POST /api/voice/prompt — tells the UserPromptSubmit hook whether a prompt is a sentence the

@@ -1,0 +1,4 @@
+{"type":"user","uuid":"u0","parentUuid":null,"isSidechain":false,"sessionId":"s1","timestamp":"2026-12-18T09:50:00.000Z","message":{"role":"user","content":"Čo robia agenti?"}}
+{"type":"assistant","uuid":"a0","parentUuid":"u0","isSidechain":false,"sessionId":"s1","timestamp":"2026-12-18T09:50:02.000Z","message":{"id":"msg_31","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"Stará odpoveď."}],"stop_reason":"end_turn"}}
+{"type":"user","uuid":"u1","parentUuid":"a0","isSidechain":false,"sessionId":"s1","timestamp":"2026-12-18T10:00:01.120Z","message":{"role":"user","content":"Čo robia  agenti?"}}
+{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"sessionId":"s1","timestamp":"2026-12-18T10:00:02.500Z","message":{"id":"msg_32","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"Nová odpoveď."}],"stop_reason":"end_turn"}}

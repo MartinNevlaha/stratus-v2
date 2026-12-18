@@ -43,7 +43,10 @@ type Server struct {
 	flows       *flow.Tracker
 	waits       *waits.Store // open questions and permission requests
 	voice       *voice.Store // sentences the user spoke into the window
-	clientCount func() int   // dashboards connected; nil means hub.ClientCount (a test seam)
+	// voicePollEvery is how often a session's transcript is read for answers to its spoken
+	// sentences; 0 means voicePollInterval (a test seam).
+	voicePollEvery time.Duration
+	clientCount    func() int // dashboards connected; nil means hub.ClientCount (a test seam)
 	// awaitCheck is how often a held await looks for a dashboard; 0 means awaitClientCheck (a test seam).
 	awaitCheck  time.Duration
 	terminal    *terminal.Manager
