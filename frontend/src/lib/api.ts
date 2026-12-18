@@ -41,6 +41,7 @@ import type {
   ClaudeSession,
   SessionsCheckResponse,
   UsageResponse,
+  PlanUsage,
   VoiceConfig,
   VoiceConfigUpdate,
   Wait,
@@ -156,6 +157,7 @@ export const getRoleBlocks = () => get<RoleBlocks>('/roles/blocks')
 export const listClaudeSessions = () => get<{ sessions: ClaudeSession[] }>('/claude-sessions')
 export const getSessionsCheck = () => get<SessionsCheckResponse>('/sessions/check')
 export const getUsage = (days = 30) => get<UsageResponse>('/usage', { days: String(days) })
+export const getPlanUsage = () => get<PlanUsage>('/plan-usage')
 export const setTaskDifficulty = (flowId: string, index: number, difficulty: Difficulty) =>
   put<Flow>(`/flows/${encodeURIComponent(flowId)}/tasks/${index}/difficulty`, { difficulty })
 export const listWorkflows = () => get<WorkflowState[]>('/workflows')
