@@ -92,7 +92,7 @@ The table is layered cell by cell and changed in the Tím table of the window, w
 ### Rules of the roles
 - **Rule 1 — a plan first.** `implementacia` runs only in a flow with an approved plan; `agent_guard` checks that at launch.
 - **Rule 2 — who writes what.** `kontrola` writes nothing, `diagnostika` writes only in its own worktree and `navrh-a-plan` writes only Markdown under `docs/`; `phase_guard` enforces it.
-- **Rule 3 — you decide on release.** A `git push`, a merge into the main branch, a `gh pr merge` and every command listed in `release.deploy_commands` of `.stratus.json` (for example `make release`) ask you first. In bypass mode the command waits for your decision in the Stratus window (Povoliť raz, Povoliť do konca flow, Zamietnuť). Until a decision is made it stays held for at most 600 s and is then blocked with the reason. „Povoliť do konca flow“ grants one kind of command (for example push) until the flow ends; in the other modes the permission request of a release command in a flow carries the same button in the window, and that request itself is still allowed in the terminal. Granted kinds show on the flow card. Only you decide: a Bash call to Stratus's own approval and decision endpoints is blocked. Set the deploy commands in Settings → Príkazy na nasadenie, with `PUT /api/config/release` or in `.stratus.json`.
+- **Rule 3 — you decide on release.** A `git push`, a merge into the main branch, a `gh pr merge` and every command listed in `release.deploy_commands` of `.stratus.json` (for example `make release`) ask you first. In bypass mode the command waits for your decision in the Stratus window (Povoliť raz, Povoliť do konca flow, Zamietnuť). Until a decision is made it stays held for at most 600 s and is then blocked with the reason; when no window is connected, it is blocked with the reason after about 5 s (a window reload within that time keeps it held). „Povoliť do konca flow“ grants one kind of command (for example push) until the flow ends; in the other modes the permission request of a release command in a flow carries the same button in the window, and that request itself is still allowed in the terminal. Granted kinds show on the flow card. Only you decide: a Bash call to Stratus's own approval and decision endpoints is blocked. Set the deploy commands in Settings → Príkazy na nasadenie, with `PUT /api/config/release` or in `.stratus.json`.
 
 ### Dashboard
 - **Overview** — the running flow with its steps and plan progress, earlier workflows as history, delegated agents
@@ -157,7 +157,7 @@ Real-time metrics visualization for the workflows recorded so far:
 |------|-----------|
 | `phase_guard` | Holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own git worktree; blocks the call when its input cannot be read |
 | `agent_guard` | Checks the `Stratus: …` launch line, the model and the effort of every role agent launch (`Agent`, `Task`) against the roles table; blocks the launch with the reason |
-| `release_guard` | Asks before a push, a merge into the main branch, a pull request merge and the `release.deploy_commands`; in bypass mode holds them up to 600 s for your decision in the window; blocks Bash calls to Stratus's own approval endpoints; records released kinds in the flow |
+| `release_guard` | Asks before a push, a merge into the main branch, a pull request merge and the `release.deploy_commands`; in bypass mode holds them up to 600 s for your decision in the window, about 5 s when no window is connected; blocks Bash calls to Stratus's own approval endpoints; records released kinds in the flow |
 | `watcher` | Queues written files for Vexor re-indexing |
 | `session_start` | Registers the session and tells it how flows work, which flow it takes part in and which role agents to use with which model and effort |
 | `agent_activity` | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files |
@@ -331,10 +331,12 @@ POST   /api/flows/observe                Hooks report Superpowers skills and fil
 GET    /api/roles                        Effective roles table with its layers, sources and the model catalog
 PUT    /api/roles?scope=global|project   Replace the global or the project layer of the table
 POST   /api/roles/check                  Check a role agent launch (subagent_type, model, effort, prompt) — used by agent_guard
+GET    /api/roles/blocks                 Blocks of the rule hooks in this project over the last 30 days, per hook (the Tím table)
 GET    /api/config/release               Deploy commands that ask before they run (rule 3)
 PUT    /api/config/release               Replace them (at most 20, each 1–200 characters)
 POST   /api/release/check                Decide a push, merge or deploy command — used by release_guard
 POST   /api/release/record               Record a released command in the flow
+POST   /api/waits/{id}/decide            Decide a held release command: once, flow or deny (the release card in the window)
 POST   /api/flows/{id}/release-grant     Grant one kind of command until the flow ends
 ```
 
