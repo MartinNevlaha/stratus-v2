@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +13,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestParseCoordinatorRunArgs(t *testing.T) {
@@ -278,5 +282,86 @@ func TestCoordinatorRun_ExecFailureExits1(t *testing.T) {
 	}
 	if !strings.Contains(h.out.String(), "Koordinátora sa nepodarilo spustiť: ") {
 		t.Errorf("output = %q", h.out)
+	}
+}
+
+// TestCoordinatorRun_InterruptEndsOnlyTheSetupStep runs coordinator-run in a child process
+// with its own process group and presses Ctrl+C there (SIGINT to that group) while a setup
+// step hangs. The step ends, the next one runs, and the launch goes on to claude.
+func TestCoordinatorRun_InterruptEndsOnlyTheSetupStep(t *testing.T) {
+	if os.Getenv("STRATUS_TEST_COORDINATOR_RUN_CHILD") == "1" {
+		f := newFakeServer(t)
+		// The trap makes the step end within 0.1 s even when a sleep starts just after the signal.
+		f.setup = []string{"trap 'exit 130' INT; echo started; while :; do sleep 0.1; done", "echo next"}
+		h := newHarness(f, gitRepo(t))
+		h.run.out = os.Stdout
+		h.run.exec = func(argv []string) error { fmt.Println("EXEC", strings.Join(argv, " ")); return nil }
+		fmt.Println("CODE", h.run.run(context.Background(), "flow-1", []string{"claude"}))
+		return
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCoordinatorRun_InterruptEndsOnlyTheSetupStep$")
+	cmd.Env = append(os.Environ(), "STRATUS_TEST_COORDINATOR_RUN_CHILD=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	killGroup := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	t.Cleanup(killGroup)
+	timer := time.AfterFunc(20*time.Second, killGroup)
+	defer timer.Stop()
+
+	var out strings.Builder
+	sc := bufio.NewScanner(stdout)
+	started := false
+	for !started && sc.Scan() {
+		out.WriteString(sc.Text() + "\n")
+		started = sc.Text() == "started"
+	}
+	if !started {
+		t.Fatalf("the setup step never started:\n%s\nstderr:\n%s", out.String(), stderr.String())
+	}
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	for sc.Scan() {
+		out.WriteString(sc.Text() + "\n")
+	}
+	waitErr := cmd.Wait()
+
+	got := out.String()
+	for _, want := range []string{"zlyhala (130), pokračujem.\n", "Príprava: echo next\nnext\n", "EXEC claude\nCODE 0\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q (wait: %v):\n%s\nstderr:\n%s", want, waitErr, got, stderr.String())
+		}
+	}
+}
+
+func TestEnterDir_SetsPWD(t *testing.T) {
+	t.Chdir(t.TempDir()) // restored after the test
+	t.Setenv("PWD", "/stale")
+	dir := t.TempDir()
+
+	if err := enterDir(dir); err != nil {
+		t.Fatalf("enterDir: %v", err)
+	}
+	if got := os.Getenv("PWD"); got != dir {
+		t.Errorf("PWD = %q, want %q", got, dir)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := filepath.EvalSymlinks(dir); wd != dir && wd != want {
+		t.Errorf("working directory = %q, want %q", wd, dir)
+	}
+	if err := enterDir(filepath.Join(dir, "missing")); err == nil {
+		t.Error("want an error for a missing directory")
 	}
 }

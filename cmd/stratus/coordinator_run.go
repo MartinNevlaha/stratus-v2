@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 	"time"
 
@@ -50,10 +51,9 @@ func cmdCoordinatorRun() {
 		root:   root,
 		client: &http.Client{Timeout: 10 * time.Second},
 		out:    os.Stdout,
-		chdir:  os.Chdir,
+		chdir:  enterDir,
 		exec:   execReplace,
 	}
-	// No signal handling: Ctrl+C reaches the whole foreground group and ends a hanging setup.
 	os.Exit(run.run(context.Background(), flowID, argv))
 }
 
@@ -72,6 +72,18 @@ func parseCoordinatorRunArgs(args []string) (flowID string, argv []string, err e
 		return "", nil, fmt.Errorf("usage: stratus coordinator-run --flow <id> -- <claude argv...>: the command to start is missing")
 	}
 	return *id, flags.Args(), nil
+}
+
+// enterDir changes to dir and points PWD at it, so claude does not inherit the PWD of the
+// directory the terminal started in.
+func enterDir(dir string) error {
+	if err := os.Chdir(dir); err != nil {
+		return fmt.Errorf("enter %s: %w", dir, err)
+	}
+	if err := os.Setenv("PWD", dir); err != nil {
+		return fmt.Errorf("set PWD to %s: %w", dir, err)
+	}
+	return nil
 }
 
 // execReplace replaces the process with argv. It returns only when that fails.
@@ -98,7 +110,7 @@ func (c coordinatorRun) run(ctx context.Context, flowID string, argv []string) i
 	c.postReady(flowID, readyBody{Worktree: dir, Branch: branch})
 
 	if err := c.chdir(dir); err != nil {
-		fmt.Fprintf(c.out, "Koordinátora sa nepodarilo spustiť: change to %s: %v\n", dir, err)
+		fmt.Fprintf(c.out, "Koordinátora sa nepodarilo spustiť: %v\n", err)
 		return 1
 	}
 	if err := c.exec(argv); err != nil {
@@ -152,12 +164,23 @@ func (c coordinatorRun) prepare(ctx context.Context, flowID string) (dir, branch
 	// Setup commands may fail; Run reports each failure and the launch goes on. Only a setup
 	// that finished cleanly is marked done, so an interrupted or failed one runs again.
 	steps := worktree.SetupCommands(dir, cfg.SetupCommands)
-	if worktree.Succeeded(steps, worktree.Run(ctx, steps, c.out)) {
+	if worktree.Succeeded(steps, runSetup(ctx, steps, c.out)) {
 		if err := worktree.MarkSetupDone(ctx, dir); err != nil {
 			fmt.Fprintf(c.out, "Dokončenie prípravy sa nepodarilo zapísať (%v), pri ďalšom spustení pobeží znova.\n", err)
 		}
 	}
 	return dir, branch, nil
+}
+
+// runSetup runs the setup steps while Ctrl+C is caught. The steps run in the terminal's
+// foreground process group, so Ctrl+C still ends a step that hangs, and the launch goes on to
+// claude. Only caught (not ignored) signals return to their default across exec, so claude
+// handles Ctrl+C as usual.
+func runSetup(ctx context.Context, steps []worktree.Step, out io.Writer) []worktree.Result {
+	interrupts := make(chan os.Signal, 1) // never read: Notify drops what does not fit
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+	return worktree.Run(ctx, steps, out)
 }
 
 // readyBody is the body of POST /api/flows/{id}/coordinator/ready.
