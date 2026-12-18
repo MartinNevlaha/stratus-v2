@@ -195,7 +195,9 @@ The rule hooks read a Bash command as text and cannot look inside strings handed
 
 ## Install
 
-**Requirements:** Go 1.25 or newer
+**Requirements:** Go 1.25 or newer, and Claude Code 2.1.295 or newer (verified with 2.1.352).
+
+Claude Code 2.1.295 is the first that honors `onFailure: "block"` on command hooks, which the rule hooks (`agent_guard`, `phase_guard`, `release_guard`) rely on to block a call they cannot check. The other hook features came earlier: `PostModelSwitch` in 2.1.251, plugins loaded from `.claude/skills` in 2.1.157, `effort.level` in hook input in 2.1.133, `StopFailure` in 2.1.78, and `PostToolUseFailure` by 2.1.119. With an older Claude Code the `stratus` plugin's hooks are not loaded or do not block.
 
 ```bash
 go install github.com/MartinNevlaha/stratus-v2/cmd/stratus@latest
