@@ -254,7 +254,8 @@ class VoiceMode {
       }
       case 'send': {
         const outcome = await this.#type(text, gen, false)
-        if (outcome === 'stopped') return
+        // Voice mode may have moved to another terminal during the Enter delay.
+        if (outcome === 'stopped' || gen !== this.#generation) return
         const id = this.#add(text, ...this.#entryState(outcome))
         if (outcome === 'enter_held') this.#typed.add(id)
       }

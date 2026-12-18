@@ -411,6 +411,45 @@ describe('a spoken sentence', () => {
     expect(posted('/api/voice/sentences')).toHaveLength(1)
   })
 
+  it('should send nothing of a sentence to a terminal voice mode moved to during its Enter delay', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    world.terminals = [lead(), lead('lead-2', session({ session_id: 's2', terminal_id: 'lead-2' }))]
+    const other = { ...term, sent: [] as string[], lines: [] as string[], connected: true }
+    await startVoice()
+    utter('Pridaj aj test.')
+    await until(() => term.sent.length === 1)
+    // A dialog opens in the first terminal while voice mode moves to the second one.
+    term.lines = ['❯ 1. Yes', '  2. No']
+    await voiceMode.start('lead-2', () => other)
+    await vi.advanceTimersByTimeAsync(150)
+    await settle()
+
+    // One list per start, then the one the event asks for.
+    emit('waits_changed', { count: 0 })
+    await until(() => calls.filter((c) => c.path === '/api/waits').length === 3)
+    await vi.advanceTimersByTimeAsync(150)
+    await settle()
+    expect(other.sent).toEqual([])
+    expect(voiceMode.entries).toEqual([])
+    expect(term.sent).toEqual(['Pridaj aj test.'])
+  })
+
+  it('should not show a sentence of the first terminal in the panel of the second one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    world.terminals = [lead(), lead('lead-2', session({ session_id: 's2', terminal_id: 'lead-2' }))]
+    const other = { ...term, sent: [] as string[], lines: [] as string[], connected: true }
+    await startVoice()
+    utter('Pridaj aj test.')
+    await until(() => term.sent.length === 1)
+    await voiceMode.start('lead-2', () => other)
+    await vi.advanceTimersByTimeAsync(150)
+    await settle()
+    // The first terminal still gets the Enter of its own sentence.
+    expect(term.sent).toEqual(['Pridaj aj test.', '\r'])
+    expect(voiceMode.entries).toEqual([])
+    expect(other.sent).toEqual([])
+  })
+
   it('should keep the sentence unsent and unrecorded when the terminal is not connected', async () => {
     term.connected = false
     await startVoice()
