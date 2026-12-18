@@ -208,13 +208,18 @@ func (r *Reader) Quiet(now time.Time) {
 	}
 }
 
-// Expire drops the sentences spoken more than ten minutes before now, the one whose answer
-// is being read included.
+// Expire drops the sentences still waiting that were spoken more than ten minutes before
+// now. The answer being read is dropped as late only once its turn ended; while the turn runs
+// (a long task answers at its end) it is kept up to replyTTL.
 func (r *Reader) Expire(now time.Time) {
 	r.waiting = slices.DeleteFunc(r.waiting, func(e expected) bool {
 		return now.Sub(e.sentence.At) > sentenceTTL
 	})
-	if r.current != nil && now.Sub(r.current.At) > sentenceTTL {
+	ttl := sentenceTTL
+	if r.turnEnd.IsZero() {
+		ttl = replyTTL
+	}
+	if r.current != nil && now.Sub(r.current.At) > ttl {
 		r.endAnswer()
 	}
 }

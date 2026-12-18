@@ -159,6 +159,7 @@ func TestReader_ExpiresAfterTenMinutes(t *testing.T) {
 	r.Expect(spoken("Ahoj"), 0)
 	r.Expect(Sentence{ID: "v2", SessionID: "s1", Text: "Svet", At: spokenAt.Add(time.Minute)}, 0)
 	feed(r, 0, lines(lineQuestion))
+	r.EndTurn(spokenAt.Add(2 * time.Minute)) // the answer to "Ahoj" ends with its turn
 
 	r.Expire(spokenAt.Add(10 * time.Minute))
 	if !r.Open() {
@@ -171,6 +172,26 @@ func TestReader_ExpiresAfterTenMinutes(t *testing.T) {
 	r.Expire(spokenAt.Add(11*time.Minute + time.Second))
 	if r.Open() {
 		t.Error("a sentence older than ten minutes still waits for its reply")
+	}
+}
+
+func TestReader_ReplyOfARunningTurnOutlivesTenMinutes(t *testing.T) {
+	// "Run the tests and tell me the result": twelve minutes of tool calls, then the answer.
+	r := NewReader()
+	r.Expect(spoken("Ahoj"), 0)
+	feed(r, 0, lines(lineQuestion))
+
+	r.Expire(spokenAt.Add(12 * time.Minute))
+	if !r.Open() {
+		t.Fatal("the answer of a turn still running was dropped after ten minutes")
+	}
+	if got := feed(r, int64(len(lineQuestion)), lines(lineFirst)); !reflect.DeepEqual(got, []string{"Prvá."}) {
+		t.Errorf("replies = %q, want the late answer", got)
+	}
+
+	r.Expire(spokenAt.Add(replyTTL + time.Second))
+	if r.Open() {
+		t.Error("an answer whose turn never ends is still read after replyTTL")
 	}
 }
 
