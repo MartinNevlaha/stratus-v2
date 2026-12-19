@@ -256,6 +256,28 @@ func (s *Server) handleListTerminals(w http.ResponseWriter, r *http.Request) {
 	json200(w, map[string]any{"terminals": views})
 }
 
+// leadOptions returns the options of a new lead terminal and the warnings to show before it
+// starts. An empty mode starts it in the mode of the roles table. The caller holds terminalsMu,
+// so that the label stays unique until the terminal is created.
+func (s *Server) leadOptions(claude, mode string, live []terminal.Info) (terminal.CreateOptions, []string) {
+	label := nextLabel(leadLabel, liveOfKind(live, terminal.KindLead))
+	rcName := s.leadName(label)
+	unset, warnings := s.leadLaunch()
+	lead := *roles.Default().Lead
+	if table, err := s.effectiveRoles(); err != nil {
+		log.Printf("terminals: %v", err)
+		warnings = append(warnings, "Tabuľku rolí sa nepodarilo načítať, Vedenie beží s predvoleným modelom.")
+	} else {
+		lead = *table.Lead
+	}
+	if mode == "" {
+		mode = lead.Mode
+	}
+	return terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: mode,
+		Command: leadCommand(claude, rcName, mode, lead), Unset: unset, Env: s.sessionEnv("lead"),
+		Model: lead.Model, Effort: lead.Effort}, warnings
+}
+
 // handleCreateTerminal starts a lead (Vedenie) or a shell terminal.
 func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -292,24 +314,7 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	defer s.terminalsMu.Unlock()
 	live := s.terminals.List()
 	if in.Kind == terminal.KindLead {
-		label := nextLabel(leadLabel, liveOfKind(live, terminal.KindLead))
-		rcName := s.leadName(label)
-		var unset []string
-		unset, warnings = s.leadLaunch()
-		lead := *roles.Default().Lead
-		if table, err := s.effectiveRoles(); err != nil {
-			log.Printf("terminals: %v", err)
-			warnings = append(warnings, "Tabuľku rolí sa nepodarilo načítať, Vedenie beží s predvoleným modelom.")
-		} else {
-			lead = *table.Lead
-		}
-		mode := in.PermissionMode
-		if mode == "" {
-			mode = lead.Mode
-		}
-		opts = terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: mode,
-			Command: leadCommand(claude, rcName, mode, lead), Unset: unset, Env: s.sessionEnv("lead"),
-			Model: lead.Model, Effort: lead.Effort}
+		opts, warnings = s.leadOptions(claude, in.PermissionMode, live)
 	} else {
 		opts = terminal.CreateOptions{Kind: terminal.KindShell, Label: nextLabel(shellLabel, liveOfKind(live, terminal.KindShell))}
 	}
