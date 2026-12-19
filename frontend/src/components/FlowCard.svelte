@@ -36,8 +36,10 @@
   let liveTerminals = $state<TerminalInfo[] | null>(null)
   let coordinatorTerminal = $derived(flow.status === 'running' ? (flow.coordinator?.terminal_id ?? '') : '')
 
+  let running = $derived(flow.status === 'running')
+
   $effect(() => {
-    if (flow.status !== 'running') return
+    if (!running) return
     const load = () => {
       listTerminals()
         .then((ts) => { liveTerminals = ts })

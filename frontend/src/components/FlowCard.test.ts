@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { mount, unmount } from 'svelte'
+import { mount, unmount, flushSync } from 'svelte'
 import FlowCard from './FlowCard.svelte'
+import { reactiveFlowProps } from './flowCardProps.svelte'
 import type { Flow } from '$lib/types'
 import { terminalFocus } from '$lib/terminalFocus.svelte'
 
@@ -428,4 +429,20 @@ it('should show the server message without asking when resuming is refused other
     expect(target.textContent).not.toContain('409')
     expect(confirm).not.toHaveBeenCalled()
   } finally { await cleanup() }
+})
+
+it('should list the terminals once when the flow object is replaced with the same status', async () => {
+  const props = reactiveFlowProps(flow)
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const app = mount(FlowCard, { target, props })
+  try {
+    await vi.waitFor(() => expect(listTerminals).toHaveBeenCalledTimes(1))
+    for (let i = 0; i < 5; i++) {
+      props.flow = { ...flow, updated_at: `2026-12-17T10:0${i}:00Z` } as Flow
+      flushSync()
+      await Promise.resolve()
+    }
+    expect(listTerminals).toHaveBeenCalledTimes(1)
+  } finally { await unmount(app); target.remove() }
 })
