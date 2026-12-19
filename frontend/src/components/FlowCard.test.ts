@@ -372,6 +372,17 @@ it('should not offer resuming for an ended flow', async () => {
   } finally { await cleanup() }
 })
 
+it('should show the launch warnings after resuming', async () => {
+  listTerminals.mockResolvedValue([])
+  resumeFlow.mockResolvedValue({ terminal_id: 'lead-3', label: 'Vedenie 2', warnings: ['Remote Control nebude fungovať: X nastavuje Y.'] })
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy())
+    buttonOf(target, 'Pokračovať vo flowe')!.click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Remote Control nebude fungovať: X nastavuje Y.'))
+  } finally { await cleanup() }
+})
+
 it('should resume and focus the new terminal', async () => {
   listTerminals.mockResolvedValue([])
   resumeFlow.mockResolvedValue({ terminal_id: 'lead-3', label: 'Vedenie 2', warnings: [] })

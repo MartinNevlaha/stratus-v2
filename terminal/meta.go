@@ -31,7 +31,7 @@ type CreateOptions struct {
 	Command        []string // nil runs the user's shell
 	Unset          []string // variables the holder and its child do not get
 	Env            []string // extra NAME=value pairs the holder and its child get; they win over inherited ones
-	FlowID         string   // the flow a coordinator runs
+	FlowID         string   // the flow a coordinator runs, or the flow a resumed lead was opened for
 	Model          string   // the model a lead or coordinator was launched with
 	Effort         string   // the effort a lead or coordinator was launched with; "" when none was asked for
 }

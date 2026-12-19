@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -27,13 +28,19 @@ func probeScope(timeout time.Duration) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("probe systemd scope: no answer within %v: %w", timeout, ctx.Err())
 		}
-		return fmt.Errorf("probe systemd scope: %w: %s", err, strings.TrimSpace(string(out)))
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("probe systemd scope: %w: %s", err, msg)
+		}
+		return fmt.Errorf("probe systemd scope: %w", err)
 	}
 	return nil
 }
 
 // scopeAvailable probes once per process; tests replace it.
 var scopeAvailable = sync.OnceValue(func() bool {
+	if runtime.GOOS != "linux" {
+		return false // systemd user scopes exist only on Linux
+	}
 	if err := probeScope(2 * time.Second); err != nil {
 		log.Printf("terminal: systemd user scopes unavailable (%v); terminals share the server's cgroup", err)
 		return false

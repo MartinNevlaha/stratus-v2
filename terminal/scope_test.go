@@ -74,3 +74,15 @@ func TestScope_RunsWithOOMPolicyContinue(t *testing.T) {
 		t.Errorf("scope properties = %q, want OOMPolicy=continue", out)
 	}
 }
+
+func TestProbeScope_MissingSystemdRunHasNoEmptyOutputSuffix(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	err := probeScope(time.Second)
+	if err == nil {
+		t.Fatal("probeScope without systemd-run on PATH returned nil")
+	}
+	msg := err.Error()
+	if strings.HasSuffix(strings.TrimSpace(msg), ":") || strings.Contains(msg, ": )") || strings.HasSuffix(msg, ": ") {
+		t.Errorf("probeScope error %q ends in an empty output part", msg)
+	}
+}

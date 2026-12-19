@@ -16,6 +16,7 @@
   let starting = $state(false)
   let resuming = $state(false)
   let error = $state('')
+  let resumeWarnings = $state<string[]>([])
 
   const STATUS_LABELS: Record<string, string> = { running: 'beží', done: 'hotový', abandoned: 'opustený' }
   const OUTCOME_LABELS: Record<string, string> = {
@@ -116,6 +117,7 @@
   async function handleResume() {
     resuming = true
     error = ''
+    resumeWarnings = []
     try {
       let r
       try {
@@ -126,6 +128,7 @@
         if (!window.confirm(`${messageOf(e)} Pokračovať?`)) return
         r = await resumeFlow(flow.id, true)
       }
+      resumeWarnings = r.warnings ?? []
       terminalFocus.id = r.terminal_id
     } catch (e) {
       error = messageOf(e)
@@ -165,6 +168,11 @@
     {#if flow.warnings?.length}
       <div class="warnings" role="alert">
         {#each flow.warnings as w}<div>⚠ {w}</div>{/each}
+      </div>
+    {/if}
+    {#if resumeWarnings.length}
+      <div class="warnings" role="alert">
+        {#each resumeWarnings as w}<div>⚠ {w}</div>{/each}
       </div>
     {/if}
     {#if error}<div class="warnings" role="alert">{error}</div>{/if}
