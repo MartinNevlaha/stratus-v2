@@ -207,6 +207,9 @@ func TestNewManager_RemovesMetaOfGoneHolders(t *testing.T) {
 }
 
 func TestNewManager_HostCmdPutsCommandAfterDoubleDash(t *testing.T) {
+	scopeWas := scopeAvailable
+	scopeAvailable = func() bool { return false }
+	t.Cleanup(func() { scopeAvailable = scopeWas })
 	m, err := NewManager(filepath.Join(shortTempDir(t), "pty"))
 	if err != nil {
 		t.Fatal(err)
