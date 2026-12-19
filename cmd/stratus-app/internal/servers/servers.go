@@ -236,8 +236,8 @@ func (m *Manager) probePort(ctx context.Context, root string, port int) (Health,
 }
 
 // Ensure returns the port of root's server, starting the server first when
-// none answers. The server runs detached in its own session, so closing the
-// app never stops it; its output is appended to LogPath(m.LogDir, root).
+// none answers. The server runs detached in its own session, so it outlives
+// the app unless Stop stops it; its output is appended to LogPath(m.LogDir, root).
 // Concurrent calls for one root start at most one server.
 func (m *Manager) Ensure(ctx context.Context, root string) (int, error) {
 	lock := m.startLock(root)
@@ -397,8 +397,14 @@ func (m *Manager) Restart(ctx context.Context, root, want string) error {
 // and waits until it no longer answers. It does nothing when no server of root
 // answers on root's port, so another project's server is never stopped. A
 // terminal that cannot be closed is named in the error, but the server is
-// still stopped; a server that reports no pid (v0.26.0) is left alone.
+// still stopped; a server that reports no pid (v0.26.0) is left alone. A
+// start of root's server in progress (Ensure) is waited for first, so the
+// server it starts is stopped too.
 func (m *Manager) Stop(ctx context.Context, root string) error {
+	lock := m.startLock(root)
+	lock.Lock()
+	defer lock.Unlock()
+
 	port, err := m.Port(ctx, root)
 	if err != nil {
 		return err

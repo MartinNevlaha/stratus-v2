@@ -1156,3 +1156,34 @@ func TestStop_TimesOutNamingTheRoot(t *testing.T) {
 		t.Fatalf("Stop = %v, want an error naming %s that says it did not stop", err, root)
 	}
 }
+
+func TestStop_WaitsForAStartInProgress(t *testing.T) {
+	root := makeRoot(t)
+	// The server is still starting: it does not answer yet.
+	f := &stopServer{health: Health{Status: "ok", ProjectRoot: root, PID: 4242}, stopped: true, stopOnKill: true}
+	m := stopManager(t, f, f.serve(t))
+
+	start := m.startLock(root) // as Ensure holds it while it starts the server
+	start.Lock()
+	done := make(chan error, 1)
+	go func() { done <- m.Stop(t.Context(), root) }()
+
+	select {
+	case err := <-done:
+		start.Unlock()
+		t.Fatalf("Stop returned %v while a start was in progress", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// The start finishes: the server answers and Ensure lets go.
+	f.mu.Lock()
+	f.stopped = false
+	f.mu.Unlock()
+	start.Unlock()
+
+	if err := <-done; err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if got := f.recorded(); !slices.Contains(got, fmt.Sprintf("kill 4242 %d", syscall.SIGTERM)) {
+		t.Errorf("calls = %q, want the started server signaled", got)
+	}
+}
