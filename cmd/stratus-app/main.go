@@ -1,8 +1,9 @@
 // Command stratus-app is the Stratus desktop window for Linux: every project's
 // dashboard in one window, a tray icon and desktop notifications for sessions
-// that wait for the user. It starts project servers detached; closing the
-// window hides it to the tray, and quitting leaves servers, terminals and
-// Claude sessions running.
+// that wait for the user. It starts the servers of its projects detached when
+// it starts; closing the window hides it to the tray, and quitting from the
+// tray stops those servers with their terminals, asking first while a session
+// works or waits.
 //
 //	stratus-app [--hidden]             open the window (--hidden: start in the tray)
 //	stratus-app install [--autostart]  add the menu entry (--autostart: also start hidden at login)
@@ -21,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -29,6 +31,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/desktop"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/icon"
+	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/lifecycle"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/loginenv"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/projects"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/servers"
@@ -128,8 +131,9 @@ func executable() (string, error) {
 	return resolved, nil
 }
 
-// runApp runs the window, the tray, the notifications, the shell server and
-// the watcher until the user quits from the tray.
+// runApp starts the projects' servers and runs the window, the tray, the
+// notifications, the shell server and the watcher until the user quits from
+// the tray, which stops the servers.
 func runApp(hidden bool) error {
 	// Servers the window starts need what the user's login shell sets up (go,
 	// nvm's node, brew), which a window started from the menu or at login
@@ -234,7 +238,38 @@ func runApp(hidden bool) error {
 		e.Cancel()
 	})
 
-	view := newTrayView(app, shellSrv.Focus)
+	// stopAndQuit stops the projects' servers, terminals included, and quits;
+	// a second call (the menu clicked again meanwhile) does nothing.
+	var quitting atomic.Bool
+	stopAndQuit := func() {
+		if !quitting.CompareAndSwap(false, true) {
+			return
+		}
+		window.Hide()
+		if !stratusMissing {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			if err := lifecycle.StopAll(ctx, rootsOf(registry.List()), mgr); err != nil {
+				log.Printf("quit: %v", err)
+			}
+			cancel()
+		}
+		app.Quit()
+	}
+	quit := func() {
+		text, busy := lifecycle.QuitQuestion(watcher.Snapshot())
+		if !busy {
+			go stopAndQuit()
+			return
+		}
+		d := app.Dialog.Question().SetTitle("Ukončiť Stratus").SetMessage(text)
+		d.AddButton("Ukončiť").OnClick(func() { go stopAndQuit() })
+		cancel := d.AddButton("Zrušiť")
+		d.SetDefaultButton(cancel)
+		d.SetCancelButton(cancel)
+		d.Show()
+	}
+
+	view := newTrayView(app, shellSrv.Focus, quit)
 	notes := watch.NewNotifier(
 		// Wails sends a repeated ID with replaces_id, so a session's next
 		// waiting episode replaces its old notification and shows again.
@@ -262,13 +297,15 @@ func runApp(hidden bool) error {
 	// Nothing publishes before the app runs: tray updates need the GTK main
 	// loop, and work handed to it before Run could overtake the tray's own
 	// setup. The page's requests wait in the listener's backlog until then.
-	// The app's context ends when the user quits; servers keep running.
+	// The app's context ends when the user quits; quitting from the tray has
+	// stopped the servers by then.
 	ctx := app.Context()
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		go serveShell(ln, shellSrv)
 		go watcher.Run(ctx)
 		if !stratusMissing {
 			go installed.Run(ctx)
+			go lifecycle.StartAll(ctx, rootsOf(registry.List()), mgr, watcher)
 		}
 	})
 
@@ -321,6 +358,15 @@ func toggleWindow() {
 	w.Focus()
 }
 
+// rootsOf returns the roots of list.
+func rootsOf(list []projects.Project) []string {
+	roots := make([]string, len(list))
+	for i, p := range list {
+		roots[i] = p.Root
+	}
+	return roots
+}
+
 // serveShell serves the shell page and its API on ln. The server has no
 // WriteTimeout: the page's event stream stays open.
 func serveShell(ln net.Listener, shellSrv *shell.Server) {
@@ -334,22 +380,22 @@ func serveShell(ln net.Listener, shellSrv *shell.Server) {
 // Only the Watcher's OnChange calls update, and the Watcher serializes it, so
 // shown, what the tray shows, needs no lock.
 type trayView struct {
-	app   *application.App
 	tray  *application.SystemTray
 	menu  *application.Menu
 	focus func(root, terminalID string)
+	quit  func()
 
 	shown tray.Shown
 }
 
 // newTrayView sets the tray up before the app runs, so that it starts with
 // its name, icon, tooltip and menu.
-func newTrayView(app *application.App, focus func(root, terminalID string)) *trayView {
+func newTrayView(app *application.App, focus func(root, terminalID string), quit func()) *trayView {
 	v := &trayView{
-		app:   app,
 		tray:  app.SystemTray.New(),
 		menu:  application.NewMenu(),
 		focus: focus,
+		quit:  quit,
 		shown: tray.Shown{Tooltip: tray.Tooltip(nil)},
 	}
 	v.tray.SetLabel("Stratus") // the tray item's name; Wails would call it "Wails"
@@ -400,5 +446,5 @@ func (v *trayView) fillMenu(entries []tray.Entry) {
 		v.menu.AddSeparator()
 	}
 	v.menu.Add("Otvoriť Stratus").OnClick(func(*application.Context) { showWindow() })
-	v.menu.Add("Ukončiť appku (servery bežia ďalej)").OnClick(func(*application.Context) { v.app.Quit() })
+	v.menu.Add("Ukončiť a vypnúť servery").OnClick(func(*application.Context) { v.quit() })
 }
