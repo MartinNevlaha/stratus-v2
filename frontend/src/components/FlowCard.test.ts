@@ -5,10 +5,10 @@ import FlowCard from './FlowCard.svelte'
 import type { Flow } from '$lib/types'
 import { terminalFocus } from '$lib/terminalFocus.svelte'
 
-const { closeFlow, setTaskDifficulty, startCoordinator, listTerminals } = vi.hoisted(() => ({
-  closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(), listTerminals: vi.fn(),
+const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, listTerminals } = vi.hoisted(() => ({
+  closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(), resumeFlow: vi.fn(), listTerminals: vi.fn(),
 }))
-vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator }))
+vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow }))
 vi.mock('$lib/terminals', () => ({ listTerminals }))
 
 const flow = {
@@ -37,12 +37,15 @@ async function render(f: Flow) {
 }
 
 beforeEach(() => {
-  // By default the coordinator's terminal (when a test records one) is live.
-  listTerminals.mockResolvedValue([{ id: 'coordinator-1', kind: 'coordinator' }])
+  // By default the coordinator's terminal (when a test records one) is live, and so is the flow's Vedenie.
+  listTerminals.mockResolvedValue([
+    { id: 'coordinator-1', kind: 'coordinator' },
+    { id: 'lead-1', kind: 'lead', session: { session_id: 's1' } },
+  ])
 })
 
 afterEach(() => {
-  vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset(); startCoordinator.mockReset()
+  vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset(); startCoordinator.mockReset(); resumeFlow.mockReset()
   listTerminals.mockReset()
   terminalFocus.id = null
 })
@@ -324,5 +327,105 @@ it('should show the server message when the start is refused', async () => {
     buttonByText(target, 'Spustiť Koordinátora')!.click()
     await vi.waitFor(() => expect(target.textContent).toContain('Koordinátor už beží v záložke „Koordinátor“'))
     expect(target.textContent).not.toContain('409')
+  } finally { await cleanup() }
+})
+
+const OUTSIDE = 'Relácia Vedenia mohla bežať mimo Stratusu. Ak ešte beží, najprv ju zavri.'
+
+function buttonOf(target: HTMLElement, text: string) {
+  return [...target.querySelectorAll('button')].find(b => b.textContent?.trim() === text) as HTMLButtonElement | undefined
+}
+
+it('should offer resuming when no live terminal runs the flow\'s Vedenie', async () => {
+  listTerminals.mockResolvedValue([])
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy())
+    expect(target.textContent).toContain('Vedenie tohto flowu nebeží.')
+  } finally { await cleanup() }
+})
+
+it('should not offer resuming while the lead session runs in a tab', async () => {
+  for (const terminals of [
+    undefined,
+    [{ id: 'lead-2', kind: 'lead', flow_id: 'f1', session: null }],
+  ]) {
+    if (terminals) listTerminals.mockResolvedValue(terminals)
+    const { target, cleanup } = await render(flow)
+    try {
+      await vi.waitFor(() => expect(listTerminals).toHaveBeenCalled())
+      await Promise.resolve()
+      expect(buttonOf(target, 'Pokračovať vo flowe')).toBeUndefined()
+      expect(target.textContent).not.toContain('Vedenie tohto flowu nebeží.')
+    } finally { await cleanup() }
+    listTerminals.mockClear()
+  }
+})
+
+it('should not offer resuming for an ended flow', async () => {
+  listTerminals.mockResolvedValue([])
+  const { target, cleanup } = await render({ ...flow, status: 'done' } as Flow)
+  try {
+    await Promise.resolve()
+    expect(buttonOf(target, 'Pokračovať vo flowe')).toBeUndefined()
+  } finally { await cleanup() }
+})
+
+it('should resume and focus the new terminal', async () => {
+  listTerminals.mockResolvedValue([])
+  resumeFlow.mockResolvedValue({ terminal_id: 'lead-3', label: 'Vedenie 2', warnings: [] })
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy())
+    buttonOf(target, 'Pokračovať vo flowe')!.click()
+    await vi.waitFor(() => expect(resumeFlow).toHaveBeenCalledWith('f1'))
+    await vi.waitFor(() => expect(terminalFocus.id).toBe('lead-3'))
+  } finally { await cleanup() }
+})
+
+it('should ask before resuming a session that may run outside the app', async () => {
+  listTerminals.mockResolvedValue([])
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  resumeFlow
+    .mockRejectedValueOnce(new Error(`409 {"code":"outside","error":"${OUTSIDE}"}\n`))
+    .mockResolvedValueOnce({ terminal_id: 'lead-3', label: 'Vedenie 2', warnings: [] })
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy())
+    buttonOf(target, 'Pokračovať vo flowe')!.click()
+    await vi.waitFor(() => expect(resumeFlow).toHaveBeenCalledTimes(2))
+    expect(confirm).toHaveBeenCalledWith(`${OUTSIDE} Pokračovať?`)
+    expect(resumeFlow).toHaveBeenNthCalledWith(1, 'f1')
+    expect(resumeFlow).toHaveBeenNthCalledWith(2, 'f1', true)
+    await vi.waitFor(() => expect(terminalFocus.id).toBe('lead-3'))
+  } finally { await cleanup() }
+})
+
+it('should not resume when the user declines the question', async () => {
+  listTerminals.mockResolvedValue([])
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  resumeFlow.mockRejectedValue(new Error(`409 {"code":"outside","error":"${OUTSIDE}"}\n`))
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy())
+    buttonOf(target, 'Pokračovať vo flowe')!.click()
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalled())
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')?.disabled).toBe(false))
+    expect(resumeFlow).toHaveBeenCalledTimes(1)
+    expect(terminalFocus.id).toBeNull()
+  } finally { await cleanup() }
+})
+
+it('should show the server message without asking when resuming is refused otherwise', async () => {
+  listTerminals.mockResolvedValue([])
+  const confirm = vi.spyOn(window, 'confirm')
+  resumeFlow.mockRejectedValue(new Error('409 {"error":"Vedenie už beží v záložke „Vedenie“"}\n'))
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy())
+    buttonOf(target, 'Pokračovať vo flowe')!.click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Vedenie už beží v záložke „Vedenie“'))
+    expect(target.textContent).not.toContain('409')
+    expect(confirm).not.toHaveBeenCalled()
   } finally { await cleanup() }
 })

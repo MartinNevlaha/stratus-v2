@@ -13,3 +13,18 @@ export function messageOf(e: unknown): string {
   }
   return text
 }
+
+// The "code" field of a failed request's JSON body ("<status> {...}"), or '' when there is none.
+export function codeOf(e: unknown): string {
+  const text = e instanceof Error ? e.message : String(e)
+  const m = text.match(/^\d{3} (\{.*\})\s*$/s)
+  if (m) {
+    try {
+      const body = JSON.parse(m[1]) as { code?: unknown }
+      if (typeof body.code === 'string') return body.code
+    } catch {
+      // not JSON: no code
+    }
+  }
+  return ''
+}

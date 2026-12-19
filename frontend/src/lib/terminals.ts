@@ -31,6 +31,7 @@ export interface TerminalInfo {
   label: string
   permission_mode: string
   created_at: string
+  flow_id?: string
   session: SessionInfo | null
 }
 
