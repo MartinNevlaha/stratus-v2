@@ -250,8 +250,8 @@ make install-app AUTOSTART=1           # also start hidden in the tray at login
 Start it from "Stratus" in the app menu, or run `stratus-app`.
 
 - **Adding projects:** pick a known project from `~/.stratus/data`, or a folder that contains `.stratus.json` (run `stratus init` there first).
-- **Servers:** opening a project starts its server if it is not running; server logs are in `~/.stratus/app/logs/`.
-- **Closing and quitting:** closing the window hides it to the tray. Quitting from the tray leaves servers, terminals and Claude sessions running.
+- **Servers:** starting the window starts the servers of all its projects, and opening a project starts its server if it is not running; server logs are in `~/.stratus/app/logs/`.
+- **Closing and quitting:** closing the window hides it to the tray. "Ukončiť a vypnúť servery" in the tray stops the servers of the window's projects together with their terminals and Claude sessions; while a session works or waits for you, it asks first. Servers of other projects keep running. When the window ends any other way (a crash, logging out), the servers keep running and the window takes them over when it starts again.
 - **Updating:** `stratus update` updates only the `stratus` binary; `git pull && make install && make install-app` updates both it and the window. Then choose "Reštartovať servery" in the window (terminals and sessions survive the restart); a new window build runs after you quit the window from the tray and start it again.
 - **Uninstall:** `make uninstall-app` removes the binary, the menu entry and autostart. Servers keep running.
 - **Files and images:** drag files or images onto a terminal to hand Claude their paths; the copies live in `~/.cache/stratus/uploads` for 7 days.

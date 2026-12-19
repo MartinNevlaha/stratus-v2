@@ -991,3 +991,199 @@ func TestServerEnv_NoPWDWithoutDir(t *testing.T) {
 		}
 	}
 }
+
+// stopServer fakes a project's server for Stop: GET /api/health answers with
+// health until stopped, GET /api/terminals lists terminals, and DELETE
+// /api/terminals/{id} answers with deleteStatus[id] (204 when absent). Every
+// call is recorded in order; kill marks the server stopped when it is told to.
+type stopServer struct {
+	mu           sync.Mutex
+	health       Health
+	terminals    []string
+	deleteStatus map[string]int
+	stopped      bool
+	stopOnKill   bool
+	calls        []string
+}
+
+func (f *stopServer) serve(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
+			if f.stopped {
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(f.health)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/terminals":
+			f.calls = append(f.calls, "list")
+			list := []map[string]string{}
+			for _, id := range f.terminals {
+				list = append(list, map[string]string{"id": id, "kind": "lead"})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"terminals": list})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/terminals/"):
+			id := strings.TrimPrefix(r.URL.Path, "/api/terminals/")
+			f.calls = append(f.calls, "delete "+id)
+			status, ok := f.deleteStatus[id]
+			if !ok {
+				status = http.StatusNoContent
+			}
+			w.WriteHeader(status)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func (f *stopServer) kill(pid int, sig syscall.Signal) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, fmt.Sprintf("kill %d %d", pid, sig))
+	if f.stopOnKill {
+		f.stopped = true
+	}
+	return nil
+}
+
+func (f *stopServer) recorded() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+// stopManager returns a Manager pointed at srv whose Kill is f.kill.
+func stopManager(t *testing.T, f *stopServer, srv *httptest.Server) *Manager {
+	t.Helper()
+	var port atomic.Int64
+	port.Store(int64(portOf(srv)))
+	m := newManager(t, &port)
+	m.Kill = f.kill
+	m.StopTimeout = 5 * time.Second
+	return m
+}
+
+func TestStop_ClosesTerminalsThenSignalsAndWaits(t *testing.T) {
+	root := makeRoot(t)
+	f := &stopServer{health: Health{Status: "ok", ProjectRoot: root, PID: 4242}, terminals: []string{"t1", "t2"}, stopOnKill: true}
+	m := stopManager(t, f, f.serve(t))
+
+	if err := m.Stop(t.Context(), root); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	want := []string{"list", "delete t1", "delete t2", fmt.Sprintf("kill 4242 %d", syscall.SIGTERM)}
+	if got := f.recorded(); !slices.Equal(got, want) {
+		t.Errorf("calls = %q, want %q", got, want)
+	}
+}
+
+func TestStop_NothingRunningIsNothingToStop(t *testing.T) {
+	root := makeRoot(t)
+	f := &stopServer{}
+	srv := f.serve(t)
+	m := stopManager(t, f, srv)
+	srv.Close() // nothing listens on the project's port any more
+
+	if err := m.Stop(t.Context(), root); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if got := f.recorded(); len(got) != 0 {
+		t.Errorf("calls = %q, want none", got)
+	}
+}
+
+func TestStop_LeavesAnotherProjectsServerAlone(t *testing.T) {
+	root := makeRoot(t)
+	f := &stopServer{health: Health{Status: "ok", ProjectRoot: "/somewhere/else", PID: 4242}, terminals: []string{"t1"}, stopOnKill: true}
+	m := stopManager(t, f, f.serve(t))
+
+	if err := m.Stop(t.Context(), root); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if got := f.recorded(); len(got) != 0 {
+		t.Errorf("calls = %q, want none", got)
+	}
+}
+
+func TestStop_ServerWithoutPIDFails(t *testing.T) {
+	root := makeRoot(t)
+	f := &stopServer{health: Health{Status: "ok", ProjectRoot: root}, terminals: []string{"t1"}, stopOnKill: true}
+	m := stopManager(t, f, f.serve(t))
+
+	err := m.Stop(t.Context(), root)
+	if err == nil || !strings.Contains(err.Error(), "no pid") {
+		t.Fatalf("Stop = %v, want an error about no pid", err)
+	}
+	if got := f.recorded(); len(got) != 0 {
+		t.Errorf("calls = %q, want none", got)
+	}
+}
+
+func TestStop_TerminalThatCannotCloseStillStopsTheServer(t *testing.T) {
+	root := makeRoot(t)
+	f := &stopServer{
+		health:       Health{Status: "ok", ProjectRoot: root, PID: 4242},
+		terminals:    []string{"t1", "t2"},
+		deleteStatus: map[string]int{"t1": http.StatusInternalServerError, "t2": http.StatusNotFound},
+		stopOnKill:   true,
+	}
+	m := stopManager(t, f, f.serve(t))
+
+	err := m.Stop(t.Context(), root)
+	if err == nil || !strings.Contains(err.Error(), "t1") || strings.Contains(err.Error(), "t2") {
+		t.Errorf("Stop = %v, want an error naming t1 and not t2", err)
+	}
+	if got := f.recorded(); !slices.Contains(got, fmt.Sprintf("kill 4242 %d", syscall.SIGTERM)) {
+		t.Errorf("calls = %q, want the server signaled", got)
+	}
+}
+
+func TestStop_TimesOutNamingTheRoot(t *testing.T) {
+	root := makeRoot(t)
+	f := &stopServer{health: Health{Status: "ok", ProjectRoot: root, PID: 4242}} // ignores the signal
+	m := stopManager(t, f, f.serve(t))
+	m.StopTimeout = 600 * time.Millisecond
+
+	err := m.Stop(t.Context(), root)
+	if err == nil || !strings.Contains(err.Error(), root) || !strings.Contains(err.Error(), "did not stop") {
+		t.Fatalf("Stop = %v, want an error naming %s that says it did not stop", err, root)
+	}
+}
+
+func TestStop_WaitsForAStartInProgress(t *testing.T) {
+	root := makeRoot(t)
+	// The server is still starting: it does not answer yet.
+	f := &stopServer{health: Health{Status: "ok", ProjectRoot: root, PID: 4242}, stopped: true, stopOnKill: true}
+	m := stopManager(t, f, f.serve(t))
+
+	start := m.startLock(root) // as Ensure holds it while it starts the server
+	start.Lock()
+	done := make(chan error, 1)
+	go func() { done <- m.Stop(t.Context(), root) }()
+
+	select {
+	case err := <-done:
+		start.Unlock()
+		t.Fatalf("Stop returned %v while a start was in progress", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// The start finishes: the server answers and Ensure lets go.
+	f.mu.Lock()
+	f.stopped = false
+	f.mu.Unlock()
+	start.Unlock()
+
+	if err := <-done; err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if got := f.recorded(); !slices.Contains(got, fmt.Sprintf("kill 4242 %d", syscall.SIGTERM)) {
+		t.Errorf("calls = %q, want the started server signaled", got)
+	}
+}

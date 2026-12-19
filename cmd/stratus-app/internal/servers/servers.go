@@ -1,7 +1,7 @@
 // Package servers finds the stratus binary and looks after each project's
 // Stratus server: it reads the project's port, checks that the server on it
-// serves that project, starts a missing server detached so that it outlives
-// the app, and restarts servers onto a newly installed binary.
+// serves that project, starts a missing server detached, restarts servers onto
+// a newly installed binary, and stops a server together with its terminals.
 package servers
 
 import (
@@ -14,6 +14,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,11 +56,14 @@ type Manager struct {
 	Client         *http.Client    // nil: 2 s timeout
 	StartTimeout   time.Duration   // 0: 20 s
 	RestartTimeout time.Duration   // 0: 30 s
+	StopTimeout    time.Duration   // 0: 10 s
 	// Run runs Stratus with args in dir and returns its trimmed stdout; nil
 	// runs m.Stratus with ServerEnv.
 	Run func(ctx context.Context, dir string, args ...string) (string, error)
 	// Spawn starts a server; nil means cmd.Start.
 	Spawn func(cmd *exec.Cmd) error
+	// Kill sends sig to the process pid; nil means syscall.Kill.
+	Kill func(pid int, sig syscall.Signal) error
 
 	mu     sync.Mutex
 	ports  map[string]cachedPort  // by root
@@ -232,8 +236,8 @@ func (m *Manager) probePort(ctx context.Context, root string, port int) (Health,
 }
 
 // Ensure returns the port of root's server, starting the server first when
-// none answers. The server runs detached in its own session, so closing the
-// app never stops it; its output is appended to LogPath(m.LogDir, root).
+// none answers. The server runs detached in its own session, so it outlives
+// the app unless Stop stops it; its output is appended to LogPath(m.LogDir, root).
 // Concurrent calls for one root start at most one server.
 func (m *Manager) Ensure(ctx context.Context, root string) (int, error) {
 	lock := m.startLock(root)
@@ -389,6 +393,101 @@ func (m *Manager) Restart(ctx context.Context, root, want string) error {
 	return nil
 }
 
+// Stop closes the terminals of root's server, then sends the server SIGTERM
+// and waits until it no longer answers. It does nothing when no server of root
+// answers on root's port, so another project's server is never stopped. A
+// terminal that cannot be closed is named in the error, but the server is
+// still stopped; a server that reports no pid (v0.26.0) is left alone. A
+// start of root's server in progress (Ensure) is waited for first, so the
+// server it starts is stopped too.
+func (m *Manager) Stop(ctx context.Context, root string) error {
+	lock := m.startLock(root)
+	lock.Lock()
+	defer lock.Unlock()
+
+	port, err := m.Port(ctx, root)
+	if err != nil {
+		return err
+	}
+	h, ok := m.probePort(ctx, root, port)
+	if !ok {
+		return nil
+	}
+	if h.PID <= 0 {
+		return fmt.Errorf("stop the server of %s: it reports no pid", root)
+	}
+
+	// The server leaves its terminals running when it exits, so they are
+	// closed first.
+	termErr := m.closeTerminals(ctx, root, port)
+
+	kill := m.Kill
+	if kill == nil {
+		kill = syscall.Kill
+	}
+	if err := kill(h.PID, syscall.SIGTERM); err != nil {
+		return errors.Join(termErr, fmt.Errorf("signal the server of %s (pid %d): %w", root, h.PID, err))
+	}
+	timeout := m.stopTimeout()
+	err = waitUntil(ctx, timeout, func(ctx context.Context) bool {
+		_, ok := m.probePort(ctx, root, port)
+		return !ok
+	})
+	switch {
+	case errors.Is(err, errWaitTimedOut):
+		err = fmt.Errorf("server of %s did not stop within %s", root, timeout)
+	case err != nil:
+		err = fmt.Errorf("wait for the server of %s to stop: %w", root, err)
+	}
+	return errors.Join(termErr, err)
+}
+
+// closeTerminals closes every terminal of the server on port. A terminal that
+// is already gone (404) is not an error.
+func (m *Manager) closeTerminals(ctx context.Context, root string, port int) error {
+	base := fmt.Sprintf("http://127.0.0.1:%d/api/terminals", port)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base, nil)
+	if err != nil {
+		return fmt.Errorf("build the terminal list request for %s: %w", root, err)
+	}
+	resp, err := m.client().Do(req)
+	if err != nil {
+		return fmt.Errorf("list the terminals of %s: %w", root, err)
+	}
+	var list struct {
+		Terminals []struct {
+			ID string `json:"id"`
+		} `json:"terminals"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&list)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("list the terminals of %s: unexpected status %s", root, resp.Status)
+	}
+	if err != nil {
+		return fmt.Errorf("read the terminals of %s: %w", root, err)
+	}
+
+	var errs []error
+	for _, t := range list.Terminals {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, base+"/"+url.PathEscape(t.ID), nil)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("close terminal %s of %s: %w", t.ID, root, err))
+			continue
+		}
+		resp, err := m.client().Do(req)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("close terminal %s of %s: %w", t.ID, root, err))
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
+			errs = append(errs, fmt.Errorf("close terminal %s of %s: unexpected status %s", t.ID, root, resp.Status))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // errWaitTimedOut ends a waitUntil that ran out of time.
 var errWaitTimedOut = errors.New("timed out")
 
@@ -448,6 +547,13 @@ func (m *Manager) startTimeout() time.Duration {
 		return m.StartTimeout
 	}
 	return 20 * time.Second
+}
+
+func (m *Manager) stopTimeout() time.Duration {
+	if m.StopTimeout > 0 {
+		return m.StopTimeout
+	}
+	return 10 * time.Second
 }
 
 func (m *Manager) restartTimeout() time.Duration {
