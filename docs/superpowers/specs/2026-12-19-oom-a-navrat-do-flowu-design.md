@@ -84,8 +84,13 @@ celý scope. Žiadne iné zlyhanie okna za 14 dní v žurnále nie je.
 - **Spoločné spustenie Vedenia:** výber štítku, tabuľka rolí, vynechané premenné,
   varovania a prostredie z `handleCreateTerminal` sa vyberú do jednej funkcie, ktorú
   použije aj návrat; príkaz návratu je príkaz Vedenia s `--resume <id>`.
+- **Dvojité spustenie:** obnovená záložka Vedenia dostane `FlowID` flowu (sidecar ho
+  už ukladá, `LiveForFlow` hľadá len Koordinátora, takže sa nič iné nemení). Kým
+  záložka Vedenia s `FlowID` flowu žije, server ďalší návrat odmietne, aj keď sa
+  relácia ešte nestihla zaregistrovať (claude štartuje sekundy).
 - **Karta flowu:** zoznam živých terminálov (už sa načítava pre Koordinátora) sa
-  načíta pre každý bežiaci flow; tlačidlo sa ukáže, keď žiadny živý terminál nemá
-  ako svoju reláciu `lead_session` flowu. Po úspechu `terminalFocus.id` = nový
-  terminál.
+  načíta pre každý bežiaci flow, aj pri `session_state`; tlačidlo sa ukáže, keď žiadny
+  živý terminál nemá ako svoju reláciu `lead_session` flowu a žiadna živá záložka
+  Vedenia nemá `flow_id` flowu. Po úspechu `terminalFocus.id` = nový terminál.
+- **Skúška scope** sa urobí raz za proces (`sync.OnceValue`), s limitom 2 s.
 - README a CLAUDE.md: jedna veta o endpointe a o scope terminálov.
