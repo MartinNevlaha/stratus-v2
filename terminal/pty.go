@@ -82,15 +82,12 @@ func NewManager(dir string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	scoped := scopeAvailable()
 	m := &Manager{
 		dir:  dir,
 		lock: lock,
 		hostCmd: func(socket, id string, command []string) *exec.Cmd {
-			args := []string{"pty-host", "--socket", socket, "--id", id}
-			if len(command) > 0 {
-				args = append(append(args, "--"), command...)
-			}
-			return exec.Command(exe, args...)
+			return holderCommand(exe, scoped, socket, id, command)
 		},
 		sessions: make(map[string]*Session),
 	}

@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { closeFlow, setTaskDifficulty, startCoordinator } from '$lib/api'
-  import { messageOf } from '$lib/apiMessage'
+  import { closeFlow, resumeFlow, setTaskDifficulty, startCoordinator } from '$lib/api'
+  import { codeOf, messageOf } from '$lib/apiMessage'
   import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
-  import { listTerminals } from '$lib/terminals'
+  import { listTerminals, type TerminalInfo } from '$lib/terminals'
   import { wsClient } from '$lib/ws'
   import type { Difficulty, Flow, FlowTask } from '$lib/types'
 
@@ -14,7 +14,9 @@
   let showHistory = $state(false)
   let closing = $state(false)
   let starting = $state(false)
+  let resuming = $state(false)
   let error = $state('')
+  let resumeWarnings = $state<string[]>([])
 
   const STATUS_LABELS: Record<string, string> = { running: 'beží', done: 'hotový', abandoned: 'opustený' }
   const OUTCOME_LABELS: Record<string, string> = {
@@ -29,24 +31,31 @@
   let approved = $derived(!!flow.approval && !flow.approval.stale)
   let editable = $derived(flow.status === 'running' && !approved)
   let waiting = $derived(!!flow.plan_rel && !approved)
-  // The ids of the live terminals, null until known. The recorded coordinator terminal may have
-  // ended while no server watched it (the window before its tab was recorded).
-  let liveTerminals = $state<string[] | null>(null)
+  // The live terminals, null until known. The recorded coordinator terminal may have ended while
+  // no server watched it (the window before its tab was recorded); the flow's Vedenie may have
+  // ended too (the app was closed, a process ran out of memory).
+  let liveTerminals = $state<TerminalInfo[] | null>(null)
   let coordinatorTerminal = $derived(flow.status === 'running' ? (flow.coordinator?.terminal_id ?? '') : '')
 
+  let running = $derived(flow.status === 'running')
+
   $effect(() => {
-    if (!coordinatorTerminal) return
+    if (!running) return
     const load = () => {
       listTerminals()
-        .then((ts) => { liveTerminals = ts.map((t) => t.id) })
+        .then((ts) => { liveTerminals = ts })
         .catch((e: unknown) => { console.warn('[flow-card] list terminals failed', e) }) // the card stays as recorded
     }
     load()
-    const offs = [wsClient.on('terminals_changed', load), wsClient.on('connected', load)]
+    const offs = [
+      wsClient.on('terminals_changed', load),
+      wsClient.on('connected', load),
+      wsClient.on('session_state', load),
+    ]
     return () => offs.forEach((off) => off())
   })
 
-  let coordinatorGone = $derived(!!coordinatorTerminal && liveTerminals !== null && !liveTerminals.includes(coordinatorTerminal))
+  let coordinatorGone = $derived(!!coordinatorTerminal && liveTerminals !== null && !liveTerminals.some((t) => t.id === coordinatorTerminal))
   let coordinatorShown = $derived(!!flow.coordinator?.label && !coordinatorGone)
   // A flow whose Koordinátor was asked for (it started once, or its start failed) can start it
   // again while none runs (the last start failed, or its terminal is gone). A plan approved
@@ -55,6 +64,15 @@
   let canStartCoordinator = $derived(
     flow.status === 'running' && approved && hadCoordinator && (!coordinatorShown || !!flow.coordinator?.error),
   )
+
+  // Vedenie runs in a tab whose Claude session is the flow's lead session, or in a tab resumed
+  // for this flow whose session has not registered yet.
+  let leadRunning = $derived(
+    !!liveTerminals?.some(
+      (t) => (!!flow.lead_session && t.session?.session_id === flow.lead_session) || (t.kind === 'lead' && t.flow_id === flow.id),
+    ),
+  )
+  let canResume = $derived(flow.status === 'running' && !!flow.lead_session && liveTerminals !== null && !leadRunning)
 
   function levelOf(t: FlowTask): Difficulty {
     return t.difficulty || 'normal'
@@ -96,6 +114,29 @@
     }
   }
 
+  async function handleResume() {
+    resuming = true
+    error = ''
+    resumeWarnings = []
+    try {
+      let r
+      try {
+        r = await resumeFlow(flow.id)
+      } catch (e) {
+        // The session may still run outside the app: resume only when the user confirms.
+        if (codeOf(e) !== 'outside') throw e
+        if (!window.confirm(`${messageOf(e)} Pokračovať?`)) return
+        r = await resumeFlow(flow.id, true)
+      }
+      resumeWarnings = r.warnings ?? []
+      terminalFocus.id = r.terminal_id
+    } catch (e) {
+      error = messageOf(e)
+    } finally {
+      resuming = false
+    }
+  }
+
   async function handleClose() {
     if (!window.confirm(`Ukončiť flow „${flow.title}“?`)) return
     closing = true
@@ -127,6 +168,11 @@
     {#if flow.warnings?.length}
       <div class="warnings" role="alert">
         {#each flow.warnings as w}<div>⚠ {w}</div>{/each}
+      </div>
+    {/if}
+    {#if resumeWarnings.length}
+      <div class="warnings" role="alert">
+        {#each resumeWarnings as w}<div>⚠ {w}</div>{/each}
       </div>
     {/if}
     {#if error}<div class="warnings" role="alert">{error}</div>{/if}
@@ -178,6 +224,13 @@
     {/if}
     {#if canStartCoordinator}
       <div><button class="start-coordinator" onclick={handleStartCoordinator} disabled={starting}>Spustiť Koordinátora</button></div>
+    {/if}
+
+    {#if canResume}
+      <div class="resume">
+        Vedenie tohto flowu nebeží.
+        <button class="resume-flow" onclick={handleResume} disabled={resuming}>Pokračovať vo flowe</button>
+      </div>
     {/if}
 
     {#if flow.branch}
@@ -246,9 +299,10 @@
   .coordinator.failed { color: #d29922; }
   .link { background: none; border: none; color: #58a6ff; cursor: pointer; font-size: 12px; padding: 0; }
   .link:hover { text-decoration: underline; }
-  .start-coordinator { background: #21262d; border: 1px solid #30363d; color: #c9d1d9; cursor: pointer; font-size: 12px; padding: 3px 10px; border-radius: 4px; }
-  .start-coordinator:hover:not(:disabled) { color: #58a6ff; border-color: #1f6feb; }
-  .start-coordinator:disabled { opacity: 0.5; cursor: default; }
+  .resume { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #d29922; }
+  .resume-flow, .start-coordinator { background: #21262d; border: 1px solid #30363d; color: #c9d1d9; cursor: pointer; font-size: 12px; padding: 3px 10px; border-radius: 4px; }
+  .resume-flow:hover:not(:disabled), .start-coordinator:hover:not(:disabled) { color: #58a6ff; border-color: #1f6feb; }
+  .resume-flow:disabled, .start-coordinator:disabled { opacity: 0.5; cursor: default; }
   code { background: #21262d; padding: 1px 4px; border-radius: 4px; font-size: 11px; color: #8b949e; }
   .paths { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: #8b949e; }
 

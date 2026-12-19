@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { messageOf } from './apiMessage'
+import { codeOf, messageOf } from './apiMessage'
 
 describe('messageOf', () => {
   it('should return the error text of a JSON body when the message has a status prefix', () => {
@@ -17,5 +17,21 @@ describe('messageOf', () => {
 
   it('should stringify a value that is not an Error', () => {
     expect(messageOf('boom')).toBe('boom')
+  })
+})
+
+describe('codeOf', () => {
+  it('should return the code of a JSON body when the message has a status prefix', () => {
+    expect(codeOf(new Error('409 {"code":"outside","error":"x"}'))).toBe('outside')
+  })
+
+  it('should return an empty string when the body has no code or is not JSON', () => {
+    expect(codeOf(new Error('500 oops'))).toBe('')
+    expect(codeOf(new Error('409 {"error":"x"}'))).toBe('')
+    expect(codeOf(new Error('409 {"code":5}'))).toBe('')
+  })
+
+  it('should return an empty string when the value is not an Error', () => {
+    expect(codeOf('x')).toBe('')
   })
 })
