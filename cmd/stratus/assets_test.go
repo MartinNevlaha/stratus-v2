@@ -497,3 +497,34 @@ func TestInitSummary_ListsWhatShips(t *testing.T) {
 		t.Error("summary is not deterministic")
 	}
 }
+
+func TestRepoClaudeMD_Budget(t *testing.T) {
+	data, err := os.ReadFile("../../CLAUDE.md")
+	if err != nil {
+		t.Fatalf("read CLAUDE.md: %v", err)
+	}
+	if len(data) > 8000 {
+		t.Errorf("CLAUDE.md is %d bytes, budget is 8000", len(data))
+	}
+	text := string(data)
+	for _, heading := range []string{"## Architecture", "## Package Map"} {
+		if strings.Contains(text, heading+"\n") {
+			t.Errorf("CLAUDE.md has the heading %q; the architecture belongs in docs/architecture.md", heading)
+		}
+	}
+	if !strings.Contains(text, "docs/architecture.md") {
+		t.Error("CLAUDE.md does not link docs/architecture.md")
+	}
+}
+
+func TestRepoRules_APIRulesAreScoped(t *testing.T) {
+	for _, name := range []string{"config-validation.md", "api-parameter-passthrough.md"} {
+		data, err := os.ReadFile(filepath.Join("../../.claude/rules", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if !strings.HasPrefix(string(data), "---\npaths:\n") {
+			t.Errorf("%s has no paths: frontmatter", name)
+		}
+	}
+}

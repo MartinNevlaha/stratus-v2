@@ -11,7 +11,9 @@ Query project governance context through the stratus MCP `retrieve` tool.
 Use this when your task depends on an architecture decision, a design standard, or a
 quality criterion that may be documented outside the current file. Claude Code already
 loads `.claude/rules/`, skills, agents and `CLAUDE.md` into the session, so they are not
-in GovernanceDb; read them from the context you have.
+in GovernanceDb; read them from the context you have. A rule scoped with `paths:` loads only
+once a matching file is read, so when a rule you need is not in context, read it from
+`.claude/rules/` directly.
 
 ## Goal
 
@@ -59,5 +61,5 @@ Do not issue FAIL without tying it to a concrete project requirement.
 
 ## Fallback (If `retrieve` Is Unavailable)
 
-- Search `docs/architecture/`, `docs/decisions/`, `docs/adr/` with `Glob`/`Grep`
+- Search `docs/architecture.md`, `docs/architecture/`, `docs/decisions/`, `docs/adr/` and `README.md` with `Glob`/`Grep`
 - State that GovernanceDb retrieval is unavailable and direct reads were used instead

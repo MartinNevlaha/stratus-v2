@@ -45,8 +45,8 @@ Focused on correctness, maintainability, and project standards.
 - Comments explain WHY, not WHAT
 
 ### 6. Governance
-- Retrieve project rules: `retrieve(query="<relevant topic>", corpus="governance")`
-- Check implementation against project rules (`.claude/rules/`), ADRs, and CLAUDE.md standards
+- Project rules are already in your context (`.claude/rules/`; a rule scoped with `paths:` loads once you read a matching file), and so is `CLAUDE.md`; for ADRs and architecture docs use `retrieve(query="<relevant topic>", corpus="governance")`
+- Check implementation against those rules, the ADRs and the CLAUDE.md standards
 - Flag violations with the source rule/ADR cited explicitly
 
 ## Output Format

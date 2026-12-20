@@ -1,9 +1,16 @@
+---
+paths:
+  - "api/**/*.go"
+  - "config/**/*.go"
+---
+
 # Config Update Validation
 
-All POST endpoints that update configuration MUST validate input bounds:
-- Numeric fields: check min/max ranges
-- Threshold fields (0-1): reject values outside [0, 1]
-- Duration fields: cap at reasonable maximums
-- Enum/set fields: validate against allowed values
+A POST or PUT endpoint that updates configuration checks the bounds of its input:
 
-Return 400 with specific error message on invalid values. Never silently accept nonsensical configuration.
+- Numeric fields have a minimum and a maximum.
+- Threshold fields (0–1) reject values outside [0, 1].
+- Duration fields are capped at a reasonable maximum.
+- Enum and set fields are checked against the allowed values.
+
+Answer 400 with a specific message for an invalid value. Do not silently accept a nonsensical configuration.
