@@ -2,7 +2,6 @@ package api
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -279,32 +278,13 @@ func defaultOpenFile(path string) error {
 		return errOpenUnsupported
 	}
 	cmd := exec.Command(opener, path)
-	var stderr headBuffer
-	cmd.Stderr = &stderr
-	// Bounds the wait for pipes a long-lived child (the opened app) keeps after the opener exits.
-	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", opener, err)
 	}
 	go func() {
 		if err := cmd.Wait(); err != nil {
-			log.Printf("auto memory: %s %s: %v: %s", opener, path, err, bytes.TrimSpace(stderr.Bytes()))
+			log.Printf("auto memory: %s %s: %v", opener, path, err)
 		}
 	}()
 	return nil
 }
-
-// headBuffer keeps the first bytes written to it and drops the rest; it is safe for one writer
-// while Bytes is read after the writer is done.
-type headBuffer struct{ b []byte }
-
-const headBufferCap = 512
-
-func (h *headBuffer) Write(p []byte) (int, error) {
-	if room := headBufferCap - len(h.b); room > 0 {
-		h.b = append(h.b, p[:min(room, len(p))]...)
-	}
-	return len(p), nil
-}
-
-func (h *headBuffer) Bytes() []byte { return h.b }

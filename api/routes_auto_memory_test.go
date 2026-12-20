@@ -283,28 +283,50 @@ func TestAutoMemory_UsesTheRepoRootFromAWorktree(t *testing.T) {
 	}
 }
 
-func TestAutoMemoryOpen_LogsAFailingOpener(t *testing.T) {
+// fakeOpener puts an xdg-open script with the given body first on PATH and captures the log.
+func fakeOpener(t *testing.T, body string) *lockedBuffer {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("xdg-open is used on Linux only")
+	}
 	buf := &lockedBuffer{}
 	log.SetOutput(buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	dir := t.TempDir()
-	script := filepath.Join(dir, "xdg-open")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho no handler >&2\nexit 3\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "xdg-open"), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 		t.Fatalf("write opener: %v", err)
 	}
-	t.Setenv("PATH", dir)
-	if runtime.GOOS != "linux" {
-		t.Skip("xdg-open is used on Linux only")
-	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return buf
+}
+
+func TestAutoMemoryOpen_LogsAFailingOpener(t *testing.T) {
+	buf := fakeOpener(t, "exit 3\n")
 	if err := defaultOpenFile("/p/a.md"); err != nil {
 		t.Fatalf("defaultOpenFile: %v", err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(buf.String(), "no handler") && time.Now().Before(deadline) {
+	for !strings.Contains(buf.String(), "exit status 3") && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	got := buf.String()
-	if !strings.Contains(got, "xdg-open") || !strings.Contains(got, "/p/a.md") || !strings.Contains(got, "exit status 3") || !strings.Contains(got, "no handler") {
-		t.Errorf("log = %q, want opener, path, exit status and its stderr", got)
+	if !strings.Contains(got, "xdg-open") || !strings.Contains(got, "/p/a.md") || !strings.Contains(got, "exit status 3") {
+		t.Errorf("log = %q, want opener, path and exit status", got)
+	}
+}
+
+func TestAutoMemoryOpen_SucceedingOpenerWithALongLivedChildLogsNothing(t *testing.T) {
+	// The opener hands off to an app that keeps running with the inherited stdio, then exits 0.
+	buf := fakeOpener(t, "sleep 3 &\nexit 0\n")
+	start := time.Now()
+	if err := defaultOpenFile("/p/a.md"); err != nil {
+		t.Fatalf("defaultOpenFile: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if got := buf.String(); got != "" {
+		t.Errorf("log = %q, want nothing for an opener that exited 0", got)
+	}
+	if time.Since(start) > 2500*time.Millisecond {
+		t.Errorf("defaultOpenFile and the check took %v, the opener's child must not delay them", time.Since(start))
 	}
 }
