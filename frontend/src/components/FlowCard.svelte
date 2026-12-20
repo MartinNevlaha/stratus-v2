@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { closeFlow, resumeFlow, setTaskDifficulty, startCoordinator } from '$lib/api'
+  import { closeFlow, getFlowLead, resumeFlow, setTaskDifficulty, startCoordinator, startFlowLead } from '$lib/api'
   import { codeOf, messageOf } from '$lib/apiMessage'
   import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
@@ -15,6 +15,7 @@
   let closing = $state(false)
   let starting = $state(false)
   let resuming = $state(false)
+  let startingLead = $state(false)
   let error = $state('')
   let resumeWarnings = $state<string[]>([])
 
@@ -74,6 +75,20 @@
   )
   let canResume = $derived(flow.status === 'running' && !!flow.lead_session && liveTerminals !== null && !leadRunning)
 
+  // Claude Code deletes old transcripts, so the lead session may no longer be resumable. The card
+  // asks the server once, when it first has no running Vedenie; a resume that answers
+  // no_transcript says the same.
+  let transcriptGone = $state(false)
+  let leadAsked = false
+  let canStartLead = $derived(!!flow.plan_rel)
+  $effect(() => {
+    if (!canResume || leadAsked) return
+    leadAsked = true
+    getFlowLead(flow.id)
+      .then((l) => { if (l.transcript === 'missing') transcriptGone = true })
+      .catch((e: unknown) => { console.warn('[flow-card] get lead failed', e) }) // the card keeps offering the resume
+  })
+
   function levelOf(t: FlowTask): Difficulty {
     return t.difficulty || 'normal'
   }
@@ -131,9 +146,25 @@
       resumeWarnings = r.warnings ?? []
       terminalFocus.id = r.terminal_id
     } catch (e) {
-      error = messageOf(e)
+      if (codeOf(e) === 'no_transcript') transcriptGone = true
+      else error = messageOf(e)
     } finally {
       resuming = false
+    }
+  }
+
+  async function handleStartLead() {
+    startingLead = true
+    error = ''
+    resumeWarnings = []
+    try {
+      const r = await startFlowLead(flow.id)
+      resumeWarnings = r.warnings ?? []
+      terminalFocus.id = r.terminal_id
+    } catch (e) {
+      error = messageOf(e)
+    } finally {
+      startingLead = false
     }
   }
 
@@ -228,8 +259,15 @@
 
     {#if canResume}
       <div class="resume">
-        Vedenie tohto flowu nebeží.
-        <button class="resume-flow" onclick={handleResume} disabled={resuming}>Pokračovať vo flowe</button>
+        {#if transcriptGone}
+          Prepis relácie Vedenia už neexistuje.
+          {#if canStartLead}
+            <button class="resume-flow" onclick={handleStartLead} disabled={startingLead}>Nové Vedenie s plánom</button>
+          {/if}
+        {:else}
+          Vedenie tohto flowu nebeží.
+          <button class="resume-flow" onclick={handleResume} disabled={resuming}>Pokračovať vo flowe</button>
+        {/if}
       </div>
     {/if}
 

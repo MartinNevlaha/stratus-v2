@@ -249,7 +249,8 @@ func (t *Tracker) Approve(id, summary string) (*Flow, error) {
 
 // NoteLead records the tab and the transcript of the flow's lead session. Only non-empty
 // values that differ from the stored ones are written; without a change nothing is saved or
-// announced, and the history gets no entry. An ended flow is an error.
+// announced, and the history gets no entry. An ended flow is an error. Callers in api must
+// hold Server.leadMu.
 func (t *Tracker) NoteLead(flowID, terminalID, transcript string) (*Flow, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -279,7 +280,8 @@ func (t *Tracker) NoteLead(flowID, terminalID, transcript string) (*Flow, error)
 
 // HandOverLead makes a new session in the lead's tab the lead of a running flow (see
 // Flow.HandOverLead): the session joins the flow and the plan approval stays. The same
-// session again changes nothing, so a repeated event is harmless.
+// session again changes nothing, so a repeated event is harmless. Callers in api must hold
+// Server.leadMu.
 func (t *Tracker) HandOverLead(flowID, sessionID, transcript string) (*Flow, error) {
 	if sessionID == "" {
 		return nil, fmt.Errorf("%w: hand over lead: session id is required", ErrInvalid)

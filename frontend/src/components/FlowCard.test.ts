@@ -6,10 +6,11 @@ import { reactiveFlowProps } from './flowCardProps.svelte'
 import type { Flow } from '$lib/types'
 import { terminalFocus } from '$lib/terminalFocus.svelte'
 
-const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, listTerminals } = vi.hoisted(() => ({
-  closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(), resumeFlow: vi.fn(), listTerminals: vi.fn(),
+const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, listTerminals } = vi.hoisted(() => ({
+  closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(), resumeFlow: vi.fn(),
+  getFlowLead: vi.fn(), startFlowLead: vi.fn(), listTerminals: vi.fn(),
 }))
-vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow }))
+vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead }))
 vi.mock('$lib/terminals', () => ({ listTerminals }))
 
 const flow = {
@@ -43,11 +44,12 @@ beforeEach(() => {
     { id: 'coordinator-1', kind: 'coordinator' },
     { id: 'lead-1', kind: 'lead', session: { session_id: 's1' } },
   ])
+  getFlowLead.mockResolvedValue({ session_id: 's1', running: false, terminal_id: '', label: '', transcript: 'ok' })
 })
 
 afterEach(() => {
   vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset(); startCoordinator.mockReset(); resumeFlow.mockReset()
-  listTerminals.mockReset()
+  getFlowLead.mockReset(); startFlowLead.mockReset(); listTerminals.mockReset()
   terminalFocus.id = null
 })
 
@@ -456,4 +458,81 @@ it('should list the terminals once when the flow object is replaced with the sam
     }
     expect(listTerminals).toHaveBeenCalledTimes(1)
   } finally { await unmount(app); target.remove() }
+})
+
+const FRESH = 'Nové Vedenie s plánom'
+const TRANSCRIPT_GONE = 'Prepis relácie Vedenia už neexistuje.'
+
+it('should load the lead once and keep offering resume while the transcript is there', async () => {
+  listTerminals.mockResolvedValue([])
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(getFlowLead).toHaveBeenCalledTimes(1))
+    expect(getFlowLead).toHaveBeenCalledWith('f1')
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy())
+    expect(buttonOf(target, FRESH)).toBeUndefined()
+    expect(target.textContent).not.toContain(TRANSCRIPT_GONE)
+  } finally { await cleanup() }
+})
+
+it('should not load the lead while Vedenie runs in a tab', async () => {
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(listTerminals).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(getFlowLead).not.toHaveBeenCalled()
+  } finally { await cleanup() }
+})
+
+it('should offer a fresh lead when the transcript is missing', async () => {
+  listTerminals.mockResolvedValue([])
+  getFlowLead.mockResolvedValue({ session_id: 's1', running: false, terminal_id: '', label: '', transcript: 'missing' })
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, FRESH)).toBeTruthy())
+    expect(target.textContent).toContain(TRANSCRIPT_GONE)
+    expect(buttonOf(target, 'Pokračovať vo flowe')).toBeUndefined()
+  } finally { await cleanup() }
+})
+
+it('should start a fresh lead and focus its terminal', async () => {
+  listTerminals.mockResolvedValue([])
+  getFlowLead.mockResolvedValue({ session_id: 's1', running: false, terminal_id: '', label: '', transcript: 'missing' })
+  startFlowLead.mockResolvedValue({ terminal_id: 'lead-5', label: 'Vedenie 2', warnings: ['Remote Control nebude fungovať: X nastavuje Y.'] })
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, FRESH)).toBeTruthy())
+    buttonOf(target, FRESH)!.click()
+    await vi.waitFor(() => expect(startFlowLead).toHaveBeenCalledWith('f1'))
+    await vi.waitFor(() => expect(terminalFocus.id).toBe('lead-5'))
+    expect(target.textContent).toContain('Remote Control nebude fungovať: X nastavuje Y.')
+  } finally { await cleanup() }
+})
+
+it('should switch to the fresh lead offer when resume answers no_transcript', async () => {
+  listTerminals.mockResolvedValue([])
+  resumeFlow.mockRejectedValue(new Error('409 {"code":"no_transcript","error":"Prepis relácie Vedenia už neexistuje (Claude Code ho po čase maže). Začni nové Vedenie s plánom."}\n'))
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy())
+    buttonOf(target, 'Pokračovať vo flowe')!.click()
+    await vi.waitFor(() => expect(buttonOf(target, FRESH)).toBeTruthy())
+    expect(buttonOf(target, 'Pokračovať vo flowe')).toBeUndefined()
+    expect(target.textContent).toContain(TRANSCRIPT_GONE)
+    expect(target.textContent).not.toContain('409')
+  } finally { await cleanup() }
+})
+
+it('should show the server message when starting a fresh lead fails', async () => {
+  listTerminals.mockResolvedValue([])
+  getFlowLead.mockResolvedValue({ session_id: 's1', running: false, terminal_id: '', label: '', transcript: 'missing' })
+  startFlowLead.mockRejectedValue(new Error('409 {"error":"Vedenie už beží v záložke „Vedenie“"}\n'))
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, FRESH)).toBeTruthy())
+    buttonOf(target, FRESH)!.click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Vedenie už beží v záložke „Vedenie“'))
+    expect(target.textContent).not.toContain('409')
+    expect(terminalFocus.id).toBeNull()
+  } finally { await cleanup() }
 })

@@ -205,6 +205,16 @@ export interface FlowCoordinator {
   nudges?: number
 }
 
+// GET /flows/{id}/lead: the flow's Vedenie. `transcript` is `unknown` when the flow does not
+// know the path, `missing` when Claude Code has deleted the file.
+export interface FlowLead {
+  session_id: string
+  running: boolean
+  terminal_id: string
+  label: string
+  transcript: 'ok' | 'missing' | 'unknown'
+}
+
 export interface Flow {
   id: string
   title: string

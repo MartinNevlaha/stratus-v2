@@ -71,7 +71,8 @@ type Server struct {
 	roleLaunches   []RoleLaunch
 
 	// leadMu keeps followLead one at a time: it reads who leads a flow and then writes, and the
-	// stop of an old session and the start of its successor may arrive together.
+	// stop of an old session and the start of its successor may arrive together. Every caller in
+	// api of Tracker.NoteLead and Tracker.HandOverLead holds it.
 	leadMu sync.Mutex
 
 	// usageReads are, by session id, when each session's transcript was last read for its usage.

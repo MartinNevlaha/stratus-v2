@@ -1,10 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -311,5 +313,255 @@ func TestSessionEvent_StopAndStartRaceEndWithTheNewLead(t *testing.T) {
 			t.Fatalf("round %d: lead %q in %q with %q, hand-overs %d; want s2 in t1 with %q once",
 				i, f.LeadSession, f.LeadTerminal, f.LeadTranscript, handOvers(f), newPath)
 		}
+	}
+}
+
+// planFlow starts a flow titled "Košík" led by the resumable session, lets it read a two-task
+// plan and an SDD ledger under the server's project root, and approves the plan when asked.
+func planFlow(t *testing.T, s *Server, h http.Handler, approved bool) *flow.Flow {
+	t.Helper()
+	id := startResumableFlowTitled(t, h, "Košík")
+	plan := filepath.Join(s.projectRoot, "docs/superpowers/plans/p.md")
+	ledger := filepath.Join(s.projectRoot, ".superpowers/sdd/p/progress.md")
+	for path, content := range map[string]string{
+		plan:   approvalPlanMD,
+		ledger: "# SDD ledger — plan: docs/superpowers/plans/p.md\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.flows.Observe(flow.Observation{SessionID: resumeLeadSession, Kind: "file", Paths: []string{plan, ledger}}); err != nil {
+		t.Fatal(err)
+	}
+	if approved {
+		if _, err := s.flows.Approve(id, "Adds the cart"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return leadFlow(t, s, id)
+}
+
+func startResumableFlowTitled(t *testing.T, h http.Handler, title string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"title": title, "reason": "new feature",
+		"session_id": resumeLeadSession, "steps": []string{"plan", "implement"}})
+	w := doFlow(h, "POST", "/api/flows", string(body))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start flow = %d %s", w.Code, w.Body.String())
+	}
+	return decodeFlow(t, w).ID
+}
+
+type leadReport struct {
+	SessionID  string `json:"session_id"`
+	Running    bool   `json:"running"`
+	TerminalID string `json:"terminal_id"`
+	Label      string `json:"label"`
+	Transcript string `json:"transcript"`
+}
+
+func getLead(t *testing.T, h http.Handler, id string) leadReport {
+	t.Helper()
+	w := doFlow(h, "GET", "/api/flows/"+id+"/lead", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET lead = %d %s", w.Code, w.Body.String())
+	}
+	var out leadReport
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode lead: %v (%s)", err, w.Body.String())
+	}
+	return out
+}
+
+func TestFlowLead_ReportsTranscriptState(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	id := startResumableFlow(t, h, resumeLeadSession)
+
+	if got := getLead(t, h, id); got.Transcript != "unknown" || got.Running || got.SessionID != resumeLeadSession {
+		t.Errorf("fresh flow: %+v, want unknown transcript, not running, session %s", got, resumeLeadSession)
+	}
+
+	noteTranscript(t, s, id, filepath.Join(t.TempDir(), "gone.jsonl"))
+	if got := getLead(t, h, id); got.Transcript != "missing" {
+		t.Errorf("transcript = %q, want missing", got.Transcript)
+	}
+
+	noteTranscript(t, s, id, leadTranscript(t, t.TempDir(), resumeLeadSession))
+	if got := getLead(t, h, id); got.Transcript != "ok" {
+		t.Errorf("transcript = %q, want ok", got.Transcript)
+	}
+
+	fake.infos = []terminal.Info{{ID: "lead-7", Kind: terminal.KindLead, Label: "Vedenie 2", FlowID: id}}
+	if got := getLead(t, h, id); !got.Running || got.TerminalID != "lead-7" || got.Label != "Vedenie 2" {
+		t.Errorf("running lead: %+v, want lead-7 labelled Vedenie 2", got)
+	}
+
+	if w := doFlow(h, "GET", "/api/flows/nope/lead", ""); w.Code != http.StatusNotFound {
+		t.Errorf("unknown flow = %d, want 404", w.Code)
+	}
+}
+
+func TestStartFlowLead_OpensLeadWithThePlanPrompt(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := planFlow(t, s, h, true)
+
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/lead", "")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start lead = %d %s", w.Code, w.Body.String())
+	}
+	if len(fake.created) != 1 {
+		t.Fatalf("created %d terminals, want 1", len(fake.created))
+	}
+	opts := fake.created[0]
+	if opts.Kind != terminal.KindLead || opts.FlowID != f.ID {
+		t.Errorf("terminal = kind %q flow %q, want lead of %s", opts.Kind, opts.FlowID, f.ID)
+	}
+	want := "Pokračuj vo flowe „Košík“ (id " + f.ID + "). Plán: docs/superpowers/plans/p.md. " +
+		"Záznam SDD: .superpowers/sdd/p/progress.md. " +
+		"Použi superpowers:subagent-driven-development a pokračuj prvou nedokončenou úlohou."
+	if got := opts.Command[len(opts.Command)-1]; got != want {
+		t.Errorf("prompt = %q\nwant   %q", got, want)
+	}
+	if slices.Contains(opts.Command, "--resume") {
+		t.Errorf("command = %v, a fresh Vedenie must not resume", opts.Command)
+	}
+	var out struct {
+		TerminalID string   `json:"terminal_id"`
+		Label      string   `json:"label"`
+		Warnings   []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.TerminalID != fake.createdID[0] || out.Label != "Vedenie" || out.Warnings == nil {
+		t.Errorf("body = %+v, want terminal %s labelled Vedenie with warnings", out, fake.createdID[0])
+	}
+	if got := leadFlow(t, s, f.ID).LeadTerminal; got != out.TerminalID {
+		t.Errorf("lead_terminal = %q, want %q", got, out.TerminalID)
+	}
+}
+
+func TestStartFlowLead_UnapprovedPlanSaysSo(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := planFlow(t, s, h, false)
+
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/lead", ""); w.Code != http.StatusCreated {
+		t.Fatalf("start lead = %d %s", w.Code, w.Body.String())
+	}
+	got := fake.created[0].Command[len(fake.created[0].Command)-1]
+	if !strings.HasSuffix(got, " Plán ešte nie je schválený: dokonči ho a požiadaj o schválenie cez flow_approve.") ||
+		strings.Contains(got, "subagent-driven-development") {
+		t.Errorf("prompt = %q, want the unapproved-plan ending", got)
+	}
+}
+
+func TestStartFlowLead_WithoutALedgerLeavesTheSddLineOut(t *testing.T) {
+	f := &flow.Flow{ID: "f1", Title: "Košík", PlanRel: "docs/superpowers/plans/p.md"}
+	got := continuePrompt(f, "/p")
+	want := "Pokračuj vo flowe „Košík“ (id f1). Plán: docs/superpowers/plans/p.md. " +
+		"Plán ešte nie je schválený: dokonči ho a požiadaj o schválenie cez flow_approve."
+	if got != want {
+		t.Errorf("prompt = %q, want %q", got, want)
+	}
+}
+
+func TestStartFlowLead_Refusals(t *testing.T) {
+	t.Run("no terminals", func(t *testing.T) {
+		s, _, h := coordinatorTestServer(t)
+		f := planFlow(t, s, h, true)
+		s.terminals = nil
+		expectLeadRefusal(t, h, f.ID, "terminály nie sú k dispozícii")
+	})
+	t.Run("flow ended", func(t *testing.T) {
+		s, fake, h := coordinatorTestServer(t)
+		f := planFlow(t, s, h, true)
+		if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/close", ""); w.Code != http.StatusOK {
+			t.Fatalf("close = %d %s", w.Code, w.Body.String())
+		}
+		expectLeadRefusal(t, h, f.ID, "flow už skončil")
+		assertNoneCreated(t, fake)
+	})
+	t.Run("lead runs", func(t *testing.T) {
+		s, fake, h := coordinatorTestServer(t)
+		f := planFlow(t, s, h, true)
+		fake.infos = []terminal.Info{{ID: "lead-1", Kind: terminal.KindLead, Label: "Vedenie", FlowID: f.ID}}
+		expectLeadRefusal(t, h, f.ID, "Vedenie už beží v záložke „Vedenie“")
+		assertNoneCreated(t, fake)
+	})
+	t.Run("lead runs in the recorded tab", func(t *testing.T) {
+		s, fake, h := coordinatorTestServer(t)
+		f := planFlow(t, s, h, true)
+		fake.infos = []terminal.Info{{ID: "lead-1", Kind: terminal.KindLead, Label: "Vedenie 3"}}
+		if _, err := s.flows.NoteLead(f.ID, "lead-1", ""); err != nil {
+			t.Fatal(err)
+		}
+		expectLeadRefusal(t, h, f.ID, "Vedenie už beží v záložke „Vedenie 3“")
+		assertNoneCreated(t, fake)
+	})
+	t.Run("no plan", func(t *testing.T) {
+		_, fake, h := coordinatorTestServer(t)
+		id := startResumableFlow(t, h, resumeLeadSession)
+		expectLeadRefusal(t, h, id, "flow nemá plán, s ktorým sa dá pokračovať")
+		assertNoneCreated(t, fake)
+	})
+}
+
+func expectLeadRefusal(t *testing.T, h http.Handler, id, msg string) {
+	t.Helper()
+	w := doFlow(h, "POST", "/api/flows/"+id+"/lead", "")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("start lead = %d %s, want 409", w.Code, w.Body.String())
+	}
+	if _, got := resumeError(t, w.Body.Bytes()); got != msg {
+		t.Errorf("error = %q, want %q", got, msg)
+	}
+}
+
+func assertNoneCreated(t *testing.T, fake *fakeTerminals) {
+	t.Helper()
+	if len(fake.created) != 0 {
+		t.Errorf("created %d terminals, want none", len(fake.created))
+	}
+}
+
+func TestStartFlowLead_UnknownFlowIs404(t *testing.T) {
+	_, _, h := coordinatorTestServer(t)
+	if w := doFlow(h, "POST", "/api/flows/nope/lead", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("start lead = %d %s, want 404", w.Code, w.Body.String())
+	}
+}
+
+func TestStartFlowLead_NewSessionBecomesTheLead(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := planFlow(t, s, h, true)
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/lead", ""); w.Code != http.StatusCreated {
+		t.Fatalf("start lead = %d %s", w.Code, w.Body.String())
+	}
+
+	mustPostEvent(t, s, sessionEventBody("session_start", "s9", fake.createdID[0], "startup", ""))
+
+	if got := leadFlow(t, s, f.ID); got.LeadSession != "s9" || got.LeadTerminal != fake.createdID[0] {
+		t.Errorf("lead = %q in %q, want s9 in %s", got.LeadSession, got.LeadTerminal, fake.createdID[0])
+	}
+}
+
+func TestStartFlowLead_SessionStartingAtOnceTakesTheFlowOver(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	f := planFlow(t, s, h, true)
+	hook := &sessionOnCreate{fakeTerminals: fake, s: s, session: "s9", source: "startup", code: make(chan int, 1)}
+	s.terminals = hook
+
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/lead", ""); w.Code != http.StatusCreated {
+		t.Fatalf("start lead = %d %s", w.Code, w.Body.String())
+	}
+	if code := <-hook.code; code != http.StatusOK {
+		t.Fatalf("session_start = %d", code)
+	}
+	if got := leadFlow(t, s, f.ID).LeadSession; got != "s9" {
+		t.Errorf("lead_session = %q, want the new session s9", got)
 	}
 }
