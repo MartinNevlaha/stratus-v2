@@ -122,6 +122,7 @@ type Server struct {
 	// Superpowers version and update. userHome is where ~/.claude lives; runCommand and the release
 	// URL and client are test seams (nil/empty mean the real claude, GitHub and a 5 s client).
 	userHome              string
+	openFile              func(path string) error // opens a file with the desktop's opener; nil means xdg-open or open
 	superpowersCache      superpowersLatest
 	superpowersUpdating   atomic.Bool
 	superpowersReleaseURL string
@@ -373,6 +374,10 @@ func (s *Server) Handler() http.Handler {
 	// Superpowers
 	mux.HandleFunc("GET /api/superpowers", s.handleSuperpowers)
 	mux.HandleFunc("POST /api/superpowers/update", s.handleSuperpowersUpdate)
+
+	// Auto memory of Claude Code
+	mux.HandleFunc("GET /api/memory/auto", s.handleAutoMemory)
+	mux.HandleFunc("POST /api/memory/auto/open", s.handleAutoMemoryOpen)
 
 	// STT
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)

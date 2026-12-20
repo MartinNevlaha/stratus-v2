@@ -40,6 +40,7 @@ import type {
   RoleBlocks,
   ClaudeSession,
   SessionsCheckResponse,
+  AutoMemory,
   UsageResponse,
   PlanUsage,
   VerifyConfig,
@@ -166,6 +167,16 @@ export const getRoleBlocks = () => get<RoleBlocks>('/roles/blocks')
 export const listClaudeSessions = () =>
   get<{ sessions: ClaudeSession[]; alerts: SessionAlert[] }>('/claude-sessions')
 export const getSessionsCheck = () => get<SessionsCheckResponse>('/sessions/check')
+export const getAutoMemory = () => get<AutoMemory>('/memory/auto')
+// The server answers 204, so there is no body to parse.
+export async function openAutoMemory(name: string): Promise<void> {
+  const res = await fetch(BASE + '/memory/auto/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`)
+}
 export const getUsage = (days = 30) => get<UsageResponse>('/usage', { days: String(days) })
 export const getPlanUsage = () => get<PlanUsage>('/plan-usage')
 export const setTaskDifficulty = (flowId: string, index: number, difficulty: Difficulty) =>

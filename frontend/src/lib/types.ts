@@ -661,6 +661,21 @@ export interface SessionsCheckResponse {
   fast_mode_user: boolean
 }
 
+// GET /api/memory/auto: the project's Claude Code auto memory against what a session loads
+export interface AutoMemoryTopic {
+  name: string
+  bytes: number
+  modified: string
+}
+
+export interface AutoMemory {
+  dir: string
+  exists: boolean
+  limits: { lines: number; bytes: number }
+  index: { lines: number; bytes: number; longest_line: number; longest_line_number: number; over: boolean }
+  topics: AutoMemoryTopic[]
+}
+
 // GET /api/usage: token usage of the last days
 export interface AgentUsage {
   flow_id: string
