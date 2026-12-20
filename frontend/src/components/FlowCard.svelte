@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { closeFlow, freshContext, getFlowLead, resumeFlow, setFlowReminders, setTaskDifficulty, startCoordinator, startFlowLead } from '$lib/api'
+  import { closeFlow, freshContext, getFlowLead, resolveSuggestion, resumeFlow, setFlowReminders, setTaskDifficulty, startCoordinator, startFlowLead } from '$lib/api'
   import { codeOf, messageOf } from '$lib/apiMessage'
   import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
   import { CONTEXT_WARN_TOKENS } from '$lib/meter'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
   import { listTerminals, type TerminalInfo } from '$lib/terminals'
   import { wsClient } from '$lib/ws'
-  import type { Difficulty, Flow, FlowTask } from '$lib/types'
+  import type { Difficulty, Flow, FlowSuggestion, FlowTask } from '$lib/types'
 
   let { flow, collapsed = false }: { flow: Flow; collapsed?: boolean } = $props()
 
@@ -20,6 +20,10 @@
   let clearing = $state(false)
   let error = $state('')
   let resumeWarnings = $state<string[]>([])
+  let resolving = $state(false)
+  // The suggestion as the server last answered a click; it wins over the flow's until the flow is updated.
+  let resolved = $state<FlowSuggestion | undefined>()
+  let suggestion = $derived(resolved ?? flow.suggestion)
 
   const STATUS_LABELS: Record<string, string> = { running: 'beží', done: 'hotový', abandoned: 'opustený' }
   const OUTCOME_LABELS: Record<string, string> = {
@@ -211,6 +215,18 @@
     }
   }
 
+  async function handleSuggestion(action: 'add' | 'dismiss') {
+    resolving = true
+    error = ''
+    try {
+      resolved = (await resolveSuggestion(flow.id, action)).suggestion
+    } catch (e) {
+      error = messageOf(e)
+    } finally {
+      resolving = false
+    }
+  }
+
   async function handleClose() {
     if (!window.confirm(`Ukončiť flow „${flow.title}“?`)) return
     closing = true
@@ -303,6 +319,21 @@
       <div class="verify" class:failed={flow.verify.status === 'failed'}>
         {flow.verify.status === 'passed' ? 'Overenie: prešlo' : `Overenie: zlyhalo (${flow.verify.failures ?? 1}/3)`}
       </div>
+    {/if}
+    {#if suggestion?.status === 'open'}
+      <div class="suggestion">
+        <div class="suggestion-head">Návrh poučenia</div>
+        <div>{suggestion.text}</div>
+        <div class="suggestion-why">{suggestion.why}</div>
+        {#if suggestion.kind === 'rule'}<div class="suggestion-why">Hodí sa skôr ako pravidlo s paths: v .claude/rules/.</div>{/if}
+        {#if suggestion.kind === 'hook'}<div class="suggestion-why">Ak to má platiť vždy, patrí to do hooku.</div>{/if}
+        <div class="suggestion-actions">
+          <button class="resume-flow" onclick={() => handleSuggestion('add')} disabled={resolving}>Pridať do CLAUDE.md</button>
+          <button class="resume-flow" onclick={() => handleSuggestion('dismiss')} disabled={resolving}>Zahodiť</button>
+        </div>
+      </div>
+    {:else if suggestion?.status === 'added'}
+      <div class="suggestion added">Pridané do CLAUDE.md.</div>
     {/if}
     {#if flow.coordinator?.error}
       <div class="coordinator failed">Koordinátor sa nespustil: {flow.coordinator.error}</div>
@@ -404,6 +435,11 @@
   .reminders span { color: #8b949e; }
   .verify { font-size: 12px; color: #3fb950; }
   .verify.failed { color: #f85149; }
+  .suggestion { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #c9d1d9; background: #1c2128; border: 1px solid #30363d; border-radius: 6px; padding: 8px 12px; }
+  .suggestion-head { font-weight: 600; color: #8b949e; }
+  .suggestion-why { color: #8b949e; }
+  .suggestion-actions { display: flex; gap: 8px; margin-top: 4px; }
+  .suggestion.added { color: #3fb950; background: none; border: none; padding: 0; }
   .link { background: none; border: none; color: #58a6ff; cursor: pointer; font-size: 12px; padding: 0; }
   .link:hover { text-decoration: underline; }
   .resume { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #d29922; }

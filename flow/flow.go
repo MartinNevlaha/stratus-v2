@@ -82,6 +82,16 @@ type Verify struct {
 	Tail     string `json:"tail,omitempty"`
 }
 
+// Suggestion is the one lesson Stratus proposes when a flow ends, for the user to add to the
+// project's CLAUDE.md or dismiss. Kind is claude_md, rule or hook (where it fits best) and
+// Status is open, added or dismissed.
+type Suggestion struct {
+	Kind   string `json:"kind"`
+	Text   string `json:"text"`
+	Why    string `json:"why"`
+	Status string `json:"status"`
+}
+
 // Flow is the state of one followed flow. Status is running, done or
 // abandoned; Outcome is merged, pr, discarded, implemented, replaced, closed
 // or empty. Times are RFC3339 strings supplied by the caller.
@@ -125,6 +135,7 @@ type Flow struct {
 	Coordinator *CoordinatorInfo `json:"coordinator,omitempty"`
 	Reminders   *Reminders       `json:"reminders,omitempty"`
 	Verify      *Verify          `json:"verify,omitempty"`
+	Suggestion  *Suggestion      `json:"suggestion,omitempty"`
 
 	Rulings  []string `json:"rulings"`
 	Warnings []string `json:"warnings"`

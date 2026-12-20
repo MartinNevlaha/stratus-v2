@@ -2014,3 +2014,61 @@ func TestTrackerRecordVerify_SavesAndRejectsEndedFlow(t *testing.T) {
 		t.Errorf("RecordVerify on an unknown flow: err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestSetSuggestion_KeepsAnExistingOne(t *testing.T) {
+	tr, store, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Add search", "s1", "plan")
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	first := Suggestion{Kind: "claude_md", Text: "first", Why: "w", Status: "open"}
+	got, err := tr.SetSuggestion(f.ID, first)
+	if err != nil || got.Suggestion == nil || *got.Suggestion != first {
+		t.Fatalf("SetSuggestion = %+v, %v", got, err)
+	}
+	got, err = tr.SetSuggestion(f.ID, Suggestion{Kind: "rule", Text: "second", Status: "open"})
+	if err != nil || *got.Suggestion != first {
+		t.Errorf("second SetSuggestion = %+v, %v; want the first kept", got.Suggestion, err)
+	}
+	if s := storedFlow(t, store, f.ID).Suggestion; s == nil || s.Text != "first" {
+		t.Errorf("stored suggestion = %+v", s)
+	}
+}
+
+func TestSetSuggestion_RejectsInvalidInput(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Add search", "s1", "plan")
+	for name, s := range map[string]Suggestion{
+		"kind":   {Kind: "poem", Text: "x", Status: "open"},
+		"status": {Kind: "rule", Text: "x", Status: "added"},
+		"text":   {Kind: "rule", Text: " ", Status: "open"},
+	} {
+		if _, err := tr.SetSuggestion(f.ID, s); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+	if _, err := tr.SetSuggestion("nope", Suggestion{Kind: "rule", Text: "x", Status: "open"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown flow: err = %v", err)
+	}
+}
+
+func TestResolveSuggestion_OnlyFromOpen(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Add search", "s1", "plan")
+	if _, err := tr.ResolveSuggestion(f.ID, "dismissed"); !errors.Is(err, ErrConflict) {
+		t.Errorf("no suggestion: err = %v, want ErrConflict", err)
+	}
+	if _, err := tr.SetSuggestion(f.ID, Suggestion{Kind: "rule", Text: "x", Status: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.ResolveSuggestion(f.ID, "open"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("status open: err = %v, want ErrInvalid", err)
+	}
+	got, err := tr.ResolveSuggestion(f.ID, "added")
+	if err != nil || got.Suggestion.Status != "added" {
+		t.Fatalf("Resolve = %+v, %v", got, err)
+	}
+	if _, err := tr.ResolveSuggestion(f.ID, "dismissed"); !errors.Is(err, ErrConflict) {
+		t.Errorf("second resolve: err = %v, want ErrConflict", err)
+	}
+}

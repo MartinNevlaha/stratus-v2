@@ -19,7 +19,7 @@ const maxFlowBody = 1 << 20
 // autodoc pipeline and announces every change to the dashboard.
 func (s *Server) initFlows() {
 	s.flows = flow.NewTracker(s.db)
-	s.flows.SetDocumenter(&flowDocumenter{coord: s.coordinator, db: s.db})
+	s.flows.SetDocumenter(&flowDocumenter{coord: s.coordinator, db: s.db, suggest: s.suggestLesson})
 	s.flows.SetNotify(func(f *flow.Flow) { s.hub.BroadcastJSON("flow_updated", withoutContents(f)) })
 }
 
@@ -40,6 +40,7 @@ func (s *Server) registerFlowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/flows/nudge", s.handleNudge)
 	mux.HandleFunc("POST /api/flows/{id}/verify", s.handleRecordVerify)
 	mux.HandleFunc("PUT /api/flows/{id}/reminders", s.handleSetReminders)
+	mux.HandleFunc("POST /api/flows/{id}/suggestion", s.handleFlowSuggestion)
 	mux.HandleFunc("PUT /api/flows/{id}/tasks/{index}/difficulty", s.handleSetTaskDifficulty)
 }
 

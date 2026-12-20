@@ -148,6 +148,8 @@ export const freshContext = (flowId: string) =>
   post<{ terminal_id: string; label: string; continued: boolean }>(`/flows/${encodeURIComponent(flowId)}/fresh-context`)
 export const setFlowReminders = (flowId: string, off: boolean) =>
   put<Flow>(`/flows/${encodeURIComponent(flowId)}/reminders`, { off })
+export const resolveSuggestion = (flowId: string, action: 'add' | 'dismiss') =>
+  post<Flow>(`/flows/${encodeURIComponent(flowId)}/suggestion`, { action })
 export const listWaits = () => get<{ waits: Wait[] }>('/waits')
 export const answerWait = (id: string, answers: Record<string, string>) =>
   post<unknown>(`/waits/${encodeURIComponent(id)}/answer`, { answers })

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/flow"
@@ -155,6 +156,43 @@ func TestHandleSetWorkflowAgentStatus_RejectsUnknownStatus(t *testing.T) {
 	s.handleSetWorkflowAgentStatus(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400", w.Code)
+	}
+}
+
+func TestParseReviewVerdict_KeepsFindingLines(t *testing.T) {
+	msg := "## Review Verdict: FAIL\n\n### Issues\n\n" +
+		"[must_fix] Missing context — api/a.go:10\n" +
+		"- [must_fix] Unchecked error — api/b.go:20\n" +
+		"[should_fix] Rename — api/c.go:30\n" +
+		"[suggestion] Optional — api/d.go:40\n\nVerdict: FAIL\n"
+	v := parseReviewVerdict(msg)
+	want := []string{
+		"[must_fix] Missing context — api/a.go:10",
+		"[must_fix] Unchecked error — api/b.go:20",
+		"[should_fix] Rename — api/c.go:30",
+	}
+	if !reflect.DeepEqual(v.Findings, want) {
+		t.Errorf("Findings = %q, want %q", v.Findings, want)
+	}
+	if v.MustFix != 2 || v.ShouldFix != 1 || v.Suggestion != 1 {
+		t.Errorf("counts = %+v", v)
+	}
+}
+
+func TestParseReviewVerdict_CapsFindingsAndTheirLength(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 25; i++ {
+		b.WriteString("[must_fix] " + strings.Repeat("x", 400) + "\n")
+	}
+	v := parseReviewVerdict(b.String())
+	if len(v.Findings) != 20 {
+		t.Fatalf("Findings = %d, want 20", len(v.Findings))
+	}
+	if n := utf8.RuneCountInString(v.Findings[0]); n != 300 {
+		t.Errorf("finding has %d runes, want 300", n)
+	}
+	if v.MustFix != 25 {
+		t.Errorf("MustFix = %d, want the full count 25", v.MustFix)
 	}
 }
 

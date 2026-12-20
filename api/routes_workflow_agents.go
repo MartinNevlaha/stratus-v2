@@ -499,6 +499,12 @@ var (
 	mustFixRe    = regexp.MustCompile(`(?m)^\s*(?:[-*]\s*)?\[must_fix\]`)
 	shouldFixRe  = regexp.MustCompile(`(?m)^\s*(?:[-*]\s*)?\[should_fix\]`)
 	suggestionRe = regexp.MustCompile(`(?m)^\s*(?:[-*]\s*)?\[suggestion\]`)
+	findingRe    = regexp.MustCompile(`(?m)^\s*(?:[-*]\s*)?(\[(?:must_fix|should_fix)\].*)$`)
+)
+
+const (
+	maxFindings      = 20
+	maxFindingLength = 300
 )
 
 // parseReviewVerdict extracts the PASS/FAIL verdict and issue counts that
@@ -511,5 +517,8 @@ func parseReviewVerdict(msg string) db.ReviewVerdict {
 	v.MustFix = len(mustFixRe.FindAllString(msg, -1))
 	v.ShouldFix = len(shouldFixRe.FindAllString(msg, -1))
 	v.Suggestion = len(suggestionRe.FindAllString(msg, -1))
+	for _, m := range findingRe.FindAllStringSubmatch(msg, maxFindings) {
+		v.Findings = append(v.Findings, truncateRunes(strings.TrimSpace(m[1]), maxFindingLength))
+	}
 	return v
 }

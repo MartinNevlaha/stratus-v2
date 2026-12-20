@@ -14,13 +14,16 @@ import (
 type flowDocumenter struct {
 	coord *orchestration.Coordinator
 	db    *db.DB
+	// suggest proposes a lesson for the ended flow; it is started in the background.
+	suggest func(id string, sessions []string)
 }
 
 var _ flow.Documenter = (*flowDocumenter)(nil)
 
 // DocumentFlow does not block: the agents are read with one indexed query and the
 // Coordinator starts the pipeline in its own goroutine. Without agents the page is
-// still written.
+// still written. The lesson to propose is built in a goroutine of its own, after the page
+// is handed on, and cannot fail it.
 func (d *flowDocumenter) DocumentFlow(f *flow.Flow) {
 	agents, err := d.db.ListWorkflowAgents(f.ID)
 	if err != nil {
@@ -28,6 +31,10 @@ func (d *flowDocumenter) DocumentFlow(f *flow.Flow) {
 		agents = nil
 	}
 	d.coord.DocumentFlow(flowAsWorkflowState(f, agents))
+	if d.suggest != nil {
+		id, sessions := f.ID, append([]string(nil), f.Sessions...)
+		go d.suggest(id, sessions)
+	}
 }
 
 // flowAsWorkflowState shapes an ended flow like a completed workflow, so the autodoc

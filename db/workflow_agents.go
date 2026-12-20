@@ -51,6 +51,8 @@ type ReviewVerdict struct {
 	MustFix    int
 	ShouldFix  int
 	Suggestion int
+	// Findings are the must_fix and should_fix lines of the verdict.
+	Findings []string
 }
 
 // AgentRole is what an agent row keeps of the role launch linked to it; the zero value
@@ -144,15 +146,49 @@ func mergeFiles(raw string, add []string) []string {
 // StopWorkflowAgent closes the agent with a final status and the parsed review verdict.
 func (d *DB) StopWorkflowAgent(id, status string, v ReviewVerdict) error {
 	ts := nowTS()
-	_, err := d.sql.Exec(
+	findings := v.Findings
+	if findings == nil {
+		findings = []string{}
+	}
+	fb, err := json.Marshal(findings)
+	if err != nil {
+		return fmt.Errorf("stop workflow agent: encode findings: %w", err)
+	}
+	_, err = d.sql.Exec(
 		`UPDATE workflow_agents SET status = ?, ended_at = ?, last_activity = ?,
-		 verdict = ?, must_fix = ?, should_fix = ?, suggestion = ? WHERE id = ?`,
-		status, ts, ts, v.Verdict, v.MustFix, v.ShouldFix, v.Suggestion, id,
+		 verdict = ?, must_fix = ?, should_fix = ?, suggestion = ?, findings = ? WHERE id = ?`,
+		status, ts, ts, v.Verdict, v.MustFix, v.ShouldFix, v.Suggestion, string(fb), id,
 	)
 	if err != nil {
 		return fmt.Errorf("stop workflow agent: %w", err)
 	}
 	return nil
+}
+
+// FlowFindings returns the findings the review agents of the flow (or workflow) reported, in the
+// order the agents started.
+func (d *DB) FlowFindings(workflowID string) ([]string, error) {
+	rows, err := d.sql.Query(`SELECT findings FROM workflow_agents WHERE workflow_id = ? AND findings != '[]' ORDER BY started_at, id`, workflowID)
+	if err != nil {
+		return nil, fmt.Errorf("flow findings: %w", err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, fmt.Errorf("flow findings: scan: %w", err)
+		}
+		var one []string
+		if err := json.Unmarshal([]byte(raw), &one); err != nil {
+			return nil, fmt.Errorf("flow findings: decode: %w", err)
+		}
+		out = append(out, one...)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("flow findings: %w", err)
+	}
+	return out, nil
 }
 
 // SetWorkflowAgentUsage stores the token totals read from the agent's transcript.

@@ -240,6 +240,15 @@ export interface FlowLead {
   context_tokens: number
 }
 
+// The one lesson proposed when a flow ends: `kind` says where it fits best and `status` whether
+// the user has added it to CLAUDE.md or dismissed it.
+export interface FlowSuggestion {
+  kind: 'claude_md' | 'rule' | 'hook'
+  text: string
+  why: string
+  status: 'open' | 'added' | 'dismissed'
+}
+
 export interface Flow {
   id: string
   title: string
@@ -261,6 +270,7 @@ export interface Flow {
   coordinator?: FlowCoordinator
   reminders?: FlowReminders
   verify?: FlowVerify
+  suggestion?: FlowSuggestion
   tasks: FlowTask[]
   rulings: string[]
   warnings: string[]

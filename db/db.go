@@ -231,6 +231,8 @@ SELECT id, title, content, doc_type FROM docs;
 	`ALTER TABLE claude_sessions ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0`,
 	`ALTER TABLE session_usage ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE session_usage ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0`,
+	// the must_fix and should_fix lines of a review agent's verdict (a JSON array), read when its flow ends
+	`ALTER TABLE workflow_agents ADD COLUMN findings TEXT NOT NULL DEFAULT '[]'`,
 }
 
 func isMigrationError(err error) bool {

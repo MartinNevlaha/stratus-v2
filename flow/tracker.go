@@ -439,6 +439,62 @@ func (t *Tracker) SetRemindersOff(id string, off bool) (*Flow, error) {
 	return f, nil
 }
 
+// SetSuggestion stores the lesson proposed for the flow, also for an ended one. A flow that has
+// a suggestion keeps it, whatever its status.
+func (t *Tracker) SetSuggestion(id string, s Suggestion) (*Flow, error) {
+	switch s.Kind {
+	case "claude_md", "rule", "hook":
+	default:
+		return nil, fmt.Errorf("%w: suggestion kind %q is not claude_md, rule or hook", ErrInvalid, s.Kind)
+	}
+	if s.Status != "open" {
+		return nil, fmt.Errorf("%w: a new suggestion is open, not %q", ErrInvalid, s.Status)
+	}
+	s.Text = strings.TrimSpace(s.Text)
+	if s.Text == "" {
+		return nil, fmt.Errorf("%w: suggestion text is empty", ErrInvalid)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("set suggestion: %w", err)
+	}
+	if f.Suggestion != nil {
+		return f, nil
+	}
+	at := t.stamp()
+	f.Suggestion = &s
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("set suggestion: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// ResolveSuggestion marks the open suggestion of the flow added or dismissed. A flow without an
+// open suggestion conflicts (ErrConflict).
+func (t *Tracker) ResolveSuggestion(id, status string) (*Flow, error) {
+	if status != "added" && status != "dismissed" {
+		return nil, fmt.Errorf("%w: a suggestion is resolved as added or dismissed, not %q", ErrInvalid, status)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("resolve suggestion: %w", err)
+	}
+	if f.Suggestion == nil || f.Suggestion.Status != "open" {
+		return nil, fmt.Errorf("%w: flow %s has no open suggestion", ErrConflict, id)
+	}
+	f.Suggestion.Status = status
+	if err := t.save(f, t.stamp()); err != nil {
+		return nil, fmt.Errorf("resolve suggestion: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
 // RecordVerify stores the result of a verify run of the running flow: ok, or the tail of the
 // output of a failing run.
 func (t *Tracker) RecordVerify(id string, ok bool, tail string) (*Flow, error) {

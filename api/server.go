@@ -55,6 +55,7 @@ type Server struct {
 	lookClaude  func() (string, error) // finds the claude binary for a lead terminal
 	executable  func() (string, error) // the stratus binary a coordinator terminal runs
 	projectRoot string
+	suggestMu   sync.Mutex // serialises resolving a flow's suggestion with its CLAUDE.md write
 	now         func() time.Time // the current time; nil means time.Now (a test seam)
 
 	// rolesCatalog reads the model catalog; nil means asking claude. modelCatalog keeps a

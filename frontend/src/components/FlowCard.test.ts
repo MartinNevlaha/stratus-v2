@@ -6,11 +6,11 @@ import { reactiveFlowProps } from './flowCardProps.svelte'
 import type { Flow } from '$lib/types'
 import { terminalFocus } from '$lib/terminalFocus.svelte'
 
-const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, setFlowReminders, listTerminals } = vi.hoisted(() => ({
+const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, setFlowReminders, resolveSuggestion, listTerminals } = vi.hoisted(() => ({
   closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(), resumeFlow: vi.fn(),
-  getFlowLead: vi.fn(), startFlowLead: vi.fn(), freshContext: vi.fn(), setFlowReminders: vi.fn(), listTerminals: vi.fn(),
+  getFlowLead: vi.fn(), startFlowLead: vi.fn(), freshContext: vi.fn(), setFlowReminders: vi.fn(), resolveSuggestion: vi.fn(), listTerminals: vi.fn(),
 }))
-vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, setFlowReminders }))
+vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, setFlowReminders, resolveSuggestion }))
 vi.mock('$lib/terminals', () => ({ listTerminals }))
 
 const flow = {
@@ -49,7 +49,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset(); startCoordinator.mockReset(); resumeFlow.mockReset()
-  getFlowLead.mockReset(); startFlowLead.mockReset(); freshContext.mockReset(); setFlowReminders.mockReset(); listTerminals.mockReset()
+  getFlowLead.mockReset(); startFlowLead.mockReset(); freshContext.mockReset(); setFlowReminders.mockReset(); resolveSuggestion.mockReset(); listTerminals.mockReset()
   terminalFocus.id = null
 })
 
@@ -725,5 +725,64 @@ it('should show no verification line before one ran', async () => {
   const { target, cleanup } = await render({ ...planned, approval } as Flow)
   try {
     expect(target.querySelector('.verify')).toBeNull()
+  } finally { await cleanup() }
+})
+
+const open = { kind: 'claude_md', text: 'navrh-a-plan: píš len do docs/', why: 'Zablokované 3× počas flowu (phase_guard).', status: 'open' }
+const ended = { ...flow, status: 'done', outcome: 'merged' }
+
+it('should add the suggestion to CLAUDE.md when the user clicks the button', async () => {
+  resolveSuggestion.mockResolvedValue({ ...ended, suggestion: { ...open, status: 'added' } })
+  const { target, cleanup } = await render({ ...ended, suggestion: open } as Flow)
+  try {
+    const block = target.querySelector('.suggestion')
+    expect(block?.textContent).toContain('Návrh poučenia')
+    expect(block?.textContent).toContain('navrh-a-plan: píš len do docs/')
+    expect(block?.textContent).toContain('Zablokované 3× počas flowu (phase_guard).')
+    expect(block?.textContent).not.toContain('Hodí sa skôr ako pravidlo')
+    buttonOf(target, 'Pridať do CLAUDE.md')!.click()
+    await vi.waitFor(() => expect(resolveSuggestion).toHaveBeenCalledWith('f1', 'add'))
+    await vi.waitFor(() => expect(target.querySelector('.suggestion')?.textContent).toContain('Pridané do CLAUDE.md.'))
+    expect(buttonOf(target, 'Pridať do CLAUDE.md')).toBeUndefined()
+  } finally { await cleanup() }
+})
+
+it('should hide the suggestion when it is dismissed', async () => {
+  resolveSuggestion.mockResolvedValue({ ...ended, suggestion: { ...open, status: 'dismissed' } })
+  const { target, cleanup } = await render({ ...ended, suggestion: open } as Flow)
+  try {
+    buttonOf(target, 'Zahodiť')!.click()
+    await vi.waitFor(() => expect(resolveSuggestion).toHaveBeenCalledWith('f1', 'dismiss'))
+    await vi.waitFor(() => expect(target.querySelector('.suggestion')).toBeNull())
+  } finally { await cleanup() }
+})
+
+it('should show no suggestion block when the flow has none', async () => {
+  for (const f of [ended, { ...ended, suggestion: { ...open, status: 'dismissed' } }]) {
+    const { target, cleanup } = await render(f as Flow)
+    try {
+      expect(target.querySelector('.suggestion')).toBeNull()
+    } finally { await cleanup() }
+  }
+})
+
+it('should say a rule or a hook would fit the suggestion better', async () => {
+  const rule = await render({ ...ended, suggestion: { ...open, kind: 'rule' } } as Flow)
+  try {
+    expect(rule.target.querySelector('.suggestion')?.textContent).toContain('Hodí sa skôr ako pravidlo s paths: v .claude/rules/.')
+  } finally { await rule.cleanup() }
+  const hook = await render({ ...ended, suggestion: { ...open, kind: 'hook' } } as Flow)
+  try {
+    expect(hook.target.querySelector('.suggestion')?.textContent).toContain('Ak to má platiť vždy, patrí to do hooku.')
+  } finally { await hook.cleanup() }
+})
+
+it('should show an error and keep the suggestion when adding fails', async () => {
+  resolveSuggestion.mockRejectedValue(new Error('zápis zlyhal'))
+  const { target, cleanup } = await render({ ...ended, suggestion: open } as Flow)
+  try {
+    buttonOf(target, 'Pridať do CLAUDE.md')!.click()
+    await vi.waitFor(() => expect(target.textContent).toContain('zápis zlyhal'))
+    expect(buttonOf(target, 'Pridať do CLAUDE.md')).toBeTruthy()
   } finally { await cleanup() }
 })
