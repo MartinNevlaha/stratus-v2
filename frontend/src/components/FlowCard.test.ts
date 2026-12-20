@@ -479,7 +479,9 @@ it('should not load the lead while Vedenie runs in a tab', async () => {
   const { target, cleanup } = await render(flow)
   try {
     await vi.waitFor(() => expect(listTerminals).toHaveBeenCalled())
-    await Promise.resolve()
+    await vi.waitFor(() => expect(target.textContent).toContain('Nový flow'))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(buttonOf(target, 'Pokračovať vo flowe')).toBeUndefined()
     expect(getFlowLead).not.toHaveBeenCalled()
   } finally { await cleanup() }
 })
@@ -546,4 +548,26 @@ it('should not offer a fresh lead when the flow has no plan', async () => {
     expect(buttonOf(target, FRESH)).toBeUndefined()
     expect(buttonOf(target, 'Pokračovať vo flowe')).toBeUndefined()
   } finally { await cleanup() }
+})
+
+it('should offer resuming again when a new lead session replaces the one whose transcript was gone', async () => {
+  listTerminals.mockResolvedValue([])
+  getFlowLead
+    .mockResolvedValueOnce({ session_id: 's1', running: false, terminal_id: '', label: '', transcript: 'missing' })
+    .mockResolvedValueOnce({ session_id: 's9', running: false, terminal_id: '', label: '', transcript: 'ok' })
+  const props = reactiveFlowProps(flow)
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const app = mount(FlowCard, { target, props })
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, FRESH)).toBeTruthy())
+    expect(buttonOf(target, 'Pokračovať vo flowe')).toBeUndefined()
+
+    props.flow = { ...flow, lead_session: 's9' } as Flow
+    flushSync()
+    await vi.waitFor(() => expect(getFlowLead).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy())
+    expect(buttonOf(target, FRESH)).toBeUndefined()
+    expect(target.textContent).not.toContain(TRANSCRIPT_GONE)
+  } finally { await unmount(app); target.remove() }
 })

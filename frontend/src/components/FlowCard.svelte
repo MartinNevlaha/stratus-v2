@@ -78,14 +78,18 @@
   // Claude Code deletes old transcripts, so the lead session may no longer be resumable. The card
   // asks the server once, when it first has no running Vedenie; a resume that answers
   // no_transcript says the same.
-  let transcriptGone = $state(false)
-  let leadAsked = false
+  // Both are about one lead session: a new session in the flow's tab (a fresh Vedenie) has its own
+  // transcript, so the card asks again when the lead session changes.
+  let goneFor = $state('')
+  let askedFor = ''
+  let transcriptGone = $derived(goneFor !== '' && goneFor === flow.lead_session)
   let canStartLead = $derived(!!flow.plan_rel)
   $effect(() => {
-    if (!canResume || leadAsked) return
-    leadAsked = true
+    const session = flow.lead_session
+    if (!canResume || askedFor === session) return
+    askedFor = session
     getFlowLead(flow.id)
-      .then((l) => { if (l.transcript === 'missing') transcriptGone = true })
+      .then((l) => { if (l.transcript === 'missing') goneFor = session })
       .catch((e: unknown) => { console.warn('[flow-card] get lead failed', e) }) // the card keeps offering the resume
   })
 
@@ -146,7 +150,7 @@
       resumeWarnings = r.warnings ?? []
       terminalFocus.id = r.terminal_id
     } catch (e) {
-      if (codeOf(e) === 'no_transcript') transcriptGone = true
+      if (codeOf(e) === 'no_transcript') goneFor = flow.lead_session
       else error = messageOf(e)
     } finally {
       resuming = false
