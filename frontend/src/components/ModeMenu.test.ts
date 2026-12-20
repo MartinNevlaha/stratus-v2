@@ -9,7 +9,8 @@ function lead(session: Partial<SessionInfo> | null = null): TerminalInfo {
     id: 'lead-1', kind: 'lead', label: 'Vedenie', permission_mode: 'default', created_at: '2026-12-17T10:00:00Z',
     session: session && {
       session_id: 's1', terminal_id: 'lead-1', state: 'working', waiting_type: '', message: '', error: '',
-      permission_mode: 'default', started_at: '2026-12-17T10:00:00Z', updated_at: '2026-12-17T10:00:00Z', ...session,
+      permission_mode: 'default', started_at: '2026-12-17T10:00:00Z', updated_at: '2026-12-17T10:00:00Z',
+      context_tokens: 0, context_size: 0, cost_usd: 0, ...session,
     },
   }
 }

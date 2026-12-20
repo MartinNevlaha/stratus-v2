@@ -61,3 +61,20 @@ func TestSessionUsage_SessionEndKeepsTheRow(t *testing.T) {
 		t.Fatalf("rows = %+v, want the usage of the ended session kept", rows)
 	}
 }
+
+func TestUpsertSessionUsage_ContextFollowsAndCostNeverDrops(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.UpsertSessionUsage(SessionUsageRow{SessionID: "s1", ContextTokens: 200000, CostUSD: 8}, sessionT0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpsertSessionUsage(SessionUsageRow{SessionID: "s1", ContextTokens: 50000, CostUSD: 3}, sessionT0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.ListSessionUsage(sessionT0.Add(-time.Hour))
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows = %+v, %v", rows, err)
+	}
+	if rows[0].ContextTokens != 50000 || rows[0].CostUSD != 8 {
+		t.Errorf("row = %+v, want the latest context 50000 and the highest cost 8", rows[0])
+	}
+}

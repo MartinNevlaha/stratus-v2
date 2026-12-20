@@ -20,6 +20,11 @@ const (
 	// sessionUsageInterval is how often a stop may read the session transcript for its usage.
 	sessionUsageInterval = time.Minute
 
+	// Bounds of what the status line may report for a session's meter.
+	sessionMeterBodyLimit  = 4 << 10
+	sessionMeterMaxTokens  = 10_000_000
+	sessionMeterMaxCostUSD = 100_000
+
 	// eventSubagentStop is a session event only for the waits: it never reaches the session row.
 	eventSubagentStop = "subagent_stop"
 )
@@ -49,6 +54,54 @@ type sessionEventInput struct {
 	Source string `json:"source"`
 	// TranscriptPath is the session's transcript, read for its usage on stop and session_end.
 	TranscriptPath string `json:"transcript_path"`
+}
+
+// sessionMeterInput is posted by the status line: the session's context size and cost.
+type sessionMeterInput struct {
+	SessionID     string  `json:"session_id"`
+	ContextTokens int     `json:"context_tokens"`
+	ContextSize   int     `json:"context_size"`
+	CostUSD       float64 `json:"cost_usd"`
+}
+
+// handleSessionMeter stores the context size and cost the status line reports for a known
+// session and broadcasts the session when a figure changed.
+func (s *Server) handleSessionMeter(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, sessionMeterBodyLimit)
+	var in sessionMeterInput
+	if err := decodeBody(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	switch {
+	case in.SessionID == "":
+		jsonErr(w, http.StatusBadRequest, "session_id is required")
+		return
+	case len(in.SessionID) > sessionIDMaxBytes:
+		jsonErr(w, http.StatusBadRequest, "session_id is too long")
+		return
+	case in.ContextTokens < 0 || in.ContextTokens > sessionMeterMaxTokens:
+		jsonErr(w, http.StatusBadRequest, "context_tokens must be from 0 to 10000000")
+		return
+	case in.ContextSize < 0 || in.ContextSize > sessionMeterMaxTokens:
+		jsonErr(w, http.StatusBadRequest, "context_size must be from 0 to 10000000")
+		return
+	case in.CostUSD < 0 || in.CostUSD > sessionMeterMaxCostUSD:
+		jsonErr(w, http.StatusBadRequest, "cost_usd must be from 0 to 100000")
+		return
+	}
+	session, changed, err := s.db.SetSessionMeter(db.SessionMeter{
+		SessionID: in.SessionID, ContextTokens: in.ContextTokens, ContextSize: in.ContextSize, CostUSD: in.CostUSD,
+	}, time.Now())
+	if err != nil {
+		log.Printf("sessions: %v", err)
+		jsonErr(w, http.StatusInternalServerError, "record session meter failed")
+		return
+	}
+	if changed {
+		s.hub.BroadcastJSON("session_state", session)
+	}
+	json200(w, map[string]any{"changed": changed})
 }
 
 // effortLevelRe is what a reported effort level looks like (low, medium, high, xhigh, max).
@@ -200,7 +253,8 @@ func (s *Server) keepSessionUsage(session db.ClaudeSession, role string, u db.Se
 		}
 	}
 	row := db.SessionUsageRow{SessionID: session.SessionID, Role: cmp.Or(session.Role, role), Model: session.Model,
-		FlowID: flowID, TokensIn: u.TokensIn, TokensOut: u.TokensOut}
+		FlowID: flowID, TokensIn: u.TokensIn, TokensOut: u.TokensOut,
+		ContextTokens: session.ContextTokens, CostUSD: session.CostUSD}
 	if err := s.db.UpsertSessionUsage(row, time.Now()); err != nil {
 		log.Printf("sessions: %v", err)
 	}

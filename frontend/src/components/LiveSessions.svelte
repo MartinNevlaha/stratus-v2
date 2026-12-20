@@ -3,6 +3,7 @@
   import { listClaudeSessions } from '$lib/api'
   import { debounce } from '$lib/comms'
   import { roleLabel } from '$lib/flow'
+  import { contextLabel, contextLevel, usd } from '$lib/meter'
   import { formatTokens } from '$lib/ui'
   import { wsClient } from '$lib/ws'
   import type { ClaudeSession } from '$lib/types'
@@ -55,6 +56,14 @@
         <span>{s.role ? roleLabel(s.role) : '–'}</span>
         <span>{s.model || '–'}</span>
         <span class="state {s.state}">{STATE_LABELS[s.state] ?? s.state}</span>
+        {#if contextLabel(s.context_tokens, s.context_size)}
+          <span class="ctx" class:ctx-warn={contextLevel(s.context_tokens) === 'warn'} title="Kontext relácie">
+            {contextLabel(s.context_tokens, s.context_size)}
+          </span>
+        {/if}
+        {#if usd(s.cost_usd)}
+          <span class="cost" title="Cena relácie">{usd(s.cost_usd)}</span>
+        {/if}
         <span class="tokens">{tokens(s) > 0 ? formatTokens(tokens(s)) : '–'}</span>
       </div>
     {/each}
@@ -70,6 +79,9 @@
   .state.working { color: #3fb950; }
   .state.waiting { color: #d29922; }
   .state.failed { color: #f85149; }
+  .ctx { color: #8b949e; }
+  .ctx-warn { color: #d29922; font-weight: 600; }
+  .cost { color: #8b949e; }
   .tokens { margin-left: auto; color: #8b949e; }
   .muted { color: #8b949e; font-size: 12px; }
 </style>

@@ -11,7 +11,8 @@ function terminal(over: Partial<TerminalInfo> = {}): TerminalInfo {
 function session(over: Partial<SessionInfo> = {}): SessionInfo {
   return {
     session_id: 's1', terminal_id: 't1', state: 'working', waiting_type: '', message: '', error: '',
-    permission_mode: 'plan', started_at: '2026-12-17T10:00:00Z', updated_at: '2026-12-17T10:00:00Z', ...over,
+    permission_mode: 'plan', started_at: '2026-12-17T10:00:00Z', updated_at: '2026-12-17T10:00:00Z',
+    context_tokens: 0, context_size: 0, cost_usd: 0, ...over,
   }
 }
 

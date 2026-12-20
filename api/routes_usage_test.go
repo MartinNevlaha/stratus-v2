@@ -87,8 +87,8 @@ func TestUsage_GroupsByFlowRoleDifficultyModel(t *testing.T) {
 		t.Errorf("agents =\n%v\nwant\n%v", got.Agents, wantAgents)
 	}
 	wantSessions := []map[string]any{
-		{"role": "lead", "model": "claude-opus-4-7", "flow_id": "", "tokens_in": 500.0, "tokens_out": 50.0},
-		{"role": "coordinator", "model": "claude-opus-4-7", "flow_id": f.ID, "tokens_in": 400.0, "tokens_out": 40.0},
+		{"role": "lead", "model": "claude-opus-4-7", "flow_id": "", "tokens_in": 500.0, "tokens_out": 50.0, "cost_usd": 0.0},
+		{"role": "coordinator", "model": "claude-opus-4-7", "flow_id": f.ID, "tokens_in": 400.0, "tokens_out": 40.0, "cost_usd": 0.0},
 	}
 	if !reflect.DeepEqual(got.Sessions, wantSessions) {
 		t.Errorf("sessions =\n%v\nwant\n%v", got.Sessions, wantSessions)
@@ -159,5 +159,29 @@ func TestPlanUsage_CorruptFile500(t *testing.T) {
 	}
 	if w := doFlow(h, "GET", "/api/plan-usage", ""); w.Code != http.StatusInternalServerError {
 		t.Errorf("plan usage with a corrupt file = %d %s, want 500", w.Code, w.Body.String())
+	}
+}
+
+func TestUsage_SumsSessionCost(t *testing.T) {
+	s, h := usageTestServer(t)
+	now := time.Now()
+	for _, row := range []db.SessionUsageRow{
+		{SessionID: "a", Role: "lead", Model: "claude-opus-4-7", TokensIn: 10, CostUSD: 12.4},
+		{SessionID: "b", Role: "lead", Model: "claude-opus-4-7", TokensIn: 10, CostUSD: 7.6},
+		{SessionID: "c", Role: "coordinator", Model: "claude-opus-4-7", TokensIn: 5, CostUSD: 1.5},
+	} {
+		if err := s.db.UpsertSessionUsage(row, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := doFlow(h, "GET", "/api/usage", "")
+	var got struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", w.Body.String(), err)
+	}
+	if len(got.Sessions) != 2 || got.Sessions[0]["cost_usd"] != 20.0 || got.Sessions[1]["cost_usd"] != 1.5 {
+		t.Errorf("sessions = %v, want the lead's cost 20 and the coordinator's 1.5", got.Sessions)
 	}
 }

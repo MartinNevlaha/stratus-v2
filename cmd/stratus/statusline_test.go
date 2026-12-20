@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -212,5 +215,59 @@ func TestRecordPlanUsage_ReturnsSaveError(t *testing.T) {
 	in := slInputOf(t, `{"rate_limits": {"five_hour": {"used_percentage": 1, "resets_at": 1}}}`)
 	if err := recordPlanUsage(filepath.Join(t.TempDir(), "missing"), in, time.Now()); err == nil {
 		t.Error("recordPlanUsage should pass on a failed save")
+	}
+}
+
+// meterServer is a fake API that records the bodies posted to the meter route.
+func meterServer(t *testing.T) (string, *[]map[string]any) {
+	t.Helper()
+	var got []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/claude-sessions/meter" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Errorf("body %s: %v", raw, err)
+		}
+		got = append(got, m)
+		w.Write([]byte(`{"changed":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &got
+}
+
+func TestStatusline_PostsTheMeter(t *testing.T) {
+	base, got := meterServer(t)
+	in := slInputOf(t, `{"session_id": "s1", "context_window": {"total_input_tokens": 215000, "context_window_size": 1000000}, "cost": {"total_cost_usd": 12.4}}`)
+	postSessionMeter(base, in)
+	want := []map[string]any{{"session_id": "s1", "context_tokens": 215000.0, "context_size": 1000000.0, "cost_usd": 12.4}}
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("posted %v, want %v", *got, want)
+	}
+}
+
+func TestStatusline_NoSessionIDPostsNothing(t *testing.T) {
+	base, got := meterServer(t)
+	postSessionMeter(base, slInputOf(t, `{"context_window": {"total_input_tokens": 5}, "cost": {"total_cost_usd": 1}}`))
+	if len(*got) != 0 {
+		t.Errorf("posted %v, want nothing without a session id", *got)
+	}
+}
+
+func TestStatusline_APIDownStillPrints(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	base := srv.URL
+	srv.Close()
+	in := slInputOf(t, `{"session_id": "s1", "model": {"display_name": "Opus 5.5"}, "context_window": {"total_input_tokens": 5}, "cost": {"total_cost_usd": 1}}`)
+	before := formatStatusline(in, nil)
+	start := time.Now()
+	postSessionMeter(base, in) // must neither panic, block nor print
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("a down server held the status line for %v", d)
+	}
+	if after := formatStatusline(in, nil); after != before {
+		t.Errorf("status line changed: %q vs %q", after, before)
 	}
 }

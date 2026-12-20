@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { getUsage } from '$lib/api'
   import { DIFFICULTY_LABELS, roleLabel } from '$lib/flow'
+  import { usd } from '$lib/meter'
   import { formatTokens } from '$lib/ui'
   import type { UsageResponse } from '$lib/types'
 
@@ -53,7 +54,7 @@
     {#if usage.sessions.length > 0}
       <h4>Relácie</h4>
       <table data-table="sessions">
-        <thead><tr><th>Rola</th><th>Model</th><th>Flow</th><th>Tokeny</th></tr></thead>
+        <thead><tr><th>Rola</th><th>Model</th><th>Flow</th><th>Tokeny</th><th>USD</th></tr></thead>
         <tbody>
           {#each usage.sessions as u}
             <tr>
@@ -61,6 +62,7 @@
               <td>{u.model || '–'}</td>
               <td>{u.flow_id || '–'}</td>
               <td>{tokens(u)}</td>
+              <td>{usd(u.cost_usd) || '–'}</td>
             </tr>
           {/each}
         </tbody>

@@ -34,6 +34,8 @@ type sessionUsage struct {
 	FlowID    string `json:"flow_id"`
 	TokensIn  int    `json:"tokens_in"`
 	TokensOut int    `json:"tokens_out"`
+	// CostUSD is the sum of the sessions' costs as the status line reported them.
+	CostUSD float64 `json:"cost_usd"`
 }
 
 func (s *Server) registerUsageRoutes(mux *http.ServeMux) {
@@ -124,6 +126,7 @@ func groupSessionUsage(rows []db.SessionUsageRow) []sessionUsage {
 		}
 		sums[k].TokensIn += r.TokensIn
 		sums[k].TokensOut += r.TokensOut
+		sums[k].CostUSD += r.CostUSD
 	}
 	out := make([]sessionUsage, 0, len(sums))
 	for _, g := range sums {

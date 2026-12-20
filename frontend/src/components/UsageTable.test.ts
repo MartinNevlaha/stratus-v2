@@ -10,8 +10,8 @@ const usage: UsageResponse = {
     { flow_id: 'f1', flow_title: 'Pridať export', role: 'review', difficulty: 'normal', model: 'opus', count: 1, tokens_in: 500, tokens_out: 100 },
   ],
   sessions: [
-    { role: 'lead', model: 'claude-opus-4-7', flow_id: 'f1', tokens_in: 2_500_000, tokens_out: 90_000 },
-    { role: 'coordinator', model: 'claude-opus-4-7', flow_id: '', tokens_in: 900, tokens_out: 50 },
+    { role: 'lead', model: 'claude-opus-4-7', flow_id: 'f1', tokens_in: 2_500_000, tokens_out: 90_000, cost_usd: 31.5 },
+    { role: 'coordinator', model: 'claude-opus-4-7', flow_id: '', tokens_in: 900, tokens_out: 50, cost_usd: 0 },
   ],
 }
 
@@ -63,8 +63,8 @@ it('should list the sessions by role, model and flow with tokens', async () => {
   const { target, cleanup } = await render()
   try {
     expect(rowsOf(target, 'sessions')).toEqual([
-      ['Vedenie', 'claude-opus-4-7', 'f1', '2.6M'],
-      ['Koordinátor', 'claude-opus-4-7', '–', '950'],
+      ['Vedenie', 'claude-opus-4-7', 'f1', '2.6M', '31,50 $'],
+      ['Koordinátor', 'claude-opus-4-7', '–', '950', '–'],
     ])
   } finally { await cleanup() }
 })

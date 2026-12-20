@@ -387,7 +387,10 @@ CREATE TABLE IF NOT EXISTS claude_sessions (
     overrides       TEXT NOT NULL DEFAULT '',
     tokens_in       INTEGER NOT NULL DEFAULT 0,
     tokens_out      INTEGER NOT NULL DEFAULT 0,
-    effort          TEXT NOT NULL DEFAULT ''
+    effort          TEXT NOT NULL DEFAULT '',
+    context_tokens  INTEGER NOT NULL DEFAULT 0,
+    context_size    INTEGER NOT NULL DEFAULT 0,
+    cost_usd        REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_claude_sessions_terminal ON claude_sessions(terminal_id);
 
@@ -399,7 +402,9 @@ CREATE TABLE IF NOT EXISTS session_usage (
     flow_id    TEXT NOT NULL DEFAULT '',
     tokens_in  INTEGER NOT NULL DEFAULT 0,
     tokens_out INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    context_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd   REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_session_usage_updated ON session_usage(updated_at);
 

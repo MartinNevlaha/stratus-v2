@@ -20,7 +20,7 @@ const emit = (type: string, payload?: unknown) =>
 function session(over: Partial<SessionInfo> = {}): SessionInfo {
   return {
     session_id: 's1', terminal_id: 'lead-1', state: 'working', waiting_type: '', message: '', error: '',
-    permission_mode: 'default', started_at: '', updated_at: '', ...over,
+    permission_mode: 'default', started_at: '', updated_at: '', context_tokens: 0, context_size: 0, cost_usd: 0, ...over,
   }
 }
 

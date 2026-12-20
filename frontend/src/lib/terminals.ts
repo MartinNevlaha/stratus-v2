@@ -23,6 +23,10 @@ export interface SessionInfo {
   permission_mode: string
   started_at: string
   updated_at: string
+  // The context size and cost Claude Code's status line last reported; 0 until it does.
+  context_tokens: number
+  context_size: number
+  cost_usd: number
 }
 
 export interface TerminalInfo {

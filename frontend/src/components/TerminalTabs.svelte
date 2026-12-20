@@ -28,6 +28,7 @@
     type SessionInfo,
     type TerminalInfo,
   } from '$lib/terminals'
+  import { contextLabel, contextLevel } from '$lib/meter'
 
   const SELECTED_KEY = 'stratus-terminal-selected'
   // Order of the launcher chips (not the Shift+Tab cycle).
@@ -265,6 +266,11 @@
           onclick={() => select(t.id)}
         >
           <span class="label" class:lead={t.kind === 'lead'}>{t.label}</span>
+          {#if t.session && contextLabel(t.session.context_tokens, t.session.context_size)}
+            <span class="ctx" class:ctx-warn={contextLevel(t.session.context_tokens) === 'warn'} title="Kontext relácie">
+              {contextLabel(t.session.context_tokens, t.session.context_size)}
+            </span>
+          {/if}
         </button>
         <!-- The badge is a button of its own, so it sits beside the tab button, not inside it. -->
         {#if t.kind === 'lead' || t.kind === 'coordinator'}
@@ -449,6 +455,8 @@
 
   .label { color: #c9d1d9; }
   .label.lead { color: #58a6ff; font-weight: 600; }
+  .ctx { margin-left: 6px; font-size: 11px; color: #8b949e; }
+  .ctx-warn { color: #d29922; font-weight: 600; }
 
   .tab > :global(.mode-badge) { margin-left: 5px; }
   .status { margin-left: 5px; flex: none; }

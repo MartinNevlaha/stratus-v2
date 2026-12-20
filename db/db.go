@@ -225,6 +225,12 @@ SELECT id, title, content, doc_type FROM docs;
 	// the effort level Claude Code reports (effort.level) for a session's main thread and an agent
 	`ALTER TABLE claude_sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workflow_agents ADD COLUMN reported_effort TEXT NOT NULL DEFAULT ''`,
+	// the context size and cost the status line reports for a session, kept in session_usage when it ends
+	`ALTER TABLE claude_sessions ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE claude_sessions ADD COLUMN context_size INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE claude_sessions ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0`,
+	`ALTER TABLE session_usage ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE session_usage ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0`,
 }
 
 func isMigrationError(err error) bool {

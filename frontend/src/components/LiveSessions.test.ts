@@ -7,7 +7,7 @@ import type { ClaudeSession } from '$lib/types'
 function makeSession(over: Partial<ClaudeSession> = {}): ClaudeSession {
   return {
     session_id: 's1', terminal_id: 't1', terminal_label: 'Vedenie 1', state: 'working', role: 'lead',
-    model: 'claude-opus-4-7', tokens_in: 12_300, tokens_out: 800, ...over,
+    model: 'claude-opus-4-7', tokens_in: 12_300, tokens_out: 800, context_tokens: 0, context_size: 0, cost_usd: 0, ...over,
   }
 }
 
@@ -55,5 +55,23 @@ it('should show one muted line and log the error when the request fails', async 
   try {
     expect(target.querySelector('.muted')?.textContent?.trim()).toBe('Relácie sa nepodarilo načítať.')
     expect(logged).toHaveBeenCalledTimes(1)
+  } finally { await cleanup() }
+})
+
+it('should show the context meter with the warn class when the session is large', async () => {
+  stubFetch([
+    makeSession({ context_tokens: 215_000, context_size: 1_000_000, cost_usd: 12.4 }),
+    makeSession({ session_id: 's2', context_tokens: 142_300, context_size: 1_000_000 }),
+  ])
+  const { target, cleanup } = await render()
+  try {
+    const big = target.querySelector('[data-session="s1"] .ctx')
+    expect(big?.textContent?.trim()).toBe('215k / 1M')
+    expect(big?.classList.contains('ctx-warn')).toBe(true)
+    expect(target.querySelector('[data-session="s1"] .cost')?.textContent?.trim()).toBe('12,40 $')
+    const small = target.querySelector('[data-session="s2"] .ctx')
+    expect(small?.textContent?.trim()).toBe('142k / 1M')
+    expect(small?.classList.contains('ctx-warn')).toBe(false)
+    expect(target.querySelector('[data-session="s2"] .cost')).toBeNull()
   } finally { await cleanup() }
 })

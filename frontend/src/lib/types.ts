@@ -586,6 +586,10 @@ export interface ClaudeSession {
   model: string
   tokens_in: number
   tokens_out: number
+  // The context size and cost Claude Code's status line last reported; 0 until it does.
+  context_tokens: number
+  context_size: number
+  cost_usd: number
 }
 
 // GET /api/sessions/check: a session compared with the roles table
@@ -629,6 +633,7 @@ export interface SessionUsage {
   flow_id: string
   tokens_in: number
   tokens_out: number
+  cost_usd: number
 }
 
 // PlanWindow is one subscription limit window: percent used (0–100) and reset time in Unix seconds.
