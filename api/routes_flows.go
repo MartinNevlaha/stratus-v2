@@ -38,6 +38,7 @@ func (s *Server) registerFlowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/flows/{id}/resume", s.handleResumeFlow)
 	mux.HandleFunc("POST /api/flows/{id}/coordinator/ready", s.handleCoordinatorReady)
 	mux.HandleFunc("POST /api/flows/nudge", s.handleNudge)
+	mux.HandleFunc("POST /api/flows/{id}/verify", s.handleRecordVerify)
 	mux.HandleFunc("PUT /api/flows/{id}/reminders", s.handleSetReminders)
 	mux.HandleFunc("PUT /api/flows/{id}/tasks/{index}/difficulty", s.handleSetTaskDifficulty)
 }

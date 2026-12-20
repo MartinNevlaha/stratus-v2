@@ -212,6 +212,22 @@ export interface FlowReminders {
   off?: boolean
 }
 
+// The verification run when all plan tasks are done: `failures` counts the failing runs in a row
+// (of 3) and `tail` is the end of the last failing run's output.
+export interface FlowVerify {
+  status: 'passed' | 'failed'
+  failures?: number
+  at?: string
+  tail?: string
+}
+
+// GET/PUT /config/verify: the command run when the plan's tasks are done; an empty one switches
+// the verification off and a limit of 0 means the default of 300 seconds.
+export interface VerifyConfig {
+  command: string
+  timeout_seconds: number
+}
+
 // GET /flows/{id}/lead: the flow's Vedenie. `transcript` is `unknown` when the flow does not
 // know the path, `missing` when Claude Code has deleted the file. `context_tokens` is the context
 // size the session last reported, 0 when it never did.
@@ -244,6 +260,7 @@ export interface Flow {
   approval?: FlowApproval
   coordinator?: FlowCoordinator
   reminders?: FlowReminders
+  verify?: FlowVerify
   tasks: FlowTask[]
   rulings: string[]
   warnings: string[]

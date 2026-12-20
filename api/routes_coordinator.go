@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
@@ -342,7 +343,76 @@ func (s *Server) handleNudge(w http.ResponseWriter, r *http.Request) {
 		flowError(w, "remind", err)
 		return
 	}
-	json200(w, map[string]any{"block": ok, "reason": reason})
+	answer := map[string]any{"block": ok, "reason": reason}
+	if !ok {
+		if v := s.verifyOffer(f.ID); v != nil {
+			answer["verify"] = v
+		}
+	}
+	json200(w, answer)
+}
+
+// verifyOffer is what the stop hook runs before it lets the session stop once all plan tasks
+// are done: the flow's id and the configured verify command with its limit in seconds. It is nil
+// when no command is set, the plan has tasks left, or the verification passed or has failed
+// flow.MaxVerifyFailures times in a row. A failing run blocks the stop but does not mark the
+// session as reminded: the failure count of the flow, not the reminder rule, bounds the reruns.
+func (s *Server) verifyOffer(flowID string) map[string]any {
+	var cfg config.VerifyConfig
+	_ = config.WithWriteLock(func() error { // read while no config save is running
+		cfg = s.cfg.Verify
+		return nil
+	})
+	if cfg.Command == "" {
+		return nil
+	}
+	f, err := s.flows.Get(flowID)
+	if err != nil {
+		log.Printf("verify: read flow %s: %v", flowID, err)
+		return nil
+	}
+	if f.Status != "running" || !f.VerifyDue() {
+		return nil
+	}
+	return map[string]any{"flow_id": f.ID, "command": cfg.Command, "timeout_seconds": cfg.EffectiveTimeout()}
+}
+
+// handleRecordVerify stores the result of a verify run the stop hook made for the flow's Vedenie
+// or Koordinátor session. Body: {"session_id","ok","exit_code","output_tail"}.
+func (s *Server) handleRecordVerify(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SessionID  string `json:"session_id"`
+		OK         *bool  `json:"ok"`
+		ExitCode   int    `json:"exit_code"`
+		OutputTail string `json:"output_tail"`
+	}
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	if in.SessionID == "" || len(in.SessionID) > sessionIDMaxBytes {
+		jsonErr(w, http.StatusBadRequest, "session_id is required and at most 200 bytes")
+		return
+	}
+	if in.OK == nil {
+		jsonErr(w, http.StatusBadRequest, "ok is required (true or false)")
+		return
+	}
+	id := r.PathValue("id")
+	f, err := s.flows.Get(id)
+	if err != nil {
+		flowError(w, "record verify", err)
+		return
+	}
+	if reminderAddressee(f, in.SessionID) == "" {
+		jsonErr(w, http.StatusConflict, "session is neither the Vedenie nor the Koordinátor of the flow")
+		return
+	}
+	f, err = s.flows.RecordVerify(id, *in.OK, in.OutputTail)
+	if err != nil {
+		flowError(w, "record verify", err)
+		return
+	}
+	json200(w, withoutContents(f))
 }
 
 // reminderAddressee says whom a reminder to the stopping session is for in the flow's history

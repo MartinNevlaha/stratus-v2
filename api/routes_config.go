@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"path/filepath"
+	"strings"
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 )
@@ -116,6 +117,55 @@ func (s *Server) handlePutWorktreeConfig(w http.ResponseWriter, r *http.Request)
 		s.cfg.Worktree = body
 		if err := s.cfg.SaveLocked(filepath.Join(s.projectRoot, ".stratus.json")); err != nil {
 			s.cfg.Worktree = prev
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "save config: "+err.Error())
+		return
+	}
+
+	json200(w, body)
+}
+
+// GET /api/config/verify — returns the command run when a flow's plan tasks are all done.
+func (s *Server) handleGetVerifyConfig(w http.ResponseWriter, r *http.Request) {
+	var out config.VerifyConfig
+	_ = config.WithWriteLock(func() error { // read while no config save is running
+		out = s.cfg.Verify
+		return nil
+	})
+	json200(w, out)
+}
+
+// PUT /api/config/verify — replaces the verify command.
+// Body: {"command":"go test ./...","timeout_seconds":300} — command one line, at most 300
+// characters, empty switches it off; timeout_seconds 0 (default 300) or 10-1800.
+func (s *Server) handlePutVerifyConfig(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Command        *string `json:"command"` // a pointer tells a missing or null value from ""
+		TimeoutSeconds int     `json:"timeout_seconds"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	if in.Command == nil {
+		jsonErr(w, http.StatusBadRequest, "command is required (\"\" switches the verification off)")
+		return
+	}
+	body := config.VerifyConfig{Command: strings.TrimSpace(*in.Command), TimeoutSeconds: in.TimeoutSeconds}
+	if err := config.ValidateVerifyConfig(body); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	err := config.WithWriteLock(func() error {
+		prev := s.cfg.Verify
+		s.cfg.Verify = body
+		if err := s.cfg.SaveLocked(filepath.Join(s.projectRoot, ".stratus.json")); err != nil {
+			s.cfg.Verify = prev
 			return err
 		}
 		return nil

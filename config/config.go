@@ -176,6 +176,8 @@ type Config struct {
 	Questions QuestionsConfig `json:"questions"`
 	// Worktree configures the dependency setup of a flow's worktree.
 	Worktree WorktreeConfig `json:"worktree"`
+	// Verify configures the command the Stop hook runs once a flow's plan tasks are all done.
+	Verify VerifyConfig `json:"verify"`
 }
 
 // Bounds of WorktreeConfig.SetupCommands.
@@ -204,6 +206,46 @@ func ValidateWorktreeConfig(w WorktreeConfig) error {
 		if n := utf8.RuneCountInString(strings.TrimSpace(c)); n < 1 || n > MaxSetupCommandRunes {
 			return fmt.Errorf("setup_commands[%d] must be 1 to %d characters, got %d", i, MaxSetupCommandRunes, n)
 		}
+	}
+	return nil
+}
+
+// Bounds of VerifyConfig.
+const (
+	MaxVerifyCommandRunes = 300
+	MinVerifyTimeout      = 10
+	MaxVerifyTimeout      = 1800
+	DefaultVerifyTimeout  = 300
+)
+
+// VerifyConfig configures the verification run when a flow's plan tasks are all done.
+type VerifyConfig struct {
+	// Command is run with sh -c in the session's working directory; empty switches the run off.
+	Command string `json:"command"`
+	// TimeoutSeconds kills the command after that long; 0 means DefaultVerifyTimeout.
+	TimeoutSeconds int `json:"timeout_seconds"`
+}
+
+// EffectiveTimeout is the limit in seconds the command runs under.
+func (v VerifyConfig) EffectiveTimeout() int {
+	if v.TimeoutSeconds == 0 {
+		return DefaultVerifyTimeout
+	}
+	return v.TimeoutSeconds
+}
+
+// ValidateVerifyConfig rejects a command with a line break or over 300 characters, and a limit
+// that is neither 0 (the default) nor between 10 and 1800 seconds.
+func ValidateVerifyConfig(v VerifyConfig) error {
+	if strings.ContainsAny(v.Command, "\r\n") {
+		return fmt.Errorf("command must be a single line")
+	}
+	if n := utf8.RuneCountInString(v.Command); n > MaxVerifyCommandRunes {
+		return fmt.Errorf("command must be at most %d characters, got %d", MaxVerifyCommandRunes, n)
+	}
+	if v.TimeoutSeconds != 0 && (v.TimeoutSeconds < MinVerifyTimeout || v.TimeoutSeconds > MaxVerifyTimeout) {
+		return fmt.Errorf("timeout_seconds must be 0 (default %d) or between %d and %d, got %d",
+			DefaultVerifyTimeout, MinVerifyTimeout, MaxVerifyTimeout, v.TimeoutSeconds)
 	}
 	return nil
 }

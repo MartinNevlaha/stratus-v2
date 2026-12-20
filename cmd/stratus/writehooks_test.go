@@ -525,3 +525,37 @@ func TestHooksJSON_VoicePrompt(t *testing.T) {
 		t.Error("voice_prompt has no handler in hookHandlers")
 	}
 }
+
+// The Stop hook runs the verify command, which can take up to 1800 s, so its timeout covers it
+// (Claude Code's default would cut the command off).
+func TestHooksJSON_StopTimeoutCoversVerify(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+				Timeout int    `json:"timeout"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	found := false
+	for _, g := range file.Hooks["Stop"] {
+		for _, h := range g.Hooks {
+			if h.Command == "stratus hook coordinator_stop" {
+				found = true
+				if h.Timeout < 1860 {
+					t.Errorf("coordinator_stop timeout = %d, want at least 1860 (the longest verify limit 1800 s plus the calls)", h.Timeout)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("Stop does not run stratus hook coordinator_stop")
+	}
+}

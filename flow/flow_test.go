@@ -692,3 +692,53 @@ func TestRemind_NamesOpenTasksAndTheWayOut(t *testing.T) {
 		t.Errorf("last history = %+v", h)
 	}
 }
+
+func TestVerifyDue_OnlyWhenAllTasksAreDone(t *testing.T) {
+	noLedger := remindFlow("done", "done")
+	noLedger.LedgerPath = ""
+	noTasks := remindFlow()
+	failedTwice := remindFlow("done")
+	failedTwice.Verify = &Verify{Status: "failed", Failures: 2}
+	failedThrice := remindFlow("done")
+	failedThrice.Verify = &Verify{Status: "failed", Failures: MaxVerifyFailures}
+	passed := remindFlow("done")
+	passed.Verify = &Verify{Status: "passed"}
+	for name, c := range map[string]struct {
+		f    *Flow
+		want bool
+	}{
+		"all done, never run": {remindFlow("done", "done"), true},
+		"a task open":         {remindFlow("done", "pending"), false},
+		"no ledger":           {noLedger, false},
+		"no tasks":            {noTasks, false},
+		"failed twice":        {failedTwice, true},
+		"failed three times":  {failedThrice, false},
+		"passed already":      {passed, false},
+	} {
+		if got := c.f.VerifyDue(); got != c.want {
+			t.Errorf("%s: VerifyDue = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestRecordVerify_KeepsTheTailAndCounts(t *testing.T) {
+	f := remindFlow("done")
+	f.RecordVerify(false, "first", t1)
+	f.RecordVerify(false, strings.Repeat("x", 3000)+"END", t2)
+	if f.Verify.Status != "failed" || f.Verify.Failures != 2 || f.Verify.At != t2 {
+		t.Errorf("verify = %+v, want failed twice at %s", f.Verify, t2)
+	}
+	if n := len([]rune(f.Verify.Tail)); n != MaxVerifyTail || !strings.HasSuffix(f.Verify.Tail, "END") {
+		t.Errorf("tail has %d characters, ends %q; want %d characters, the end kept", n, f.Verify.Tail[len(f.Verify.Tail)-3:], MaxVerifyTail)
+	}
+	if h := f.History[len(f.History)-1]; h.Change != "Overenie zlyhalo (2/3)." || h.By != "stratus" {
+		t.Errorf("last history = %+v", h)
+	}
+	f.RecordVerify(true, "ignored", t2)
+	if f.Verify.Status != "passed" || f.Verify.Failures != 0 || f.Verify.Tail != "" {
+		t.Errorf("verify after a pass = %+v, want passed with no failures and no tail", f.Verify)
+	}
+	if h := f.History[len(f.History)-1]; h.Change != "Overenie prešlo." {
+		t.Errorf("last history = %+v", h)
+	}
+}

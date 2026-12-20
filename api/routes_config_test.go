@@ -174,3 +174,58 @@ func TestHandlePutQuestionsConfig_Bounds(t *testing.T) {
 		}
 	}
 }
+
+func putVerifyConfig(s *Server, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.handlePutVerifyConfig(w, httptest.NewRequest(http.MethodPut, "/api/config/verify", strings.NewReader(body)))
+	return w
+}
+
+func getVerifyConfig(s *Server) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.handleGetVerifyConfig(w, httptest.NewRequest(http.MethodGet, "/api/config/verify", nil))
+	return w
+}
+
+func TestVerifyConfig_PutValidatesAndSaves(t *testing.T) {
+	s := newConfigTestServer(t)
+	if w := getVerifyConfig(s); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"command":"","timeout_seconds":0}` {
+		t.Fatalf("get default = %d %s", w.Code, w.Body.String())
+	}
+	for name, c := range map[string]struct{ body, msg string }{
+		"301 chars":      {`{"command":"` + strings.Repeat("a", 301) + `"}`, "command must be"},
+		"newline":        {`{"command":"a\nb"}`, "single line"},
+		"limit 9":        {`{"command":"make","timeout_seconds":9}`, "timeout_seconds must be"},
+		"limit 1801":     {`{"command":"make","timeout_seconds":1801}`, "timeout_seconds must be"},
+		"command absent": {`{"timeout_seconds":60}`, "command is required"},
+		"command null":   {`{"command":null}`, "command is required"},
+		"invalid json":   {`{`, "invalid body"},
+	} {
+		w := putVerifyConfig(s, c.body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), c.msg) {
+			t.Errorf("%s = %d %s, want 400 containing %q", name, w.Code, w.Body.String(), c.msg)
+		}
+		if s.cfg.Verify.Command != "" || s.cfg.Verify.TimeoutSeconds != 0 {
+			t.Fatalf("%s changed the verify config to %+v", name, s.cfg.Verify)
+		}
+	}
+
+	w := putVerifyConfig(s, `{"command":"go test ./...","timeout_seconds":120}`)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"command":"go test ./...","timeout_seconds":120}` {
+		t.Fatalf("put = %d %s", w.Code, w.Body.String())
+	}
+	if got := getVerifyConfig(s); strings.TrimSpace(got.Body.String()) != `{"command":"go test ./...","timeout_seconds":120}` {
+		t.Errorf("get after put = %s", got.Body.String())
+	}
+	saved, err := os.ReadFile(filepath.Join(s.projectRoot, ".stratus.json"))
+	if err != nil {
+		t.Fatalf("read saved config: %v", err)
+	}
+	var onDisk config.Config
+	if err := json.Unmarshal(saved, &onDisk); err != nil || onDisk.Verify.Command != "go test ./..." || onDisk.Verify.TimeoutSeconds != 120 {
+		t.Errorf("saved verify = %+v (%v)", onDisk.Verify, err)
+	}
+	if w := putVerifyConfig(s, `{"command":""}`); w.Code != http.StatusOK || s.cfg.Verify.Command != "" || s.cfg.Verify.TimeoutSeconds != 0 {
+		t.Errorf("clear = %d %s, in memory %+v", w.Code, w.Body.String(), s.cfg.Verify)
+	}
+}

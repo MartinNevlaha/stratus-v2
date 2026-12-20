@@ -1,11 +1,19 @@
 package hooks
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // nudgeServer answers every request with answer and counts the requests and the last path.
@@ -124,5 +132,170 @@ func TestSessionEvent_CarriesRoleAndFlowFromTheEnvironment(t *testing.T) {
 func TestStrictHooks_LeaveStopCheckOut(t *testing.T) {
 	if strictHooks["coordinator_stop"] {
 		t.Error("coordinator_stop is strict; an unreadable input must let the stop through")
+	}
+}
+
+// verifyServer answers the nudge with a verify command and records what the hook reports back.
+type verifyServer struct {
+	*httptest.Server
+	reports chan map[string]any
+	paths   chan string
+}
+
+func newVerifyServer(t *testing.T, command string, timeoutSeconds int) *verifyServer {
+	t.Helper()
+	v := &verifyServer{reports: make(chan map[string]any, 4), paths: make(chan string, 4)}
+	v.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/flows/nudge" {
+			answer, _ := json.Marshal(map[string]any{"block": false, "reason": "", "verify": map[string]any{
+				"flow_id": "flow-1", "command": command, "timeout_seconds": timeoutSeconds}})
+			_, _ = w.Write(answer)
+			return
+		}
+		var report map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&report)
+		v.paths <- r.Method + " " + r.URL.Path
+		v.reports <- report
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(v.Close)
+	return v
+}
+
+func (v *verifyServer) report(t *testing.T) (string, map[string]any) {
+	t.Helper()
+	select {
+	case r := <-v.reports:
+		return <-v.paths, r
+	default:
+		t.Fatal("the hook reported no verify result to the server")
+		return "", nil
+	}
+}
+
+func TestStopCheck_VerifyFailureBlocksWithTheOutputTail(t *testing.T) {
+	v := newVerifyServer(t, "echo boom; exit 3", 30)
+	d := stopCheck(HookEvent{SessionID: "s1", Cwd: t.TempDir()}, v.URL, &http.Client{})
+	if d.Continue {
+		t.Fatalf("decision = %+v, want a block", d)
+	}
+	for _, want := range []string{"Overenie zlyhalo („echo boom; exit 3“, kód 3)", "boom", "Oprav to a skús znova."} {
+		if !strings.Contains(d.Reason, want) {
+			t.Errorf("reason %q lacks %q", d.Reason, want)
+		}
+	}
+	path, got := v.report(t)
+	if path != "POST /api/flows/flow-1/verify" || got["ok"] != false || got["exit_code"] != float64(3) ||
+		got["session_id"] != "s1" || !strings.Contains(got["output_tail"].(string), "boom") {
+		t.Errorf("reported %s %v", path, got)
+	}
+}
+
+func TestStopCheck_VerifyPassAllows(t *testing.T) {
+	v := newVerifyServer(t, "true", 30)
+	if d := stopCheck(HookEvent{SessionID: "s1", Cwd: t.TempDir()}, v.URL, &http.Client{}); !d.Continue {
+		t.Fatalf("decision = %+v, want allow", d)
+	}
+	if _, got := v.report(t); got["ok"] != true || got["exit_code"] != float64(0) {
+		t.Errorf("reported %v, want ok true", got)
+	}
+}
+
+func TestStopCheck_VerifyOutputTailIsBounded(t *testing.T) {
+	v := newVerifyServer(t, "head -c 50000 /dev/zero | tr '\\0' x; echo END; exit 1", 30)
+	d := stopCheck(HookEvent{SessionID: "s1", Cwd: t.TempDir()}, v.URL, &http.Client{})
+	_, got := v.report(t)
+	tail := got["output_tail"].(string)
+	if len(tail) > verifyTailBytes || !strings.HasSuffix(strings.TrimSpace(tail), "END") {
+		t.Errorf("tail has %d bytes and ends %q; want at most %d bytes ending in END", len(tail), tail[len(tail)-5:], verifyTailBytes)
+	}
+	if d.Continue || len(d.Reason) > verifyTailBytes+500 {
+		t.Errorf("decision continue=%v with a reason of %d bytes", d.Continue, len(d.Reason))
+	}
+}
+
+func TestStopCheck_VerifyTimeoutKillsTheGroupAndBlocks(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+	// The background sleep holds the output pipe open: the hook must neither wait for it nor leave it.
+	v := newVerifyServer(t, "sleep 30 & echo $! > "+pidFile+"; sleep 30", 1)
+	start := time.Now()
+	d := stopCheck(HookEvent{SessionID: "s1", Cwd: t.TempDir()}, v.URL, &http.Client{})
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the hook took %v with a 1 s limit, want under 5 s", took)
+	}
+	if d.Continue || !strings.Contains(d.Reason, "po 1 s vypršal čas") {
+		t.Errorf("decision = %+v, want a block that says the time ran out", d)
+	}
+	if _, got := v.report(t); got["ok"] != false {
+		t.Errorf("reported %v, want ok false", got)
+	}
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read grandchild pid: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatalf("grandchild pid %q: %v", raw, err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for processAlive(pid) {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("the background sleep (pid %d) survived the timeout", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// processAlive is true for a process that runs; a zombie waiting to be reaped is gone for this purpose.
+func processAlive(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return false
+	}
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	state := stat[bytes.LastIndexByte(stat, ')')+2]
+	return state != 'Z'
+}
+
+func TestStopCheck_VerifyRunsInTheSessionCwd(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newVerifyServer(t, "pwd; exit 1", 30)
+	stopCheck(HookEvent{SessionID: "s1", Cwd: dir}, v.URL, &http.Client{})
+	_, got := v.report(t)
+	if tail := strings.TrimSpace(got["output_tail"].(string)); tail != dir {
+		t.Errorf("command ran in %q, want %q", tail, dir)
+	}
+}
+
+func TestStopCheck_VerifyThatCannotStartAllows(t *testing.T) {
+	v := newVerifyServer(t, "true", 30)
+	if d := stopCheck(HookEvent{SessionID: "s1", Cwd: "/no/such/dir"}, v.URL, &http.Client{}); !d.Continue {
+		t.Errorf("decision = %+v, want allow: a command that could not start is no failed verification", d)
+	}
+	select {
+	case r := <-v.reports:
+		t.Errorf("reported %v, want nothing", r)
+	default:
+	}
+}
+
+func TestStopCheck_VerifyBlocksEvenWhenTheReportFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/flows/nudge" {
+			_, _ = w.Write([]byte(`{"block":false,"verify":{"flow_id":"f","command":"exit 1","timeout_seconds":30}}`))
+			return
+		}
+		http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	if d := stopCheck(HookEvent{SessionID: "s1", Cwd: t.TempDir()}, srv.URL, &http.Client{}); d.Continue {
+		t.Errorf("decision = %+v, want the failed run to block though the server did not take the report", d)
 	}
 }

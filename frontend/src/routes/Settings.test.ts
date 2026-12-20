@@ -26,10 +26,21 @@ const voiceLoaded = {
 let voicePut: (body: unknown) => Response = () => new Response('{}', { status: 500 })
 const voicePuts: unknown[] = []
 
-// The voice card talks to the server through fetch; the other cards load their own data and never get an answer.
+const verifyPuts: unknown[] = []
+
+// The voice and verify cards talk to the server through fetch; the other cards load their own data and never get an answer.
 function stubFetch() {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (new URL(String(input), 'http://localhost').pathname !== '/api/config/voice') return new Promise(() => {})
+    const path = new URL(String(input), 'http://localhost').pathname
+    if (path === '/api/config/verify') {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body))
+        verifyPuts.push(body)
+        return new Response(JSON.stringify(body))
+      }
+      return new Response(JSON.stringify({ command: 'make check', timeout_seconds: 120 }))
+    }
+    if (path !== '/api/config/voice') return new Promise(() => {})
     if (init?.method === 'PUT') {
       const body = JSON.parse(String(init.body))
       voicePuts.push(body)
@@ -59,7 +70,7 @@ function saveButton(target: Element): HTMLButtonElement {
   return [...section.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Uložiť')!
 }
 
-afterEach(() => { updateQuestionsConfig.mockReset(); updateLLMConfig.mockReset(); voicePuts.length = 0; vi.unstubAllGlobals() })
+afterEach(() => { updateQuestionsConfig.mockReset(); updateLLMConfig.mockReset(); voicePuts.length = 0; verifyPuts.length = 0; vi.unstubAllGlobals() })
 
 it('should disable Uložiť when the question wait field is empty or not a whole number', async () => {
   const { target, cleanup } = await render()
@@ -203,4 +214,39 @@ it('should say that an empty address turns transcription or speech off', async (
   } finally {
     await cleanup()
   }
+})
+
+function verifySave(target: Element): HTMLButtonElement {
+  const section = [...target.querySelectorAll('section')].find(s => s.textContent?.includes('Overenie po dokončení plánu'))!
+  return [...section.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Uložiť')!
+}
+
+it('should load the verify command and send the edited one', async () => {
+  const { target, cleanup } = await render()
+  try {
+    const command = target.querySelector<HTMLInputElement>('#verify-command')!
+    const limit = target.querySelector<HTMLInputElement>('#verify-timeout')!
+    expect(command.value).toBe('make check')
+    expect(limit.value).toBe('120')
+    type(command, 'go test ./...')
+    type(limit, '')
+    verifySave(target).click()
+    await settle()
+    expect(verifyPuts).toEqual([{ command: 'go test ./...', timeout_seconds: 0 }])
+  } finally { await cleanup() }
+})
+
+it('should disable Uložiť for the verify limit when it is outside 10 to 1800 or not whole', async () => {
+  const { target, cleanup } = await render()
+  try {
+    const limit = target.querySelector<HTMLInputElement>('#verify-timeout')!
+    for (const bad of ['9', '1801', '2.5']) {
+      type(limit, bad)
+      expect(verifySave(target).disabled, bad).toBe(true)
+    }
+    for (const good of ['10', '1800', '']) {
+      type(limit, good)
+      expect(verifySave(target).disabled, good).toBe(false)
+    }
+  } finally { await cleanup() }
 })

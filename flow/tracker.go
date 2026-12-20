@@ -439,6 +439,27 @@ func (t *Tracker) SetRemindersOff(id string, off bool) (*Flow, error) {
 	return f, nil
 }
 
+// RecordVerify stores the result of a verify run of the running flow: ok, or the tail of the
+// output of a failing run.
+func (t *Tracker) RecordVerify(id string, ok bool, tail string) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("record verify: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrConflict, id)
+	}
+	at := t.stamp()
+	f.RecordVerify(ok, tail, at)
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("record verify: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
 // CoordinatorExited forgets the coordinator tab of the running flow whose coordinator ran in
 // terminalID, which has gone, so the flow can start another. It returns that flow, or nil when
 // no running flow had its coordinator there.

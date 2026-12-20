@@ -7,6 +7,8 @@
     updateWikiConfig,
     getQuestionsConfig,
     updateQuestionsConfig,
+    getVerifyConfig,
+    updateVerifyConfig,
     getVoiceConfig,
     updateVoiceConfig,
     getLanguage,
@@ -66,6 +68,15 @@
   let questionsSaveMsg = $state<string | null>(null)
   let questionsSaveError = $state<string | null>(null)
 
+  // Verification after the plan: the command the Stop hook runs once all plan tasks are done.
+  let verifyCommand = $state('')
+  let verifyTimeout = $state<number | null>(null)
+  // An empty limit means the server's default of 300 s; otherwise it is a whole number from 10 to 1800.
+  let verifyValid = $derived(verifyTimeout === null || (Number.isInteger(verifyTimeout) && verifyTimeout >= 10 && verifyTimeout <= 1800))
+  let verifySaving = $state(false)
+  let verifySaveMsg = $state<string | null>(null)
+  let verifySaveError = $state<string | null>(null)
+
   // Voice settings. The server never sends a key back; a key typed here is sent once and the field is cleared.
   let voice = $state<VoiceConfig>({
     stt: { endpoint: '', model: '', language: '', has_key: false },
@@ -79,6 +90,7 @@
   let voiceSaveError = $state<string | null>(null)
 
   onMount(async () => {
+    void loadVerify() // on its own: the other cards need not wait for it
     try {
       const [llmCfg, wCfg, langRes, qCfg, vCfg] = await Promise.all([
         getLLMConfig(),
@@ -98,6 +110,16 @@
       loading = false
     }
   })
+
+  async function loadVerify() {
+    try {
+      const v = await getVerifyConfig()
+      verifyCommand = v.command
+      verifyTimeout = v.timeout_seconds || null
+    } catch (e) {
+      verifySaveError = messageOf(e) || 'Nastavenie overenia sa nenačítalo'
+    }
+  }
 
   async function saveLang() {
     langSaving = true
@@ -144,6 +166,23 @@
       questionsSaveError = messageOf(e) || 'Uloženie zlyhalo'
     } finally {
       questionsSaving = false
+    }
+  }
+
+  async function saveVerify() {
+    verifySaving = true
+    verifySaveMsg = null
+    verifySaveError = null
+    try {
+      const saved = await updateVerifyConfig({ command: verifyCommand, timeout_seconds: verifyTimeout ?? 0 })
+      verifyCommand = saved.command
+      verifyTimeout = saved.timeout_seconds || null
+      verifySaveMsg = 'Uložené'
+      setTimeout(() => { verifySaveMsg = null }, 3000)
+    } catch (e) {
+      verifySaveError = messageOf(e) || 'Uloženie zlyhalo'
+    } finally {
+      verifySaving = false
     }
   }
 
@@ -265,6 +304,36 @@
         {/if}
         {#if questionsSaveError}
           <span class="err-msg">{questionsSaveError}</span>
+        {/if}
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Overenie po dokončení plánu</h3>
+      <p class="section-desc">
+        Príkaz, ktorý sa spustí, keď sú hotové všetky úlohy plánu (napríklad testy alebo build).
+        Kým zlyháva, Claude nemôže skončiť; najviac 3 zlyhania po sebe. Prázdny príkaz overenie vypne.
+      </p>
+
+      <div class="form-group">
+        <label for="verify-command">Príkaz</label>
+        <input id="verify-command" type="text" maxlength="300" placeholder="go test ./..." bind:value={verifyCommand} />
+      </div>
+      <div class="form-group">
+        <label for="verify-timeout">Limit (s)</label>
+        <input id="verify-timeout" type="number" min="10" max="1800" placeholder="300" bind:value={verifyTimeout} />
+        <span class="hint">10 až 1800; prázdne = 300.</span>
+      </div>
+
+      <div class="actions">
+        <button class="btn-primary" onclick={saveVerify} disabled={verifySaving || !verifyValid}>
+          {verifySaving ? 'Ukladá sa…' : 'Uložiť'}
+        </button>
+        {#if verifySaveMsg}
+          <span class="ok-msg">{verifySaveMsg}</span>
+        {/if}
+        {#if verifySaveError}
+          <span class="err-msg">{verifySaveError}</span>
         {/if}
       </div>
     </section>

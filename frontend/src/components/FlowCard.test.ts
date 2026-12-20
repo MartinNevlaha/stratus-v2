@@ -704,3 +704,26 @@ it('should offer the reminders only for a running flow with an approved plan', a
     } finally { await cleanup() }
   }
 })
+
+it('should show that the verification passed', async () => {
+  const { target, cleanup } = await render({ ...planned, approval, verify: { status: 'passed' } } as Flow)
+  try {
+    expect(target.querySelector('.verify')?.textContent?.trim()).toBe('Overenie: prešlo')
+    expect(target.querySelector('.verify.failed')).toBeNull()
+  } finally { await cleanup() }
+})
+
+it('should show how many times the verification failed', async () => {
+  const { target, cleanup } = await render({ ...planned, approval, verify: { status: 'failed', failures: 2, tail: 'boom' } } as Flow)
+  try {
+    expect(target.querySelector('.verify')?.textContent?.trim()).toBe('Overenie: zlyhalo (2/3)')
+    expect(target.querySelector('.verify.failed')).not.toBeNull()
+  } finally { await cleanup() }
+})
+
+it('should show no verification line before one ran', async () => {
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    expect(target.querySelector('.verify')).toBeNull()
+  } finally { await cleanup() }
+})

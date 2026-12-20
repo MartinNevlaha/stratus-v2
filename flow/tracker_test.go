@@ -1993,3 +1993,24 @@ func TestTrackerSetRemindersOff_TogglesAndKeepsTheCount(t *testing.T) {
 		t.Errorf("unknown flow: err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestTrackerRecordVerify_SavesAndRejectsEndedFlow(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\nTask 2: complete (commits b..c)\nTask 3: complete (commits c..d)\n")
+	got, err := tr.RecordVerify(f.ID, false, "boom")
+	if err != nil || got.Verify == nil || got.Verify.Failures != 1 {
+		t.Fatalf("RecordVerify = %+v, %v; want one failure", got, err)
+	}
+	if st := storedFlow(t, s, f.ID); st.Verify == nil || st.Verify.Tail != "boom" {
+		t.Errorf("stored verify = %+v, want the tail saved", st.Verify)
+	}
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := tr.RecordVerify(f.ID, true, ""); !errors.Is(err, ErrConflict) {
+		t.Errorf("RecordVerify on an ended flow: err = %v, want ErrConflict", err)
+	}
+	if _, err := tr.RecordVerify("nope", true, ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("RecordVerify on an unknown flow: err = %v, want ErrNotFound", err)
+	}
+}

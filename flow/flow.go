@@ -72,6 +72,16 @@ type Reminders struct {
 	Off   bool `json:"off,omitempty"`
 }
 
+// Verify is the state of the verification run when the plan's tasks are all done: Status is
+// passed or failed, Failures the failing runs in a row and Tail the end of the last failing
+// run's output.
+type Verify struct {
+	Status   string `json:"status"`
+	Failures int    `json:"failures,omitempty"`
+	At       string `json:"at,omitempty"`
+	Tail     string `json:"tail,omitempty"`
+}
+
 // Flow is the state of one followed flow. Status is running, done or
 // abandoned; Outcome is merged, pr, discarded, implemented, replaced, closed
 // or empty. Times are RFC3339 strings supplied by the caller.
@@ -114,6 +124,7 @@ type Flow struct {
 
 	Coordinator *CoordinatorInfo `json:"coordinator,omitempty"`
 	Reminders   *Reminders       `json:"reminders,omitempty"`
+	Verify      *Verify          `json:"verify,omitempty"`
 
 	Rulings  []string `json:"rulings"`
 	Warnings []string `json:"warnings"`
@@ -516,6 +527,45 @@ func (f *Flow) Remind(who, at string) (string, bool) {
 	return "Realizácia ešte nie je hotová: chýbajú úlohy " + strings.Join(open, ", ") +
 		". Pokračuj podľa záznamu SDD. Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion." +
 		" Ak ťa používateľ požiadal prestať, skonči bez ďalšej práce.", true
+}
+
+// Limits of the verification run.
+const (
+	// MaxVerifyFailures is how many failing runs in a row block a stop; then the stop passes.
+	MaxVerifyFailures = 3
+	// MaxVerifyTail is how many characters of a failing run's output the flow keeps.
+	MaxVerifyTail = 2000
+)
+
+// VerifyDue says whether a stop is to run the verify command: the flow has a ledger, every plan
+// task is done, and the command has not passed yet nor failed MaxVerifyFailures times in a row.
+func (f *Flow) VerifyDue() bool {
+	if f.LedgerPath == "" || len(f.Tasks) == 0 || f.DoneTasks() != len(f.Tasks) {
+		return false
+	}
+	return f.Verify == nil || (f.Verify.Status == "failed" && f.Verify.Failures < MaxVerifyFailures)
+}
+
+// RecordVerify stores the result of a verify run and notes it in the history. A pass clears the
+// failures; a failure counts and keeps the last MaxVerifyTail characters of the output.
+func (f *Flow) RecordVerify(ok bool, tail, at string) {
+	if ok {
+		f.Verify = &Verify{Status: "passed", At: at}
+		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: "Overenie prešlo."})
+		f.UpdatedAt = at
+		return
+	}
+	failures := 1
+	if f.Verify != nil && f.Verify.Status == "failed" {
+		failures = f.Verify.Failures + 1
+	}
+	if r := []rune(tail); len(r) > MaxVerifyTail {
+		tail = string(r[len(r)-MaxVerifyTail:])
+	}
+	f.Verify = &Verify{Status: "failed", Failures: failures, At: at, Tail: tail}
+	f.History = append(f.History, HistoryEntry{At: at, By: "stratus",
+		Change: fmt.Sprintf("Overenie zlyhalo (%d/%d).", failures, MaxVerifyFailures)})
+	f.UpdatedAt = at
 }
 
 // SetRemindersOff switches the reminders at a stop off or on and notes it as the user's choice.

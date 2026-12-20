@@ -42,7 +42,7 @@
     ],
     "Stop": [
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]},
-      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook coordinator_stop"}]}
+      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook coordinator_stop", "timeout": 1860}]}
     ],
     "StopFailure": [
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}

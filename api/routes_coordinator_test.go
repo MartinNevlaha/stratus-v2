@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
@@ -702,6 +703,11 @@ func nudgeFlow(t *testing.T, s *Server, h http.Handler) flow.Flow {
 type nudgeAnswer struct {
 	Block  bool   `json:"block"`
 	Reason string `json:"reason"`
+	Verify *struct {
+		FlowID         string `json:"flow_id"`
+		Command        string `json:"command"`
+		TimeoutSeconds int    `json:"timeout_seconds"`
+	} `json:"verify"`
 }
 
 // stopOf asks whether the stop of session may be blocked, as the Stop hook does.
@@ -962,5 +968,154 @@ func TestSetReminders_MissingOffIs400(t *testing.T) {
 		if w := doFlow(h, "PUT", "/api/flows/"+f.ID+"/reminders", body); w.Code != http.StatusBadRequest {
 			t.Errorf("body %s = %d %s, want 400", body, w.Code, w.Body.String())
 		}
+	}
+}
+
+// finishAllTasks rewrites the flow's ledger so both plan tasks are complete.
+func finishAllTasks(t *testing.T, s *Server, id string) {
+	t.Helper()
+	f, err := s.flows.Get(id)
+	if err != nil || f.LedgerPath == "" {
+		t.Fatalf("flow %s has no ledger (%v)", id, err)
+	}
+	body := "# SDD ledger — plan: docs/superpowers/plans/p.md\n\nTask 1: complete (commits a..b)\nTask 2: complete (commits b..c)\n"
+	if err := os.WriteFile(f.LedgerPath, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Minute)
+	if err := os.Chtimes(f.LedgerPath, later, later); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func postVerify(h http.Handler, id, body string) *httptest.ResponseRecorder {
+	return doFlow(h, "POST", "/api/flows/"+id+"/verify", body)
+}
+
+func TestNudge_AllDoneOffersVerifyOnce(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := approvedLeadFlow(t, h)
+	s.cfg.Verify = config.VerifyConfig{Command: "go test ./..."}
+	finishAllTasks(t, s, f.ID)
+
+	got := stopOf(t, s, "s1")
+	if got.Block || got.Verify == nil || got.Verify.FlowID != f.ID || got.Verify.Command != "go test ./..." || got.Verify.TimeoutSeconds != config.DefaultVerifyTimeout {
+		t.Fatalf("answer = %+v, want no block and the verify command with the default limit", got)
+	}
+	if w := postVerify(h, f.ID, `{"session_id":"s1","ok":true,"exit_code":0,"output_tail":""}`); w.Code != http.StatusOK {
+		t.Fatalf("verify = %d %s", w.Code, w.Body.String())
+	}
+	if got := stopOf(t, s, "s1"); got.Verify != nil || got.Block {
+		t.Errorf("answer after a pass = %+v, want the stop to pass", got)
+	}
+	if stored, _ := s.flows.Get(f.ID); stored.Verify == nil || stored.Verify.Status != "passed" || lastHistory(*stored) != "Overenie prešlo." {
+		t.Errorf("stored verify = %+v, last history %q", stored.Verify, lastHistory(*stored))
+	}
+}
+
+func TestNudge_VerifyUsesTheConfiguredLimit(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := approvedLeadFlow(t, h)
+	s.cfg.Verify = config.VerifyConfig{Command: "make check", TimeoutSeconds: 45}
+	finishAllTasks(t, s, f.ID)
+	if got := stopOf(t, s, "s1"); got.Verify == nil || got.Verify.TimeoutSeconds != 45 {
+		t.Errorf("answer = %+v, want the limit 45", got)
+	}
+}
+
+func TestNudge_VerifyStopsAfterThreeFailures(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := approvedLeadFlow(t, h)
+	s.cfg.Verify = config.VerifyConfig{Command: "go test ./..."}
+	finishAllTasks(t, s, f.ID)
+
+	for n := 1; n <= flow.MaxVerifyFailures; n++ {
+		if got := stopOf(t, s, "s1"); got.Verify == nil {
+			t.Fatalf("stop %d: answer = %+v, want the verify command", n, got)
+		}
+		if w := postVerify(h, f.ID, `{"session_id":"s1","ok":false,"exit_code":1,"output_tail":"boom"}`); w.Code != http.StatusOK {
+			t.Fatalf("verify %d = %d %s", n, w.Code, w.Body.String())
+		}
+	}
+	if got := stopOf(t, s, "s1"); got.Verify != nil || got.Block {
+		t.Errorf("stop after 3 failures = %+v, want it to pass", got)
+	}
+	if stored, _ := s.flows.Get(f.ID); stored.Verify.Failures != 3 || lastHistory(*stored) != "Overenie zlyhalo (3/3)." {
+		t.Errorf("stored verify = %+v, last history %q", stored.Verify, lastHistory(*stored))
+	}
+}
+
+func TestNudge_NoCommandNoVerify(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := approvedLeadFlow(t, h)
+	finishAllTasks(t, s, f.ID)
+	if got := stopOf(t, s, "s1"); got.Verify != nil || got.Block {
+		t.Errorf("answer = %+v, want the stop to pass with no verify", got)
+	}
+}
+
+func TestNudge_VerifyWaitsForTheTasks(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	approvedLeadFlow(t, h)
+	s.cfg.Verify = config.VerifyConfig{Command: "go test ./..."}
+	got := stopOf(t, s, "s1")
+	if !got.Block || got.Verify != nil {
+		t.Errorf("answer = %+v, want the reminder and no verify while a task is open", got)
+	}
+}
+
+func TestNudge_CoordinatorIsOfferedVerify(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := nudgeFlow(t, s, h)
+	s.cfg.Verify = config.VerifyConfig{Command: "go test ./..."}
+	finishAllTasks(t, s, f.ID)
+	if got := stopOf(t, s, "coord-1"); got.Verify == nil || got.Block {
+		t.Errorf("answer = %+v, want the verify command", got)
+	}
+	if got := stopOf(t, s, "nobody"); got.Verify != nil {
+		t.Errorf("a foreign session was offered verify: %+v", got)
+	}
+}
+
+func TestRecordVerify_ForeignSessionIs409(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := approvedLeadFlow(t, h)
+	finishAllTasks(t, s, f.ID)
+	if w := postVerify(h, f.ID, `{"session_id":"nobody","ok":true}`); w.Code != http.StatusConflict {
+		t.Errorf("foreign session = %d %s, want 409", w.Code, w.Body.String())
+	}
+	if stored, _ := s.flows.Get(f.ID); stored.Verify != nil {
+		t.Errorf("verify = %+v, want nothing recorded", stored.Verify)
+	}
+	for _, c := range []struct{ id, body string }{
+		{f.ID, `{"ok":true}`},
+		{f.ID, `{"session_id":"s1"}`},
+		{f.ID, `not json`},
+	} {
+		if w := postVerify(h, c.id, c.body); w.Code != http.StatusBadRequest {
+			t.Errorf("body %s = %d %s, want 400", c.body, w.Code, w.Body.String())
+		}
+	}
+	if w := postVerify(h, "nope", `{"session_id":"s1","ok":true}`); w.Code != http.StatusNotFound {
+		t.Errorf("unknown flow = %d, want 404", w.Code)
+	}
+}
+
+func TestRecordVerify_KeepsTheTailAndCounts(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := approvedLeadFlow(t, h)
+	finishAllTasks(t, s, f.ID)
+	postVerify(h, f.ID, `{"session_id":"s1","ok":false,"exit_code":1,"output_tail":"first"}`)
+	body, _ := json.Marshal(map[string]any{"session_id": "s1", "ok": false, "exit_code": 2, "output_tail": strings.Repeat("x", 3000) + "END"})
+	w := postVerify(h, f.ID, string(body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("verify = %d %s", w.Code, w.Body.String())
+	}
+	got := decodeFlow(t, w)
+	if got.Verify == nil || got.Verify.Failures != 2 || len([]rune(got.Verify.Tail)) != flow.MaxVerifyTail || !strings.HasSuffix(got.Verify.Tail, "END") {
+		t.Errorf("verify = %+v, want 2 failures and a tail of %d characters ending in END", got.Verify, flow.MaxVerifyTail)
+	}
+	if lastHistory(got) != "Overenie zlyhalo (2/3)." {
+		t.Errorf("last history = %q", lastHistory(got))
 	}
 }

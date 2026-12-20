@@ -299,6 +299,11 @@
         {#if flow.reminders?.count}<span>Pripomienky: {flow.reminders.count}/3</span>{/if}
       </div>
     {/if}
+    {#if flow.verify}
+      <div class="verify" class:failed={flow.verify.status === 'failed'}>
+        {flow.verify.status === 'passed' ? 'Overenie: prešlo' : `Overenie: zlyhalo (${flow.verify.failures ?? 1}/3)`}
+      </div>
+    {/if}
     {#if flow.coordinator?.error}
       <div class="coordinator failed">Koordinátor sa nespustil: {flow.coordinator.error}</div>
     {/if}
@@ -397,6 +402,8 @@
   .reminders { display: flex; align-items: center; gap: 12px; font-size: 12px; color: #c9d1d9; }
   .reminders label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .reminders span { color: #8b949e; }
+  .verify { font-size: 12px; color: #3fb950; }
+  .verify.failed { color: #f85149; }
   .link { background: none; border: none; color: #58a6ff; cursor: pointer; font-size: 12px; padding: 0; }
   .link:hover { text-decoration: underline; }
   .resume { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #d29922; }
