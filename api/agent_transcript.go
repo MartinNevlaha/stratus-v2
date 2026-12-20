@@ -65,9 +65,17 @@ var assistantMarker = []byte(`"assistant"`)
 // Code writes one response as several lines that repeat its usage, so the last line of a
 // message id counts, and a line without an id counts on its own. Unparseable lines are skipped.
 func readAgentTranscript(path string, limit int) ([]TranscriptStep, TranscriptUsage, error) {
+	steps, usage, _, err := readTranscript(path, limit)
+	return steps, usage, err
+}
+
+// readTranscript is readAgentTranscript that also counts the lines of type assistant, in the
+// same pass, so that a caller can tell a transcript without such lines from one whose usage
+// it could not read.
+func readTranscript(path string, limit int) (steps []TranscriptStep, usage TranscriptUsage, assistantLines int, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, TranscriptUsage{}, fmt.Errorf("open transcript: %w", err)
+		return nil, TranscriptUsage{}, 0, fmt.Errorf("open transcript: %w", err)
 	}
 	defer f.Close()
 	var stepsFrom int64 // lines that start before this offset give usage but no steps
@@ -94,19 +102,19 @@ func readAgentTranscript(path string, limit int) ([]TranscriptStep, TranscriptUs
 			break
 		}
 		if err != nil {
-			return nil, TranscriptUsage{}, fmt.Errorf("read transcript: %w", err)
+			return nil, TranscriptUsage{}, 0, fmt.Errorf("read transcript: %w", err)
 		}
 	}
 
-	usage := tally.usage
+	usage = tally.usage
 	for _, u := range tally.byID {
 		usage.add(u)
 	}
-	steps := tally.steps
+	steps = tally.steps
 	if limit > 0 && len(steps) > limit {
 		steps = steps[len(steps)-limit:]
 	}
-	return steps, usage, nil
+	return steps, usage, tally.assistantLines, nil
 }
 
 // readTranscriptLine reads the next line of r into buf's storage, without its line ending; n is
@@ -140,6 +148,8 @@ type transcriptTally struct {
 	usage TranscriptUsage            // lines without a message id
 	byID  map[string]TranscriptUsage // the last line of each message id
 	steps []TranscriptStep
+
+	assistantLines int // lines of type assistant, with or without usage
 }
 
 // addLine counts the usage of one assistant line and, when withSteps, its visible actions.
@@ -163,6 +173,7 @@ func (t *transcriptTally) addLine(raw []byte, withSteps bool) {
 	if json.Unmarshal(raw, &line) != nil || line.Type != "assistant" {
 		return
 	}
+	t.assistantLines++
 	mu := line.Message.Usage
 	u := TranscriptUsage{InputTokens: mu.Input, OutputTokens: mu.Output, CacheReadTokens: mu.CacheRead, CacheCreationTokens: mu.CacheCreation}
 	if id := line.Message.ID; id != "" {

@@ -9,6 +9,7 @@
 
   let sessions = $state<SessionCheck[]>([])
   let fastModeUser = $state(false)
+  let usageUnreadable = $state(0)
   let failed = $state(false)
 
   async function load() {
@@ -16,6 +17,7 @@
       const res = await getSessionsCheck()
       sessions = res.sessions
       fastModeUser = res.fast_mode_user
+      usageUnreadable = res.usage_unreadable ?? 0
       failed = false
     } catch (e) {
       console.error('[sessions-check] load failed', e)
@@ -62,6 +64,9 @@
         {/each}
       </div>
     {/each}
+    {#if usageUnreadable > 0}
+      <p class="mismatch">Spotrebu {usageUnreadable} relácií sa nepodarilo prečítať z transkriptu. Formát sa mohol zmeniť; spusti make check-transcript.</p>
+    {/if}
     {#if fastModeUser}
       <p class="note">Fast mode je v nastaveniach používateľa zapnutý; Koordinátor ho má vypnutý.</p>
     {/if}

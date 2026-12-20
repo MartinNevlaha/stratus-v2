@@ -94,6 +94,11 @@ type Server struct {
 	usageReadsMu sync.Mutex
 	usageReads   map[string]usageReadState
 
+	// usageUnreadable holds the sessions whose transcript has assistant lines but yielded no
+	// tokens at the last read; a read that yields tokens, or the session's end, removes one.
+	usageUnreadableMu sync.Mutex
+	usageUnreadable   map[string]bool
+
 	sttEndpoint   string             // used only when cfg is nil; the STT proxy reads cfg.STT per request
 	sttModel      string             // used only when cfg is nil
 	sttStart      func() bool        // starts the shared STT container; nil disables recovery

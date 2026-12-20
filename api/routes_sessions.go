@@ -253,12 +253,55 @@ func (s *Server) readSessionUsage(in sessionEventInput) *db.SessionUsage {
 	if !due {
 		return nil
 	}
-	_, u, err := readAgentTranscript(in.TranscriptPath, 0)
+	_, u, assistantLines, err := readTranscript(in.TranscriptPath, 0)
 	if err != nil {
 		log.Printf("sessions: usage of session %s: %v", in.SessionID, err)
 		return nil
 	}
-	return &db.SessionUsage{TokensIn: u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens, TokensOut: u.OutputTokens}
+	usage := &db.SessionUsage{TokensIn: u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens, TokensOut: u.OutputTokens}
+	// A transcript with assistant lines but no tokens means the format may have changed.
+	unreadable := assistantLines > 0 && usage.TokensIn == 0 && usage.TokensOut == 0
+	if s.markUsageUnreadable(in.SessionID, unreadable) {
+		log.Printf("sessions: usage of session %s: %d assistant lines in the transcript but no tokens; "+
+			"the transcript format may have changed (make check-transcript)", in.SessionID, assistantLines)
+	}
+	if end {
+		s.markUsageUnreadable(in.SessionID, false) // the session row goes with the end
+	}
+	return usage
+}
+
+// markUsageUnreadable records whether the session's transcript, read for its usage, had
+// assistant lines but no tokens. It reports whether the session was newly marked, so the
+// caller logs it once.
+func (s *Server) markUsageUnreadable(sessionID string, unreadable bool) (added bool) {
+	s.usageUnreadableMu.Lock()
+	defer s.usageUnreadableMu.Unlock()
+	if !unreadable {
+		delete(s.usageUnreadable, sessionID)
+		return false
+	}
+	if s.usageUnreadable[sessionID] {
+		return false
+	}
+	if s.usageUnreadable == nil {
+		s.usageUnreadable = map[string]bool{}
+	}
+	s.usageUnreadable[sessionID] = true
+	return true
+}
+
+// countUsageUnreadable counts the marked sessions among the given ones.
+func (s *Server) countUsageUnreadable(sessions []db.ClaudeSession) int {
+	s.usageUnreadableMu.Lock()
+	defer s.usageUnreadableMu.Unlock()
+	n := 0
+	for _, se := range sessions {
+		if s.usageUnreadable[se.SessionID] {
+			n++
+		}
+	}
+	return n
 }
 
 // keepSessionUsage stores a usage read where it outlives the session row, with the session's

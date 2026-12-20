@@ -670,6 +670,8 @@ export interface SessionCheck {
 export interface SessionsCheckResponse {
   sessions: SessionCheck[]
   fast_mode_user: boolean
+  // Sessions whose transcript has assistant lines but yielded no tokens: the format may have changed.
+  usage_unreadable: number
 }
 
 // GET /api/memory/auto: the project's Claude Code auto memory against what a session loads

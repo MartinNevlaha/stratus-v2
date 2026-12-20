@@ -33,7 +33,7 @@ async function render() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 it('should show label, role, model, effort and tokens of a session', async () => {
-  stubFetch({ sessions: [makeSession()], fast_mode_user: false })
+  stubFetch({ sessions: [makeSession()], fast_mode_user: false, usage_unreadable: 0 })
   const { target, cleanup } = await render()
   try {
     expect(target.textContent).toContain('Relácie')
@@ -45,7 +45,7 @@ it('should show label, role, model, effort and tokens of a session', async () =>
 })
 
 it('should show the effort override instead of the launched effort', async () => {
-  stubFetch({ sessions: [makeSession({ overrides: ['CLAUDE_CODE_EFFORT_LEVEL=low'] })], fast_mode_user: false })
+  stubFetch({ sessions: [makeSession({ overrides: ['CLAUDE_CODE_EFFORT_LEVEL=low'] })], fast_mode_user: false, usage_unreadable: 0 })
   const { target, cleanup } = await render()
   try {
     const line = target.querySelector('[data-session="s1"] .line')!.textContent!
@@ -55,7 +55,7 @@ it('should show the effort override instead of the launched effort', async () =>
 })
 
 it('should show the effort the session reports before the override and the launched effort', async () => {
-  stubFetch({ sessions: [makeSession({ reported_effort: 'max', overrides: ['CLAUDE_CODE_EFFORT_LEVEL=low'] })], fast_mode_user: false })
+  stubFetch({ sessions: [makeSession({ reported_effort: 'max', overrides: ['CLAUDE_CODE_EFFORT_LEVEL=low'] })], fast_mode_user: false, usage_unreadable: 0 })
   const { target, cleanup } = await render()
   try {
     const line = target.querySelector('[data-session="s1"] .line')!.textContent!
@@ -67,7 +67,7 @@ it('should show the effort the session reports before the override and the launc
 
 it('should show every mismatch line in the attention color class', async () => {
   const mismatch = ['Model nesedí s tabuľkou: čakal sa opus, relácia hlási sonnet.', 'Prepísané premennou ANTHROPIC_MODEL=sonnet.']
-  stubFetch({ sessions: [makeSession({ mismatch })], fast_mode_user: false })
+  stubFetch({ sessions: [makeSession({ mismatch })], fast_mode_user: false, usage_unreadable: 0 })
   const { target, cleanup } = await render()
   try {
     const lines = [...target.querySelectorAll('.mismatch')].map(e => e.textContent?.trim())
@@ -76,7 +76,7 @@ it('should show every mismatch line in the attention color class', async () => {
 })
 
 it('should name a session started outside the app', async () => {
-  stubFetch({ sessions: [makeSession({ role: '', terminal_label: '', outside_app: true })], fast_mode_user: false })
+  stubFetch({ sessions: [makeSession({ role: '', terminal_label: '', outside_app: true })], fast_mode_user: false, usage_unreadable: 0 })
   const { target, cleanup } = await render()
   try {
     expect(target.querySelector('[data-session="s1"]')!.textContent).toContain('Spustená mimo appky')
@@ -84,10 +84,27 @@ it('should name a session started outside the app', async () => {
 })
 
 it('should show the fast mode line when the user has fast mode on', async () => {
-  stubFetch({ sessions: [], fast_mode_user: true })
+  stubFetch({ sessions: [], fast_mode_user: true, usage_unreadable: 0 })
   const { target, cleanup } = await render()
   try {
     expect(target.textContent).toContain('Fast mode je v nastaveniach používateľa zapnutý; Koordinátor ho má vypnutý.')
+  } finally { await cleanup() }
+})
+
+it('should warn when the usage of some sessions could not be read', async () => {
+  stubFetch({ sessions: [makeSession()], fast_mode_user: false, usage_unreadable: 2 })
+  const { target, cleanup } = await render()
+  try {
+    expect(target.textContent).toContain(
+      'Spotrebu 2 relácií sa nepodarilo prečítať z transkriptu. Formát sa mohol zmeniť; spusti make check-transcript.')
+  } finally { await cleanup() }
+})
+
+it('should show no transcript warning when every usage was read', async () => {
+  stubFetch({ sessions: [makeSession()], fast_mode_user: false, usage_unreadable: 0 })
+  const { target, cleanup } = await render()
+  try {
+    expect(target.textContent).not.toContain('transkriptu')
   } finally { await cleanup() }
 })
 
