@@ -766,9 +766,8 @@ Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`
   Explore        — read-only search on Haiku`
 
 	const rules = `Rules written to .claude/rules/:
-  review-verdict-format — structured PASS/FAIL verdicts
-  tdd-requirements      — test-driven development
-  error-handling        — consistent error patterns`
+  karpathy-principles — four short habits for every session
+  go, python, typescript — error and test-name conventions, loaded only for matching files`
 
 	const ccHooks = `Hooks registered by the stratus plugin (.claude/skills/stratus/hooks/hooks.json):
   PreToolUse  phase_guard     — holds the role agents to rule 2 (plan: docs, review: nothing, diagnose: own worktree)
