@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -826,63 +827,65 @@ func initClaudeCode(wd string, allHashes map[string]string) {
 	}
 }
 
+// embeddedNames returns the sorted names of the entries directly under root in fsys,
+// without a ".md" suffix; dirsOnly keeps directories only (skills, plugins).
+func embeddedNames(fsys embed.FS, root string, dirsOnly bool) []string {
+	entries, err := fs.ReadDir(fsys, root)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		if dirsOnly != e.IsDir() {
+			continue
+		}
+		names = append(names, strings.TrimSuffix(e.Name(), ".md"))
+	}
+	slices.Sort(names)
+	return names
+}
+
+var hookCommandRe = regexp.MustCompile(`stratus hook (\w+)`)
+
+// embeddedHookNames returns the sorted, deduplicated names of the hooks the embedded
+// stratus plugin registers.
+func embeddedHookNames() []string {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, m := range hookCommandRe.FindAllSubmatch(data, -1) {
+		names = append(names, string(m[1]))
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// initSummary is the text printed after `stratus init`. It lists what ships from the
+// embedded files, so it cannot drift from them.
+func initSummary() string {
+	var b strings.Builder
+	b.WriteString("stratus initialized!\n\n")
+
+	b.WriteString("Skills written to .claude/skills/:\n")
+	for _, n := range embeddedNames(skillsFS, "skills", true) {
+		fmt.Fprintf(&b, "  /%s\n", n)
+	}
+	b.WriteString("\nLarger changes run as a flow with the Superpowers plugin (flow_start, flow_steps).\n")
+	b.WriteString("Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.\n\n")
+
+	fmt.Fprintf(&b, "Agents written to .claude/agents/: %s\n\n", strings.Join(embeddedNames(agentsFS, "agents", false), ", "))
+	fmt.Fprintf(&b, "Rules written to .claude/rules/: %s\n\n", strings.Join(embeddedNames(rulesFS, "rules", false), ", "))
+	fmt.Fprintf(&b, "Hooks registered by the stratus plugin (.claude/skills/stratus/hooks/hooks.json): %s\n\n", strings.Join(embeddedHookNames(), ", "))
+	b.WriteString("Statusline registered in .claude/settings.json — workflow status visible in Claude Code status bar\n\n")
+	fmt.Fprintf(&b, "Plugins written to .claude/skills/ (Claude Code loads them once the project folder is trusted): %s\n\n", strings.Join(embeddedNames(modsFS, "mods", true), ", "))
+	b.WriteString("ADRs and architecture docs are indexed for retrieve\n")
+	return b.String()
+}
+
 func printInitSummary() {
-	const skills = `Skills written to .claude/skills/:
-  /sync-stratus                — installation health check
-  /vexor-cli                   — semantic file discovery
-  /governance-db               — query governance docs and ADRs
-  /create-architecture         — design ADRs, component diagrams, interfaces
-  /explain-architecture        — read-only architecture explanation
-  /run-tests                   — auto-detect and run test suite
-  /code-review                 — structured code review (PASS/FAIL)
-  /find-bugs                   — systematic bug diagnosis (read-only)
-  /security-review             — security audit (OWASP, secrets, injection)
-  /react-native-best-practices — React Native / Expo performance patterns
-
-Larger changes run as a flow with the Superpowers plugin (flow_start, flow_steps).
-Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`
-
-	const ccAgents = `Agents written to .claude/agents/:
-  navrh-a-plan   — design, ADRs and a plan with a difficulty per task (writes docs/ only)
-  diagnostika    — root cause diagnosis in its own worktree
-  implementacia  — one task of an approved plan, with tests and a commit
-  kontrola       — review of a change against the plan (read-only)
-  Explore        — read-only search on Haiku`
-
-	const rules = `Rules written to .claude/rules/:
-  karpathy-principles — four short habits for every session
-  go, python, typescript — error and test-name conventions, loaded only for matching files`
-
-	const ccHooks = `Hooks registered by the stratus plugin (.claude/skills/stratus/hooks/hooks.json):
-  PreToolUse  phase_guard     — holds the role agents to rule 2 (plan: docs, review: nothing, diagnose: own worktree)
-  PreToolUse  agent_guard     — checks every role agent launch (difficulty, model, effort, plan) against the Stratus roles table
-  PostToolUse watcher         — queues modified files for vexor reindexing
-  SessionStart session_start  — registers the session and tells it how Stratus flows work
-  UserPromptSubmit, PostToolUse inbox — delivers messages from other agent sessions
-  UserPromptSubmit voice_prompt — asks for a short answer when the prompt was spoken into the window
-  SessionEnd  session_end     — marks the session as ended for messaging
-  AskUserQuestion ask_question — holds a question for the dashboard window and answers it from there
-  most events agent_activity  — reports activity to the dashboard; the flow follows Superpowers skills and files
-
-Statusline registered in .claude/settings.json — workflow status visible in Claude Code status bar
-
-Plugins written to .claude/skills/ (Claude Code loads them once the project folder is trusted):
-  stratus     — the hooks above
-  mdview      — click a .md path to read it rendered beside the session (Claude Code 2.1.287+)
-  stratus-hud — this session's flow above the prompt, hook-denial toasts, /stratus pane with the flow and denials`
-
-	fmt.Println("stratus initialized!")
-	fmt.Println()
-	fmt.Println(skills)
-	fmt.Println()
-
-	fmt.Println(ccAgents)
-	fmt.Println()
-	fmt.Println(rules)
-	fmt.Println()
-	fmt.Println(ccHooks)
-	fmt.Println()
-	fmt.Println("Governance docs indexed into DB (CLAUDE.md, rules, skills, agents, ADRs)")
+	fmt.Print(initSummary())
 }
 
 // sha256hex returns the hex-encoded SHA-256 digest of data.

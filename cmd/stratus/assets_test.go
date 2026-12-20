@@ -463,3 +463,37 @@ func TestInitProject_AskGitPushOnAnInitialisedProject(t *testing.T) {
 		t.Errorf("permissions.ask = %v, want the rule added on the already-initialised path", got)
 	}
 }
+
+func TestInitSummary_ListsWhatShips(t *testing.T) {
+	summary := initSummary()
+
+	dirs, err := fs.ReadDir(skillsFS, "skills")
+	if err != nil || len(dirs) == 0 {
+		t.Fatalf("no embedded skills: %v", err)
+	}
+	for _, d := range dirs {
+		if !strings.Contains(summary, "/"+d.Name()) {
+			t.Errorf("summary does not name embedded skill /%s", d.Name())
+		}
+	}
+	for _, want := range []string{
+		"koordinator", "navrh-a-plan", "karpathy-principles",
+		"phase_guard", "post_tool", "session_start", "stop",
+		"ADRs and architecture docs are indexed for retrieve",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("summary is missing %q", want)
+		}
+	}
+	for _, banned := range []string{
+		"frontend-design", "system-reminder", "skill-creator", "delivery-",
+		"CLAUDE.md, rules, skills", "review-verdict-format", "voice_prompt", "watcher", "inbox",
+	} {
+		if strings.Contains(summary, banned) {
+			t.Errorf("summary names %q, which is not embedded", banned)
+		}
+	}
+	if initSummary() != summary {
+		t.Error("summary is not deterministic")
+	}
+}
