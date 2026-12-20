@@ -584,3 +584,27 @@ func TestKeepSessionUsage_CopiesCostAndContext(t *testing.T) {
 		t.Errorf("SessionContextTokens after the end = %d, %v; want 215000", n, err)
 	}
 }
+
+func TestSessionEvent_CountsStratusToolCalls(t *testing.T) {
+	s := newSessionsServer(t)
+	for _, body := range []string{
+		`{"event":"tool","session_id":"s1","tool_name":"mcp__stratus__search"}`,
+		`{"event":"tool","session_id":"s1","agent_id":"a1","tool_name":"mcp__stratus__search"}`,
+		`{"event":"tool","session_id":"s1","tool_name":"Bash"}`,
+		`{"event":"tool","session_id":"s1","tool_name":"mcp__other__search"}`,
+		`{"event":"tool","session_id":"s1","tool_name":"mcp__stratus__../x"}`,
+		`{"event":"prompt","session_id":"s1","tool_name":"mcp__stratus__retrieve"}`,
+	} {
+		if w := postSessionEvent(s, body); w.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	got, err := s.db.ToolCalls(time.Now().Add(-48 * time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []db.ToolCallCount{{Tool: "search", Calls: 2}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ToolCalls = %+v, want %+v", got, want)
+	}
+}

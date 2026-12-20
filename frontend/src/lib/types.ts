@@ -714,3 +714,10 @@ export interface UsageResponse {
   agents: AgentUsage[]
   sessions: SessionUsage[]
 }
+
+// ToolUsageResponse is GET /api/usage/tools: calls of each Stratus MCP tool and memory events.
+export interface ToolUsageResponse {
+  days: number
+  tools: { tool: string; calls: number }[]
+  events: { actor: string; type: string; count: number }[]
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/roles"
@@ -24,12 +25,30 @@ func RegisterToolsForRuntime(s *Server, base string, h *http.Client, opts Runtim
 		s.SetInstructions(func() string { return commsInstructions })
 		return
 	}
-	RegisterTools(s, base, h)
-	registerCommsTools(s, base, h, identitySession)
+	registerClaudeCodeTools(s, base, h)
 	client := &apiClient{base: base, http: h}
 	s.SetInstructions(func() string {
 		return Instructions(os.Getenv("STRATUS_ROLE"), effectiveTable(client))
 	})
+}
+
+// registerClaudeCodeTools registers the tools a Claude Code session gets: the Stratus tools
+// and the comms tools.
+func registerClaudeCodeTools(s *Server, base string, h *http.Client) {
+	RegisterTools(s, base, h)
+	registerCommsTools(s, base, h, identitySession)
+}
+
+// ToolNames returns the sorted names of the tools the server registers for Claude Code.
+func ToolNames() []string {
+	s := &Server{tools: make(map[string]Tool)}
+	registerClaudeCodeTools(s, "", nil)
+	names := make([]string, 0, len(s.tools))
+	for name := range s.tools {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // effectiveTable reads the roles table the API runs the role agents with: the table alone

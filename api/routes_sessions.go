@@ -160,6 +160,7 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 	}, time.Now())
 	// The event is valid, so what it ended is over whether or not the session row was updated.
 	s.closeWaitsForEvent(in.Event, in.SessionID, in.AgentID, in.ToolName)
+	s.countStratusToolCall(in)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, "record session event failed")
 		return
@@ -178,6 +179,24 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	s.followLead(in)
 	json200(w, map[string]any{"changed": changed})
+}
+
+// stratusToolRe matches the name Claude Code gives a tool of the Stratus MCP server.
+var stratusToolRe = regexp.MustCompile(`^mcp__stratus__([a-z_]{1,60})$`)
+
+// countStratusToolCall counts a tool event of a Stratus MCP tool, from the main thread or an
+// agent. A failure is only logged: the event itself is handled all the same.
+func (s *Server) countStratusToolCall(in sessionEventInput) {
+	if in.Event != db.SessionEventTool {
+		return
+	}
+	m := stratusToolRe.FindStringSubmatch(in.ToolName)
+	if m == nil {
+		return
+	}
+	if err := s.db.CountToolCall(m[1], time.Now()); err != nil {
+		log.Printf("session event: %v", err)
+	}
 }
 
 // followVoiceSession tells the voice store what reading answers to spoken sentences needs:

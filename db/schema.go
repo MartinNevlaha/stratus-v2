@@ -408,6 +408,14 @@ CREATE TABLE IF NOT EXISTS session_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_session_usage_updated ON session_usage(updated_at);
 
+-- Calls of Stratus's own MCP tools per UTC day, counted from the hook tool events.
+CREATE TABLE IF NOT EXISTS tool_calls (
+    day   TEXT NOT NULL,
+    tool  TEXT NOT NULL,
+    calls INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, tool)
+);
+
 CREATE TABLE IF NOT EXISTS flows (
     id           TEXT PRIMARY KEY,
     status       TEXT NOT NULL DEFAULT 'running',

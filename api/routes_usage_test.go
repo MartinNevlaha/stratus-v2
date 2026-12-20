@@ -12,6 +12,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/config"
 	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/mcp"
 	"github.com/MartinNevlaha/stratus-v2/planusage"
 )
 
@@ -183,5 +184,75 @@ func TestUsage_SumsSessionCost(t *testing.T) {
 	}
 	if len(got.Sessions) != 2 || got.Sessions[0]["cost_usd"] != 20.0 || got.Sessions[1]["cost_usd"] != 1.5 {
 		t.Errorf("sessions = %v, want the lead's cost 20 and the coordinator's 1.5", got.Sessions)
+	}
+}
+
+// toolUsageTestServer serves GET /api/usage/tools.
+func toolUsageTestServer(t *testing.T) (*Server, http.Handler) {
+	t.Helper()
+	s, _ := flowTestServer(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/usage/tools", s.handleToolUsage)
+	return s, mux
+}
+
+func TestToolUsage_ListsUncalledToolsWithZero(t *testing.T) {
+	s, h := toolUsageTestServer(t)
+	for i := 0; i < 3; i++ {
+		if err := s.db.CountToolCall("search", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.SaveEvent(db.SaveEventInput{Actor: "agent", Type: "decision", Text: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	w := doFlow(h, "GET", "/api/usage/tools", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("usage/tools = %d %s", w.Code, w.Body.String())
+	}
+	var out struct {
+		Days  int `json:"days"`
+		Tools []struct {
+			Tool  string `json:"tool"`
+			Calls int    `json:"calls"`
+		} `json:"tools"`
+		Events []db.EventCount `json:"events"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Days != 30 {
+		t.Errorf("days = %d, want 30", out.Days)
+	}
+	if len(out.Tools) != len(mcp.ToolNames()) {
+		t.Errorf("%d tools listed, want %d", len(out.Tools), len(mcp.ToolNames()))
+	}
+	if len(out.Tools) == 0 || out.Tools[0].Tool != "search" || out.Tools[0].Calls != 3 {
+		t.Errorf("first tool = %+v, want search with 3 calls", out.Tools)
+	}
+	byName := map[string]int{}
+	for _, tl := range out.Tools {
+		byName[tl.Tool] = tl.Calls
+	}
+	if calls, ok := byName["save_memory"]; !ok || calls != 0 {
+		t.Errorf("save_memory = %d (listed %v), want listed with 0", calls, ok)
+	}
+	for i := 2; i < len(out.Tools); i++ { // the zero-call tail is ordered by name
+		if out.Tools[i].Calls == 0 && out.Tools[i-1].Calls == 0 && out.Tools[i-1].Tool > out.Tools[i].Tool {
+			t.Errorf("tools not sorted by name: %s before %s", out.Tools[i-1].Tool, out.Tools[i].Tool)
+		}
+	}
+	if !reflect.DeepEqual(out.Events, []db.EventCount{{Actor: "agent", Type: "decision", Count: 1}}) {
+		t.Errorf("events = %+v", out.Events)
+	}
+}
+
+func TestToolUsage_RejectsBadDays(t *testing.T) {
+	_, h := toolUsageTestServer(t)
+	for _, days := range []string{"0", "366", "x"} {
+		w := doFlow(h, "GET", "/api/usage/tools?days="+days, "")
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "days must be a whole number from 1 to 365") {
+			t.Errorf("days=%s = %d %s, want 400 naming the bounds", days, w.Code, w.Body.String())
+		}
 	}
 }

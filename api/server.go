@@ -357,6 +357,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/claude-sessions", s.handleListClaudeSessions)
 	s.registerSessionCheckRoutes(mux)
 	s.registerUsageRoutes(mux)
+	mux.HandleFunc("GET /api/usage/tools", s.handleToolUsage)
 	mux.HandleFunc("PUT /api/workflow-agents/{id}/status", s.handleSetWorkflowAgentStatus)
 
 	// Flows

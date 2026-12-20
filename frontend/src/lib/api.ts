@@ -42,6 +42,7 @@ import type {
   SessionsCheckResponse,
   AutoMemory,
   UsageResponse,
+  ToolUsageResponse,
   PlanUsage,
   VerifyConfig,
   CostConfig,
@@ -178,6 +179,7 @@ export async function openAutoMemory(name: string): Promise<void> {
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`)
 }
 export const getUsage = (days = 30) => get<UsageResponse>('/usage', { days: String(days) })
+export const getToolUsage = (days = 30) => get<ToolUsageResponse>('/usage/tools', { days: String(days) })
 export const getPlanUsage = () => get<PlanUsage>('/plan-usage')
 export const setTaskDifficulty = (flowId: string, index: number, difficulty: Difficulty) =>
   put<Flow>(`/flows/${encodeURIComponent(flowId)}/tasks/${index}/difficulty`, { difficulty })

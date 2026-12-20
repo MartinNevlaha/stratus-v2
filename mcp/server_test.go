@@ -216,3 +216,23 @@ func TestNotificationLine_GetsNoResponse(t *testing.T) {
 		t.Fatalf("a notification was answered: %q", out.String())
 	}
 }
+
+func TestToolNames_AreSortedAndComplete(t *testing.T) {
+	names := ToolNames()
+	for _, want := range []string{"flow_start", "search", "message_send", "save_memory"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("ToolNames() lacks %q: %v", want, names)
+		}
+	}
+	if !slices.IsSorted(names) {
+		t.Errorf("ToolNames() is not sorted: %v", names)
+	}
+	var registered []string
+	for name := range runtimeServers()["default"].tools {
+		registered = append(registered, name)
+	}
+	slices.Sort(registered)
+	if !slices.Equal(names, registered) {
+		t.Errorf("ToolNames() = %v, the server registers %v", names, registered)
+	}
+}
