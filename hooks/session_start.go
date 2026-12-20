@@ -8,32 +8,31 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
-// SessionStart registers the session with Stratus and tells it how Stratus flows work and
-// which running flow it takes part in, and gives it the role agents with their model and
-// effort, so a new, resumed, cleared or compacted session knows where the work stands. A
-// session other than the Koordinátor also learns who carries out an approved plan; the
-// Koordinátor learns the flow it carries out instead of how to start and approve flows.
-// Fail-open: an unreachable API adds no flow line, falls back to the default roles table
-// and blocks nothing.
+// SessionStart registers the session with Stratus and gives it its state: the notice that
+// the Stratus MCP server is disabled, the running flow it takes part in (the Koordinátor the
+// flow it carries out) and its comms identity. The static guidance (how flows work, the role
+// agents and their model and effort) comes with the MCP server instructions; only when the
+// MCP server is disabled does the hook carry the role instruction, once per fresh context
+// (not on resume or fork, where the session already has it). Fail-open: an unreachable API
+// adds no flow line and blocks nothing.
 func SessionStart(event HookEvent) Decision {
 	registerSession(event)
 	var parts []string
 	// Independent of the API: a disabled MCP server removes every mcp__stratus__* tool.
-	if notice := mcpDisabledNotice(candidateProjectDirs(event)); notice != "" {
+	notice := mcpDisabledNotice(candidateProjectDirs(event))
+	if notice != "" {
 		parts = append(parts, notice)
+		if event.Source != "resume" && event.Source != "fork" {
+			parts = append(parts, rolesContext())
+		}
 	}
-	var flowText string
-	rolesText := rolesContext()
 	if os.Getenv("STRATUS_ROLE") == coordinatorRole {
-		flowText = coordinatorFlowContext()
-	} else {
-		flowText, rolesText = flowContext(event), rolesText+"\n"+roles.LeadNote
+		parts = append(parts, coordinatorFlowContext())
+	} else if flowText := flowContext(event); flowText != "" {
+		parts = append(parts, flowText)
 	}
-	parts = append(parts, flowText, rolesText)
 	if comms := commsContext(event); comms != "" {
 		parts = append(parts, comms)
 	}

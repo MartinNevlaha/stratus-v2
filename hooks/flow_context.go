@@ -14,35 +14,24 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
-// flowInstruction tells a session when to start a flow and which Superpowers skills
-// drive its steps.
-const flowInstruction = `Stratus flow: make small changes (a fix you can show whole in one message) directly, without a flow. For a larger change, start a flow with mcp__stratus__flow_start: a short title, the steps you chose and one sentence on why; pass session_id from the Stratus comms line. The steps and their Superpowers skills:
-- clarify: superpowers:brainstorming (design in docs/superpowers/specs/)
-- diagnose: superpowers:systematic-debugging
-- plan: superpowers:writing-plans (plan in docs/superpowers/plans/)
-- implement: superpowers:subagent-driven-development or superpowers:executing-plans
-- finish: superpowers:finishing-a-development-branch
-A new feature usually goes clarify → plan → implement → finish, a bug diagnose → plan → implement → finish. When you change the steps, call mcp__stratus__flow_steps with the reason. Stratus records the progress from the skills and files by itself; the old /spec and /bug workflows and their tools are gone.
-
-In the plan, give each task a line ` + "`**Náročnosť:** jednoduchá|bežná|náročná — <reason in one line>`" + ` (simple: 1–2 files with exact steps; normal: several files fitting into existing code; hard: design decisions, concurrency, security or data migration). When the plan is written, call mcp__stratus__flow_approve with the flow id (or your session_id) and a one-sentence summary before implementing; Claude Code asks the user to approve it. After the approval you carry out the plan yourself with superpowers:subagent-driven-development. Only when the user asks for the Koordinátor (the plan carried out in its own tab), pass coordinator: true to mcp__stratus__flow_approve; the Koordinátor then carries out the plan, not you.`
-
-// flowContext is the flow instruction plus, when the session takes part in a running
-// flow, a line with that flow's steps and plan progress. Fail-open: when the API cannot
-// tell, the session gets the instruction alone.
+// flowContext is the line of the running flow the session takes part in, with that flow's
+// steps and plan progress, or "" when it takes part in none. The guidance on how to start
+// and approve flows comes with the MCP server instructions. Fail-open: when the API cannot
+// tell, the result is "".
 func flowContext(e HookEvent) string {
 	if e.SessionID == "" {
-		return flowInstruction
+		return ""
 	}
 	f, err := runningFlowOf(e.SessionID)
 	if err != nil || f == nil {
-		return flowInstruction
+		return ""
 	}
-	return flowInstruction + "\n" + runningFlowLine(f)
+	return runningFlowLine(f)
 }
 
-// coordinatorFlowContext is the flow line of a Koordinátor session in place of the flow
-// instruction: the flow it carries out (STRATUS_FLOW_ID) with its plan and progress. Its plan
-// is approved already, so the line holds nothing about starting or approving a flow. It reads
+// coordinatorFlowContext is the flow line of a Koordinátor session: the flow it carries out
+// (STRATUS_FLOW_ID) with its plan and progress. Its plan is approved already, so the line
+// holds nothing about starting or approving a flow. It reads
 // the flow by id, because the session may not have joined it yet. Fail-open: when the API
 // cannot tell, the line names the flow id alone.
 func coordinatorFlowContext() string {

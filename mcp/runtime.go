@@ -2,9 +2,17 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
+
+// tableFetchTimeout bounds the roles lookup of initialize: Claude Code waits for it.
+const tableFetchTimeout = time.Second
 
 type RuntimeOptions struct{ Runtime string }
 
@@ -13,11 +21,41 @@ type RuntimeOptions struct{ Runtime string }
 func RegisterToolsForRuntime(s *Server, base string, h *http.Client, opts RuntimeOptions) {
 	if opts.Runtime == "codex" {
 		registerCommsTools(s, base, h, codexSession)
-		s.instructions = commsInstructions
+		s.SetInstructions(func() string { return commsInstructions })
 		return
 	}
 	RegisterTools(s, base, h)
 	registerCommsTools(s, base, h, identitySession)
+	client := &apiClient{base: base, http: h}
+	s.SetInstructions(func() string {
+		return Instructions(os.Getenv("STRATUS_ROLE"), effectiveTable(client))
+	})
+}
+
+// effectiveTable reads the roles table the API runs the role agents with: the table alone
+// (catalog=0), because the catalog may take seconds. Any failure gives the default table.
+func effectiveTable(c *apiClient) roles.Table {
+	ctx, cancel := context.WithTimeout(context.Background(), tableFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/api/roles?catalog=0", nil)
+	if err != nil {
+		return roles.Default()
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return roles.Default()
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return roles.Default()
+	}
+	var out struct {
+		Table roles.Table `json:"table"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return roles.Default()
+	}
+	return out.Table
 }
 func (c *apiClient) patch(path string, body any) (any, error) {
 	b, e := json.Marshal(body)

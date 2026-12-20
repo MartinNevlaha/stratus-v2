@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
 // runtimeServers builds the tool lists the way `stratus mcp-serve` does, for every
@@ -70,11 +72,9 @@ func TestToolsList_ExcludesRemovedTools(t *testing.T) {
 }
 
 func TestInstructions_NameNoRemovedFeature(t *testing.T) {
-	// A bare test server leaves s.instructions empty and falls back to the
-	// package constant, as the initialize handler does.
-	text := instructions
+	text := Instructions("lead", roles.Default())
 	for _, s := range runtimeServers() {
-		text += "\n" + s.instructions
+		text += "\n" + s.instructionsText()
 	}
 	text = strings.ToLower(text)
 	for _, word := range removedInstructionWords {

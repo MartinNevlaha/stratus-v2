@@ -61,23 +61,3 @@ func TestRolesContext_FallsBackToDefaultTable(t *testing.T) {
 		t.Errorf("API error: rolesContext =\n%s\nwant the default table", got)
 	}
 }
-
-func TestSessionStart_IncludesRolesOnCompact(t *testing.T) {
-	table := roles.Default()
-	table.Agents[roles.Review][flow.Normal] = roles.Setting{Model: "opus", Effort: "xhigh"}
-	startRolesAPI(t, table)
-
-	for _, source := range []string{"startup", "resume", "clear", "compact"} {
-		var event HookEvent
-		raw := `{"hook_event_name":"SessionStart","source":"` + source + `","session_id":"s1","cwd":"` + t.TempDir() + `"}`
-		if err := json.Unmarshal([]byte(raw), &event); err != nil {
-			t.Fatal(err)
-		}
-		decision := SessionStart(event)
-		for _, want := range []string{wantFlowInstruction, "Agenti rolí Stratusu: navrh-a-plan", "Kontrola: opus/low | opus/xhigh | opus/high"} {
-			if !strings.Contains(decision.Context, want) {
-				t.Errorf("source %s: context lacks %q", source, want)
-			}
-		}
-	}
-}

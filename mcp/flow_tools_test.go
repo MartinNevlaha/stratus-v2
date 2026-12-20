@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
 type recordedRequest struct {
@@ -283,6 +285,7 @@ func TestToolsList_FlowApproveRequiresUserInteraction(t *testing.T) {
 }
 
 func TestInitialize_InstructionsMentionApproval(t *testing.T) {
+	instructions := Instructions("lead", roles.Default())
 	if !strings.Contains(instructions, "flow_approve") {
 		t.Error("instructions do not mention flow_approve")
 	}

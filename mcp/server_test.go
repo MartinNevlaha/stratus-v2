@@ -3,10 +3,13 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
@@ -83,6 +86,56 @@ func TestInitialize_GivesRoleInstruction(t *testing.T) {
 	}
 	if !strings.Contains(instructions, "Agenti rolí Stratusu: navrh-a-plan (Návrh a plán), diagnostika") {
 		t.Errorf("instructions lack the first sentence of the role instruction: %q", instructions)
+	}
+}
+
+func TestInitialize_AsksTheAPIForTheTable(t *testing.T) {
+	t.Setenv("STRATUS_ROLE", "lead")
+	table := roles.Default()
+	table.Agents[roles.Implement][flow.Normal] = roles.Setting{Model: "opus", Effort: "low"}
+	var query string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/roles" {
+			http.NotFound(w, r)
+			return
+		}
+		query = r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(map[string]any{"table": table})
+	}))
+	t.Cleanup(api.Close)
+	s := &Server{tools: map[string]Tool{}}
+	RegisterToolsForRuntime(s, api.URL, api.Client(), RuntimeOptions{})
+
+	r := result(t, call(t, s, 1, "initialize", `{"protocolVersion":"2025-06-18"}`))
+
+	instructions, _ := r["instructions"].(string)
+	if want := "Implementácia: sonnet/low | opus/low | sonnet/high"; !strings.Contains(instructions, want) {
+		t.Errorf("instructions lack the API's table cell %q: %q", want, instructions)
+	}
+	if query != "catalog=0" {
+		t.Errorf("GET /api/roles query = %q, want catalog=0 (the table alone)", query)
+	}
+	if !strings.Contains(instructions, "flow_start") {
+		t.Error("STRATUS_ROLE=lead: instructions lack the flow guide")
+	}
+}
+
+func TestInitialize_APIUnavailableFallsBackToDefaultTable(t *testing.T) {
+	s := &Server{tools: map[string]Tool{}}
+	RegisterToolsForRuntime(s, "http://127.0.0.1:1", http.DefaultClient, RuntimeOptions{})
+	r := result(t, call(t, s, 1, "initialize", `{"protocolVersion":"2025-06-18"}`))
+	instructions, _ := r["instructions"].(string)
+	if want := "Implementácia: sonnet/low | sonnet/medium | sonnet/high"; !strings.Contains(instructions, want) {
+		t.Errorf("instructions lack the default table cell %q: %q", want, instructions)
+	}
+}
+
+func TestInitialize_APIErrorFallsBackToDefaultTable(t *testing.T) {
+	s := runtimeServer(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "boom", http.StatusInternalServerError) })
+	r := result(t, call(t, s, 1, "initialize", `{"protocolVersion":"2025-06-18"}`))
+	instructions, _ := r["instructions"].(string)
+	if want := "Implementácia: sonnet/low | sonnet/medium | sonnet/high"; !strings.Contains(instructions, want) {
+		t.Errorf("instructions lack the default table cell %q", want)
 	}
 }
 

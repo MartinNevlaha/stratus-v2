@@ -267,3 +267,40 @@ func TestRolesPut_ProjectEmptyClears(t *testing.T) {
 		t.Errorf(".stratus.json = %s, want the roles key gone and port kept", raw)
 	}
 }
+
+func TestRolesGet_CatalogZeroSkipsTheCatalog(t *testing.T) {
+	s, root := newRolesServer(t)
+	s.rolesCatalog = func(context.Context) ([]roles.Model, error) {
+		t.Error("catalog=0 must not consult the model catalog")
+		return nil, errors.New("must not be called")
+	}
+	project := roles.Table{Agents: map[roles.Role]map[flow.Difficulty]roles.Setting{roles.Implement: {flow.Hard: {Model: "sonnet", Effort: "low"}}}}
+	if err := roles.SaveProject(filepath.Join(root, ".stratus.json"), project); err != nil {
+		t.Fatal(err)
+	}
+
+	w := doRoles(s, http.MethodGet, "?catalog=0", "")
+
+	var out map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("code = %d body = %s err = %v", w.Code, w.Body.String(), err)
+	}
+	if len(out) != 1 || out["table"] == nil {
+		t.Fatalf("body keys = %v, want only table", out)
+	}
+	var table roles.Table
+	if err := json.Unmarshal(out["table"], &table); err != nil {
+		t.Fatal(err)
+	}
+	if got := table.For(roles.Implement, flow.Hard); got != (roles.Setting{Model: "sonnet", Effort: "low"}) {
+		t.Errorf("implement.hard = %+v, want the project cell", got)
+	}
+}
+
+func TestRolesGet_UnknownCatalogValue400(t *testing.T) {
+	s, _ := newRolesServer(t)
+	w := doRoles(s, http.MethodGet, "?catalog=1", "")
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "catalog must be 0") {
+		t.Errorf("code = %d body = %s, want 400 naming the allowed value", w.Code, w.Body.String())
+	}
+}
