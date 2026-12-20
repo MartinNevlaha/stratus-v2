@@ -28,6 +28,7 @@
     type SessionInfo,
     type TerminalInfo,
   } from '$lib/terminals'
+  import { contextLabel, contextLevel } from '$lib/meter'
 
   const SELECTED_KEY = 'stratus-terminal-selected'
   // Order of the launcher chips (not the Shift+Tab cycle).
@@ -40,6 +41,9 @@
   let menuMode = $state<PermissionMode>('default')
   // Whether the user pressed a mode chip since the menu opened; until then the lead's mode of the roles table is preselected.
   let modePicked = false
+  // Whether the lead cell of the roles table allows bypass; the server refuses a launch in that mode otherwise, so the chip is left out.
+  let leadAllowsBypass = $state(false)
+  const launchModes = $derived(CHIP_MODES.filter((m) => m !== 'bypassPermissions' || leadAllowsBypass))
   let preflight = $state<{ warnings: string[]; next_lead_name: string }>({ warnings: [], next_lead_name: '' })
   let launching = $state(false)
   let error = $state<string | null>(null)
@@ -164,7 +168,7 @@
     }
     // Keys already sent and not yet confirmed count as the mode the terminal is in.
     const from = pending[t.id]?.expected ?? currentMode(t)
-    const presses = shiftTabPresses(from, target)
+    const presses = shiftTabPresses(from, target, t.no_bypass === true)
     if (presses === null) {
       error = 'Tento režim sa nedá prepnúť klávesou.'
       return
@@ -179,8 +183,9 @@
 
   async function preselectLeadMode() {
     try {
-      const mode = (await getRoles()).table?.lead?.mode
-      const known = CHIP_MODES.find((m) => m === mode)
+      const lead = (await getRoles()).table?.lead
+      leadAllowsBypass = lead?.allow_bypass === true
+      const known = launchModes.find((m) => m === lead?.mode)
       if (known && !modePicked) menuMode = known
     } catch (e) {
       console.error('roles load failed:', e)
@@ -192,6 +197,7 @@
     if (!menuOpen) return
     menuMode = 'default'
     modePicked = false
+    leadAllowsBypass = false
     preselectLeadMode()
     error = null
     preflightError = null
@@ -265,6 +271,11 @@
           onclick={() => select(t.id)}
         >
           <span class="label" class:lead={t.kind === 'lead'}>{t.label}</span>
+          {#if t.session && contextLabel(t.session.context_tokens, t.session.context_size)}
+            <span class="ctx" class:ctx-warn={contextLevel(t.session.context_tokens) === 'warn'} title="Kontext relácie">
+              {contextLabel(t.session.context_tokens, t.session.context_size)}
+            </span>
+          {/if}
         </button>
         <!-- The badge is a button of its own, so it sits beside the tab button, not inside it. -->
         {#if t.kind === 'lead' || t.kind === 'coordinator'}
@@ -312,7 +323,7 @@
           {/if}
           <div class="menu-label" id="mode-label">Režim</div>
           <div class="chips" role="group" aria-labelledby="mode-label">
-            {#each CHIP_MODES as m}
+            {#each launchModes as m}
               <button
                 class="chip"
                 class:bypass={m === 'bypassPermissions'}
@@ -449,6 +460,8 @@
 
   .label { color: #c9d1d9; }
   .label.lead { color: #58a6ff; font-weight: 600; }
+  .ctx { margin-left: 6px; font-size: 11px; color: #8b949e; }
+  .ctx-warn { color: #d29922; font-weight: 600; }
 
   .tab > :global(.mode-badge) { margin-left: 5px; }
   .status { margin-left: 5px; flex: none; }

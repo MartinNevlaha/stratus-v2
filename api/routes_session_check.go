@@ -67,7 +67,8 @@ func (s *Server) handleSessionCheck(w http.ResponseWriter, r *http.Request) {
 	for _, se := range sessions {
 		out = append(out, checkSession(se, terminals, table))
 	}
-	json200(w, map[string]any{"sessions": out, "fast_mode_user": s.fastModeUser()})
+	json200(w, map[string]any{"sessions": out, "fast_mode_user": s.fastModeUser(),
+		"usage_unreadable": s.countUsageUnreadable(sessions)})
 }
 
 // checkSession compares one session with the setting of its role. A session without a live

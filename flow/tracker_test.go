@@ -1632,67 +1632,68 @@ func coordinatedFlow(t *testing.T, tr *Tracker, ledger string) *Flow {
 	return f
 }
 
-func TestNudge_OnlyWhileTasksOpen(t *testing.T) {
+func TestTrackerRemind_OnlyWhileTasksOpen(t *testing.T) {
 	tr, s, _, _ := newTestTracker(t)
 
 	noLedger := coordinatedFlow(t, tr, "")
-	if reason, ok, err := tr.Nudge(noLedger.ID); err != nil || ok || reason != "" {
-		t.Fatalf("no ledger: Nudge = %q %v %v, want no nudge", reason, ok, err)
+	if reason, ok, err := tr.Remind(noLedger.ID, "Koordinátorovi"); err != nil || ok || reason != "" {
+		t.Fatalf("no ledger: Remind = %q %v %v, want no reminder", reason, ok, err)
 	}
 
 	partial := coordinatedFlow(t, tr, "Task 1: complete (commits aaaaaaa..bbbbbbb)\nTask 2: complete (commits bbbbbbb..ccccccc)\n")
-	reason, ok, err := tr.Nudge(partial.ID)
+	reason, ok, err := tr.Remind(partial.ID, "Koordinátorovi")
 	want := "Realizácia ešte nie je hotová: chýbajú úlohy 3. Pokračuj podľa záznamu SDD. " +
-		"Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion."
+		"Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion. " +
+		"Ak ťa používateľ požiadal prestať, skonči bez ďalšej práce."
 	if err != nil || !ok || reason != want {
-		t.Fatalf("2 of 3 done: Nudge = %q %v %v, want %q", reason, ok, err, want)
+		t.Fatalf("2 of 3 done: Remind = %q %v %v, want %q", reason, ok, err, want)
 	}
 	st := storedFlow(t, s, partial.ID)
-	if st.Coordinator.Nudges != 1 || st.Coordinator.TerminalID != "term-1" {
-		t.Errorf("coordinator = %+v, want 1 nudge and the terminal kept", st.Coordinator)
+	if st.Reminders == nil || st.Reminders.Count != 1 || st.Coordinator.TerminalID != "term-1" {
+		t.Errorf("coordinator = %+v, want 1 reminder and the terminal kept", st.Coordinator)
 	}
 	if h := st.History[len(st.History)-1]; h.Change != "Pripomienka Koordinátorovi (1/3)" || h.By != "stratus" {
 		t.Errorf("last history = %+v", h)
 	}
 
 	open := coordinatedFlow(t, tr, "Task 2: complete (commits bbbbbbb..ccccccc)\n")
-	if reason, ok, _ := tr.Nudge(open.ID); !ok || !strings.Contains(reason, "chýbajú úlohy 1, 3.") {
-		t.Errorf("tasks 1 and 3 open: Nudge = %q %v, want them listed comma-separated", reason, ok)
+	if reason, ok, _ := tr.Remind(open.ID, "Koordinátorovi"); !ok || !strings.Contains(reason, "chýbajú úlohy 1, 3.") {
+		t.Errorf("tasks 1 and 3 open: Remind = %q %v, want them listed comma-separated", reason, ok)
 	}
 
 	all := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\nTask 2: complete (commits b..c)\nTask 3: complete (commits c..d)\n")
-	if reason, ok, err := tr.Nudge(all.ID); err != nil || ok || reason != "" {
-		t.Errorf("all complete: Nudge = %q %v %v, want no nudge", reason, ok, err)
+	if reason, ok, err := tr.Remind(all.ID, "Koordinátorovi"); err != nil || ok || reason != "" {
+		t.Errorf("all complete: Remind = %q %v %v, want no reminder", reason, ok, err)
 	}
 }
 
-func TestNudge_CapThree(t *testing.T) {
+func TestTrackerRemind_CapThree(t *testing.T) {
 	tr, s, _, _ := newTestTracker(t)
 	f := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
 	for n := 1; n <= 3; n++ {
-		if _, ok, err := tr.Nudge(f.ID); err != nil || !ok {
+		if _, ok, err := tr.Remind(f.ID, "Koordinátorovi"); err != nil || !ok {
 			t.Fatalf("nudge %d: ok=%v err=%v", n, ok, err)
 		}
 	}
-	if reason, ok, err := tr.Nudge(f.ID); err != nil || ok || reason != "" {
+	if reason, ok, err := tr.Remind(f.ID, "Koordinátorovi"); err != nil || ok || reason != "" {
 		t.Fatalf("4th nudge = %q %v %v, want none", reason, ok, err)
 	}
 	st := storedFlow(t, s, f.ID)
-	if st.Coordinator.Nudges != 3 || st.History[len(st.History)-1].Change != "Pripomienka Koordinátorovi (3/3)" {
-		t.Errorf("coordinator = %+v, last history %+v", st.Coordinator, st.History[len(st.History)-1])
+	if st.Reminders.Count != 3 || st.History[len(st.History)-1].Change != "Pripomienka Koordinátorovi (3/3)" {
+		t.Errorf("reminders = %+v, last history %+v", st.Reminders, st.History[len(st.History)-1])
 	}
 }
 
-func TestNudge_EndedFlowAndUnknown(t *testing.T) {
+func TestTrackerRemind_EndedFlowAndUnknown(t *testing.T) {
 	tr, _, _, _ := newTestTracker(t)
 	f := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
 	if _, err := tr.Close(f.ID); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, ok, err := tr.Nudge(f.ID); err != nil || ok {
-		t.Errorf("ended flow: ok=%v err=%v, want no nudge", ok, err)
+	if _, ok, err := tr.Remind(f.ID, "Koordinátorovi"); err != nil || ok {
+		t.Errorf("ended flow: ok=%v err=%v, want no reminder", ok, err)
 	}
-	if _, _, err := tr.Nudge("nope"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := tr.Remind("nope", "Koordinátorovi"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown flow: err = %v, want ErrNotFound", err)
 	}
 }
@@ -1759,37 +1760,37 @@ func ledgerOnDisk(t *testing.T, s *fakeStore, id, lines string) string {
 	return path
 }
 
-func TestNudge_ReadsTheLedgerAgain(t *testing.T) {
+func TestTrackerRemind_ReadsTheLedgerAgain(t *testing.T) {
 	tr, s, _, _ := newTestTracker(t)
 
 	done := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
 	ledgerOnDisk(t, s, done.ID, "Task 2: complete (commits b..c)\nTask 3: complete (commits c..d)\n")
-	if reason, ok, err := tr.Nudge(done.ID); err != nil || ok || reason != "" {
-		t.Errorf("ledger on disk is complete: Nudge = %q %v %v, want no nudge", reason, ok, err)
+	if reason, ok, err := tr.Remind(done.ID, "Koordinátorovi"); err != nil || ok || reason != "" {
+		t.Errorf("ledger on disk is complete: Remind = %q %v %v, want no reminder", reason, ok, err)
 	}
-	if st := storedFlow(t, s, done.ID); st.DoneTasks() != 3 || st.Coordinator.Nudges != 0 {
-		t.Errorf("stored: done %d, coordinator %+v, want the ledger read and no nudge counted", st.DoneTasks(), st.Coordinator)
+	if st := storedFlow(t, s, done.ID); st.DoneTasks() != 3 || st.Reminders != nil {
+		t.Errorf("stored: done %d, reminders %+v, want the ledger read and no reminder counted", st.DoneTasks(), st.Reminders)
 	}
 
 	partial := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
 	ledgerOnDisk(t, s, partial.ID, "Task 2: complete (commits b..c)\n")
-	reason, ok, err := tr.Nudge(partial.ID)
+	reason, ok, err := tr.Remind(partial.ID, "Koordinátorovi")
 	if err != nil || !ok || !strings.Contains(reason, "chýbajú úlohy 3.") {
-		t.Errorf("2 of 3 on disk: Nudge = %q %v %v, want a nudge naming task 3", reason, ok, err)
+		t.Errorf("2 of 3 on disk: Remind = %q %v %v, want a nudge naming task 3", reason, ok, err)
 	}
 }
 
-func TestNudge_GoneLedgerMeansNoNudge(t *testing.T) {
+func TestTrackerRemind_GoneLedgerMeansNoNudge(t *testing.T) {
 	tr, s, _, _ := newTestTracker(t)
 	f := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
 	if err := os.Remove(storedFlow(t, s, f.ID).LedgerPath); err != nil {
 		t.Fatal(err)
 	}
-	if reason, ok, err := tr.Nudge(f.ID); err != nil || ok || reason != "" {
-		t.Errorf("ledger removed: Nudge = %q %v %v, want no nudge", reason, ok, err)
+	if reason, ok, err := tr.Remind(f.ID, "Koordinátorovi"); err != nil || ok || reason != "" {
+		t.Errorf("ledger removed: Remind = %q %v %v, want no reminder", reason, ok, err)
 	}
-	if st := storedFlow(t, s, f.ID); st.Coordinator.Nudges != 0 {
-		t.Errorf("nudges = %d, want 0", st.Coordinator.Nudges)
+	if st := storedFlow(t, s, f.ID); st.Reminders != nil {
+		t.Errorf("reminders = %+v, want none", st.Reminders)
 	}
 }
 
@@ -1810,5 +1811,264 @@ func TestTrackerStart_PreFlowStepStartsWhenItsSkillRan(t *testing.T) {
 
 	if got := stepOf(f, Clarify).StartedAt; got != "2026-12-18T09:41:09Z" {
 		t.Errorf("clarify started %s, want 2026-12-18T09:41:09Z when brainstorming ran", got)
+	}
+}
+
+func TestHandOverLead_MovesTheLeadAndKeepsTheApproval(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := coordinatedFlow(t, tr, "")
+	if _, err := tr.Approve(f.ID, "súhlasím"); err != nil {
+		t.Fatal(err)
+	}
+	before := storedFlow(t, s, f.ID)
+	n := notified.Load()
+
+	got, err := tr.HandOverLead(f.ID, "s2", "/t/s2.jsonl")
+	if err != nil {
+		t.Fatalf("HandOverLead: %v", err)
+	}
+	st := storedFlow(t, s, f.ID)
+	if got.LeadSession != "s2" || st.LeadSession != "s2" || st.LeadTranscript != "/t/s2.jsonl" {
+		t.Errorf("lead = %q, transcript = %q; want s2 and /t/s2.jsonl", st.LeadSession, st.LeadTranscript)
+	}
+	if !slicesContain(st.Sessions, "s1") || !slicesContain(st.Sessions, "s2") || !s.attached(f.ID, "s2") {
+		t.Errorf("sessions = %v (store attached s2: %v), want s1 and s2", st.Sessions, s.attached(f.ID, "s2"))
+	}
+	if st.Approval == nil || *st.Approval != *before.Approval {
+		t.Errorf("approval = %+v, want %+v kept", st.Approval, before.Approval)
+	}
+	if last := st.History[len(st.History)-1]; last.By != "stratus" || last.Change != "Vedenie pokračuje v novej relácii." {
+		t.Errorf("last history = %+v", last)
+	}
+	if running, err := tr.RunningForSession("s2"); err != nil || running == nil || running.ID != f.ID {
+		t.Errorf("RunningForSession(s2) = %+v, %v; want the flow", running, err)
+	}
+	if notified.Load() == n {
+		t.Error("the change was not announced")
+	}
+}
+
+func TestHandOverLead_SameSessionChangesNothing(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := mustStart(t, tr, "Rovnaká relácia", "s1", "plan", "implement")
+	if _, err := tr.HandOverLead(f.ID, "s2", "/t/s2.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	before := storedFlow(t, s, f.ID)
+	saves, n := s.saveCount(), notified.Load()
+
+	got, err := tr.HandOverLead(f.ID, "s2", "/t/other.jsonl")
+	if err != nil || got.LeadSession != "s2" {
+		t.Fatalf("HandOverLead again = %+v, %v", got, err)
+	}
+	st := storedFlow(t, s, f.ID)
+	if st.UpdatedAt != before.UpdatedAt || len(st.History) != len(before.History) || st.LeadTranscript != "/t/s2.jsonl" {
+		t.Errorf("second hand-over changed the flow: %+v -> %+v", before, st)
+	}
+	if s.saveCount() != saves || notified.Load() != n {
+		t.Errorf("saves %d -> %d, notified %d -> %d; want no change", saves, s.saveCount(), n, notified.Load())
+	}
+}
+
+func TestHandOverLead_EndedFlowIsAnError(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Skončený", "s1", "plan", "implement")
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.HandOverLead(f.ID, "s2", ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("ended flow: err = %v, want ErrInvalid", err)
+	}
+	if _, err := tr.HandOverLead("nope", "s2", ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown flow: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestNoteLead_SavesOnlyOnChange(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := mustStart(t, tr, "Záložka", "s1", "plan", "implement")
+	histLen := len(storedFlow(t, s, f.ID).History)
+
+	if _, err := tr.NoteLead(f.ID, "t1", "/t/s1.jsonl"); err != nil {
+		t.Fatalf("NoteLead: %v", err)
+	}
+	st := storedFlow(t, s, f.ID)
+	if st.LeadTerminal != "t1" || st.LeadTranscript != "/t/s1.jsonl" || len(st.History) != histLen {
+		t.Fatalf("flow = terminal %q, transcript %q, history %d; want t1, the path and no new history", st.LeadTerminal, st.LeadTranscript, len(st.History))
+	}
+	saves, n, updated := s.saveCount(), notified.Load(), st.UpdatedAt
+
+	if _, err := tr.NoteLead(f.ID, "t1", "/t/s1.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	if s.saveCount() != saves || notified.Load() != n || storedFlow(t, s, f.ID).UpdatedAt != updated {
+		t.Error("the same values saved again")
+	}
+	// Empty values keep what is stored.
+	if _, err := tr.NoteLead(f.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if st := storedFlow(t, s, f.ID); st.LeadTerminal != "t1" || st.LeadTranscript != "/t/s1.jsonl" || s.saveCount() != saves {
+		t.Errorf("empty values changed the flow: %+v", st)
+	}
+	// A new transcript replaces the old one.
+	if _, err := tr.NoteLead(f.ID, "", "/t/s1b.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	if st := storedFlow(t, s, f.ID); st.LeadTerminal != "t1" || st.LeadTranscript != "/t/s1b.jsonl" {
+		t.Errorf("flow = %+v, want the new transcript and the same tab", st)
+	}
+}
+
+func TestRunningLedFrom_FindsTheRunningFlowOfTheTab(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	old := mustStart(t, tr, "Starý", "s1", "plan", "implement")
+	if _, err := tr.NoteLead(old.ID, "t1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Close(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tr.RunningLedFrom("t1"); got != nil || err != nil {
+		t.Fatalf("ended flow counted: %+v, %v", got, err)
+	}
+	if got, err := tr.RunningLedFrom(""); got != nil || err != nil {
+		t.Fatalf("empty tab matched: %+v, %v", got, err)
+	}
+	a := mustStart(t, tr, "Prvý", "s2", "plan", "implement")
+	b := mustStart(t, tr, "Druhý", "s3", "plan", "implement")
+	for _, id := range []string{a.ID, b.ID} {
+		if _, err := tr.NoteLead(id, "t1", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := tr.RunningLedFrom("t1")
+	if err != nil || got == nil || got.ID != b.ID {
+		t.Fatalf("RunningLedFrom(t1) = %+v, %v; want the newest, %s", got, err, b.ID)
+	}
+	if got, err := tr.RunningLedFrom("t9"); got != nil || err != nil {
+		t.Errorf("other tab: %+v, %v; want nil", got, err)
+	}
+}
+
+func slicesContain(ss []string, s string) bool {
+	for _, x := range ss {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTrackerSetRemindersOff_TogglesAndKeepsTheCount(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\n")
+	if _, _, err := tr.Remind(f.ID, "Vedeniu"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := tr.SetRemindersOff(f.ID, true)
+	if err != nil || got.Reminders == nil || !got.Reminders.Off || got.Reminders.Count != 1 {
+		t.Fatalf("SetRemindersOff(true) = %+v %v, want off with the count kept", got.Reminders, err)
+	}
+	if _, ok, _ := tr.Remind(f.ID, "Vedeniu"); ok {
+		t.Error("a reminder went out while reminders are off")
+	}
+	if _, err := tr.SetRemindersOff(f.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	st := storedFlow(t, s, f.ID)
+	if h := st.History[len(st.History)-1]; h.Change != "Pripomienky zapnuté." || h.By != "user" {
+		t.Errorf("last history = %+v", h)
+	}
+	if _, ok, _ := tr.Remind(f.ID, "Vedeniu"); !ok {
+		t.Error("no reminder after switching them back on")
+	}
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.SetRemindersOff(f.ID, true); !errors.Is(err, ErrConflict) {
+		t.Errorf("ended flow: err = %v, want ErrConflict", err)
+	}
+	if _, err := tr.SetRemindersOff("nope", true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown flow: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestTrackerRecordVerify_SavesAndRejectsEndedFlow(t *testing.T) {
+	tr, s, _, _ := newTestTracker(t)
+	f := coordinatedFlow(t, tr, "Task 1: complete (commits a..b)\nTask 2: complete (commits b..c)\nTask 3: complete (commits c..d)\n")
+	got, err := tr.RecordVerify(f.ID, false, "boom")
+	if err != nil || got.Verify == nil || got.Verify.Failures != 1 {
+		t.Fatalf("RecordVerify = %+v, %v; want one failure", got, err)
+	}
+	if st := storedFlow(t, s, f.ID); st.Verify == nil || st.Verify.Tail != "boom" {
+		t.Errorf("stored verify = %+v, want the tail saved", st.Verify)
+	}
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := tr.RecordVerify(f.ID, true, ""); !errors.Is(err, ErrConflict) {
+		t.Errorf("RecordVerify on an ended flow: err = %v, want ErrConflict", err)
+	}
+	if _, err := tr.RecordVerify("nope", true, ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("RecordVerify on an unknown flow: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSetSuggestion_KeepsAnExistingOne(t *testing.T) {
+	tr, store, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Add search", "s1", "plan")
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	first := Suggestion{Kind: "claude_md", Text: "first", Why: "w", Status: "open"}
+	got, err := tr.SetSuggestion(f.ID, first)
+	if err != nil || got.Suggestion == nil || *got.Suggestion != first {
+		t.Fatalf("SetSuggestion = %+v, %v", got, err)
+	}
+	got, err = tr.SetSuggestion(f.ID, Suggestion{Kind: "rule", Text: "second", Status: "open"})
+	if err != nil || *got.Suggestion != first {
+		t.Errorf("second SetSuggestion = %+v, %v; want the first kept", got.Suggestion, err)
+	}
+	if s := storedFlow(t, store, f.ID).Suggestion; s == nil || s.Text != "first" {
+		t.Errorf("stored suggestion = %+v", s)
+	}
+}
+
+func TestSetSuggestion_RejectsInvalidInput(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Add search", "s1", "plan")
+	for name, s := range map[string]Suggestion{
+		"kind":   {Kind: "poem", Text: "x", Status: "open"},
+		"status": {Kind: "rule", Text: "x", Status: "added"},
+		"text":   {Kind: "rule", Text: " ", Status: "open"},
+	} {
+		if _, err := tr.SetSuggestion(f.ID, s); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+	if _, err := tr.SetSuggestion("nope", Suggestion{Kind: "rule", Text: "x", Status: "open"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown flow: err = %v", err)
+	}
+}
+
+func TestResolveSuggestion_OnlyFromOpen(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Add search", "s1", "plan")
+	if _, err := tr.ResolveSuggestion(f.ID, "dismissed"); !errors.Is(err, ErrConflict) {
+		t.Errorf("no suggestion: err = %v, want ErrConflict", err)
+	}
+	if _, err := tr.SetSuggestion(f.ID, Suggestion{Kind: "rule", Text: "x", Status: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.ResolveSuggestion(f.ID, "open"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("status open: err = %v, want ErrInvalid", err)
+	}
+	got, err := tr.ResolveSuggestion(f.ID, "added")
+	if err != nil || got.Suggestion.Status != "added" {
+		t.Fatalf("Resolve = %+v, %v", got, err)
+	}
+	if _, err := tr.ResolveSuggestion(f.ID, "dismissed"); !errors.Is(err, ErrConflict) {
+		t.Errorf("second resolve: err = %v, want ErrConflict", err)
 	}
 }

@@ -202,7 +202,51 @@ export interface FlowCoordinator {
   session_id?: string
   started_at?: string
   error?: string
-  nudges?: number
+}
+
+// The reminders a session gets when it stops with plan tasks left: how many went out since the
+// last progress (of 3) and whether the user switched them off.
+export interface FlowReminders {
+  count?: number
+  done?: number
+  off?: boolean
+}
+
+// The verification run when all plan tasks are done: `failures` counts the failing runs in a row
+// (of 3) and `tail` is the end of the last failing run's output.
+export interface FlowVerify {
+  status: 'passed' | 'failed'
+  failures?: number
+  at?: string
+  tail?: string
+}
+
+// GET/PUT /config/verify: the command run when the plan's tasks are done; an empty one switches
+// the verification off and a limit of 0 means the default of 300 seconds.
+export interface VerifyConfig {
+  command: string
+  timeout_seconds: number
+}
+
+// GET /flows/{id}/lead: the flow's Vedenie. `transcript` is `unknown` when the flow does not
+// know the path, `missing` when Claude Code has deleted the file. `context_tokens` is the context
+// size the session last reported, 0 when it never did.
+export interface FlowLead {
+  session_id: string
+  running: boolean
+  terminal_id: string
+  label: string
+  transcript: 'ok' | 'missing' | 'unknown'
+  context_tokens: number
+}
+
+// The one lesson proposed when a flow ends: `kind` says where it fits best and `status` whether
+// the user has added it to CLAUDE.md or dismissed it.
+export interface FlowSuggestion {
+  kind: 'claude_md' | 'rule' | 'hook'
+  text: string
+  why: string
+  status: 'open' | 'added' | 'dismissed'
 }
 
 export interface Flow {
@@ -224,6 +268,9 @@ export interface Flow {
   worktree?: string
   approval?: FlowApproval
   coordinator?: FlowCoordinator
+  reminders?: FlowReminders
+  verify?: FlowVerify
+  suggestion?: FlowSuggestion
   tasks: FlowTask[]
   rulings: string[]
   warnings: string[]
@@ -540,6 +587,7 @@ export interface RoleSetting {
   model: string
   effort: string
   mode?: string // permission mode a session starts in; only on lead and coordinator
+  allow_bypass?: boolean // the session may switch to the bypass mode; only on lead and coordinator
 }
 
 // One layer of the table (global, project) or the effective table; a layer may fill only some cells.
@@ -576,6 +624,29 @@ export interface ClaudeSession {
   model: string
   tokens_in: number
   tokens_out: number
+  // The context size and cost Claude Code's status line last reported; 0 until it does.
+  context_tokens: number
+  context_size: number
+  cost_usd: number
+}
+
+// GET /api/claude-sessions: a cost warning. `scope` is `account` for the subscription's window,
+// which is the same in every project.
+export interface SessionAlert {
+  id: string
+  kind: 'session_cost' | 'flow_cost' | 'five_hour'
+  scope: 'project' | 'account'
+  text: string
+  session_id?: string
+  terminal_id?: string
+  flow_id?: string
+}
+
+// GET/PUT /config/cost: the thresholds of the cost alerts; 0 switches an alert off.
+export interface CostConfig {
+  session_usd: number
+  flow_usd: number
+  five_hour_percent: number
 }
 
 // GET /api/sessions/check: a session compared with the roles table
@@ -599,6 +670,23 @@ export interface SessionCheck {
 export interface SessionsCheckResponse {
   sessions: SessionCheck[]
   fast_mode_user: boolean
+  // Sessions whose transcript has assistant lines but yielded no tokens: the format may have changed.
+  usage_unreadable: number
+}
+
+// GET /api/memory/auto: the project's Claude Code auto memory against what a session loads
+export interface AutoMemoryTopic {
+  name: string
+  bytes: number
+  modified: string
+}
+
+export interface AutoMemory {
+  dir: string
+  exists: boolean
+  limits: { lines: number; bytes: number }
+  index: { lines: number; bytes: number; longest_line: number; longest_line_number: number; over: boolean }
+  topics: AutoMemoryTopic[]
 }
 
 // GET /api/usage: token usage of the last days
@@ -619,6 +707,7 @@ export interface SessionUsage {
   flow_id: string
   tokens_in: number
   tokens_out: number
+  cost_usd: number
 }
 
 // PlanWindow is one subscription limit window: percent used (0–100) and reset time in Unix seconds.
@@ -637,4 +726,11 @@ export interface PlanUsage {
 export interface UsageResponse {
   agents: AgentUsage[]
   sessions: SessionUsage[]
+}
+
+// ToolUsageResponse is GET /api/usage/tools: calls of each Stratus MCP tool and memory events.
+export interface ToolUsageResponse {
+  days: number
+  tools: { tool: string; calls: number }[]
+  events: { actor: string; type: string; count: number }[]
 }

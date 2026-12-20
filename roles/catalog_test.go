@@ -210,7 +210,7 @@ cat "`+fixture+`"
 func TestValidate_ModeOnlyOnSessionRoles(t *testing.T) {
 	catalog := StaticCatalog()
 	for _, mode := range Modes {
-		ok := Table{Lead: &Setting{Model: "opus", Mode: mode}, Coordinator: &Setting{Model: "opus", Mode: mode}}
+		ok := Table{Lead: &Setting{Model: "opus", Mode: mode, AllowBypass: true}, Coordinator: &Setting{Model: "opus", Mode: mode, AllowBypass: true}}
 		if err := Validate(ok, catalog); err != nil {
 			t.Errorf("mode %q on lead and coordinator: %v", mode, err)
 		}
@@ -227,5 +227,38 @@ func TestValidate_ModeOnlyOnSessionRoles(t *testing.T) {
 	onCell := Table{Agents: map[Role]map[flow.Difficulty]Setting{Implement: {flow.Hard: {Model: "opus", Effort: "low", Mode: "plan"}}}}
 	if err := Validate(onCell, catalog); err == nil || !strings.Contains(err.Error(), "implement.hard") {
 		t.Errorf("Validate mode on a role cell = %v, want an error naming implement.hard", err)
+	}
+}
+
+func TestValidate_AllowBypassOnlyOnSessionCells(t *testing.T) {
+	catalog := StaticCatalog()
+	ok := Table{Lead: &Setting{Model: "opus", AllowBypass: true}, Coordinator: &Setting{Model: "opus", AllowBypass: true}}
+	if err := Validate(ok, catalog); err != nil {
+		t.Errorf("allow_bypass on lead and coordinator: %v", err)
+	}
+	onCell := Table{Agents: map[Role]map[flow.Difficulty]Setting{Implement: {flow.Hard: {Model: "opus", Effort: "low", AllowBypass: true}}}}
+	want := "implement.hard: allow_bypass is only for lead and coordinator"
+	if err := Validate(onCell, catalog); err == nil || err.Error() != want {
+		t.Errorf("Validate allow_bypass on a role cell = %v, want %q", err, want)
+	}
+}
+
+func TestValidate_BypassModeNeedsAllowBypass(t *testing.T) {
+	catalog := StaticCatalog()
+	for _, tc := range []struct {
+		name string
+		t    Table
+		want string
+	}{
+		{"lead", Table{Lead: &Setting{Model: "opus", Mode: "bypassPermissions"}}, "lead: mode bypassPermissions needs allow_bypass"},
+		{"coordinator", Table{Coordinator: &Setting{Model: "opus", Mode: "bypassPermissions"}}, "coordinator: mode bypassPermissions needs allow_bypass"},
+	} {
+		if err := Validate(tc.t, catalog); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: Validate = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	allowed := Table{Lead: &Setting{Model: "opus", Mode: "bypassPermissions", AllowBypass: true}}
+	if err := Validate(allowed, catalog); err != nil {
+		t.Errorf("bypass mode with allow_bypass: %v", err)
 	}
 }

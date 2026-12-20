@@ -56,6 +56,10 @@ func (d *DB) migrate() error {
 	if _, err := d.sql.Exec(schema); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
+	// The schema created wiki_state; move the rows of the old table into it.
+	if err := d.migrateGuardianBaselines(); err != nil {
+		return fmt.Errorf("migrate guardian_baselines: %w", err)
+	}
 	// Add columns that may be missing on existing databases.
 	// SQLite doesn't support ADD COLUMN IF NOT EXISTS, so we ignore
 	// "duplicate column" errors from ALTER TABLE.
@@ -225,6 +229,14 @@ SELECT id, title, content, doc_type FROM docs;
 	// the effort level Claude Code reports (effort.level) for a session's main thread and an agent
 	`ALTER TABLE claude_sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workflow_agents ADD COLUMN reported_effort TEXT NOT NULL DEFAULT ''`,
+	// the context size and cost the status line reports for a session, kept in session_usage when it ends
+	`ALTER TABLE claude_sessions ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE claude_sessions ADD COLUMN context_size INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE claude_sessions ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0`,
+	`ALTER TABLE session_usage ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE session_usage ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0`,
+	// the must_fix and should_fix lines of a review agent's verdict (a JSON array), read when its flow ends
+	`ALTER TABLE workflow_agents ADD COLUMN findings TEXT NOT NULL DEFAULT '[]'`,
 }
 
 func isMigrationError(err error) bool {

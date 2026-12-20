@@ -131,9 +131,8 @@ DROP TABLE IF EXISTS shared_tasks;
 -- The removed Guardian monitor stored its alerts here.
 DROP TABLE IF EXISTS guardian_alerts;
 
--- Key/value baselines (e.g. the wiki's wiki_last_head_sha). The table
--- keeps the name the removed Guardian gave it so existing databases keep their rows.
-CREATE TABLE IF NOT EXISTS guardian_baselines (
+-- Key/value state of the wiki (e.g. wiki_last_head_sha).
+CREATE TABLE IF NOT EXISTS wiki_state (
     key        TEXT PRIMARY KEY,
     value      TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -321,7 +320,8 @@ CREATE TABLE IF NOT EXISTS workflow_agents (
     model           TEXT NOT NULL DEFAULT '',
     effort          TEXT NOT NULL DEFAULT '',
     tool_use_id     TEXT NOT NULL DEFAULT '',
-    reported_effort TEXT NOT NULL DEFAULT ''
+    reported_effort TEXT NOT NULL DEFAULT '',
+    findings        TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS idx_workflow_agents_workflow ON workflow_agents(workflow_id);
@@ -387,7 +387,10 @@ CREATE TABLE IF NOT EXISTS claude_sessions (
     overrides       TEXT NOT NULL DEFAULT '',
     tokens_in       INTEGER NOT NULL DEFAULT 0,
     tokens_out      INTEGER NOT NULL DEFAULT 0,
-    effort          TEXT NOT NULL DEFAULT ''
+    effort          TEXT NOT NULL DEFAULT '',
+    context_tokens  INTEGER NOT NULL DEFAULT 0,
+    context_size    INTEGER NOT NULL DEFAULT 0,
+    cost_usd        REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_claude_sessions_terminal ON claude_sessions(terminal_id);
 
@@ -399,9 +402,19 @@ CREATE TABLE IF NOT EXISTS session_usage (
     flow_id    TEXT NOT NULL DEFAULT '',
     tokens_in  INTEGER NOT NULL DEFAULT 0,
     tokens_out INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    context_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd   REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_session_usage_updated ON session_usage(updated_at);
+
+-- Calls of Stratus's own MCP tools per UTC day, counted from the hook tool events.
+CREATE TABLE IF NOT EXISTS tool_calls (
+    day   TEXT NOT NULL,
+    tool  TEXT NOT NULL,
+    calls INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, tool)
+);
 
 CREATE TABLE IF NOT EXISTS flows (
     id           TEXT PRIMARY KEY,

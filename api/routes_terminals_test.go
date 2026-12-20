@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -31,6 +32,30 @@ type fakeTerminals struct {
 	created   []terminal.CreateOptions
 	createdID []string
 	closed    []string
+
+	// writeMu guards writes: a handler writes from its own goroutine. onWrite, when set, runs
+	// after each write with the number of writes so far and the data.
+	writeMu sync.Mutex
+	writes  []string
+	onWrite func(n int, data string)
+}
+
+func (f *fakeTerminals) Write(id string, data []byte) error {
+	f.writeMu.Lock()
+	f.writes = append(f.writes, string(data))
+	n, hook := len(f.writes), f.onWrite
+	f.writeMu.Unlock()
+	if hook != nil {
+		hook(n, string(data))
+	}
+	return nil
+}
+
+// written returns the data written to terminals so far, in order.
+func (f *fakeTerminals) written() []string {
+	f.writeMu.Lock()
+	defer f.writeMu.Unlock()
+	return slices.Clone(f.writes)
 }
 
 func (f *fakeTerminals) CreateWith(id string, opts terminal.CreateOptions) (*terminal.Session, error) {
@@ -72,6 +97,7 @@ func newTerminalsServer(t *testing.T, root string) (*Server, *fakeTerminals) {
 	s := &Server{
 		db: setupTestDB(t), hub: NewHub(), terminals: fake, projectRoot: root, cfg: &cfg,
 		lookClaude: func() (string, error) { return "/fake/claude", nil },
+		now:        func() time.Time { return time.Date(2026, 12, 20, 14, 5, 0, 0, time.Local) },
 	}
 	return s, fake
 }
@@ -107,11 +133,143 @@ func drainHub(ch chan Message) []Message {
 }
 
 func TestLeadCommand_VedenieModelEffortModeAndRemoteControl(t *testing.T) {
-	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop", "plan", roles.Setting{Model: "opus", Effort: "high"})
+	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop · 20.12. 14:05", "plan", roles.Setting{Model: "opus", Effort: "high"})
 	want := []string{"/u/.local/bin/claude", "--model", "opus", "--effort", "high", "--permission-mode", "plan",
-		"--allow-dangerously-skip-permissions", "--remote-control", "Vedenie · shop", "--name", "Vedenie · shop"}
+		"--remote-control", "Vedenie · shop · 20.12. 14:05", "--name", "Vedenie · shop · 20.12. 14:05"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("leadCommand = %q, want %q", got, want)
+	}
+}
+
+func TestLeadCommand_NoBypassFlagByDefault(t *testing.T) {
+	got := leadCommand("/c", "rc", "default", roles.Setting{Model: "opus", Effort: "high"})
+	if slices.Contains(got, "--allow-dangerously-skip-permissions") {
+		t.Errorf("leadCommand = %q, want no --allow-dangerously-skip-permissions", got)
+	}
+}
+
+func TestLeadCommand_BypassFlagWhenAllowed(t *testing.T) {
+	got := leadCommand("/c", "rc", "default", roles.Setting{Model: "opus", Effort: "high", AllowBypass: true})
+	want := []string{"/c", "--model", "opus", "--effort", "high", "--permission-mode", "default",
+		"--allow-dangerously-skip-permissions", "--remote-control", "rc", "--name", "rc"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("leadCommand = %q, want %q", got, want)
+	}
+}
+
+// saveLeadCell stores the lead cell in the project's .stratus.json.
+func saveLeadCell(t *testing.T, root string, lead roles.Setting) {
+	t.Helper()
+	if err := roles.SaveProject(filepath.Join(root, ".stratus.json"), roles.Table{Lead: &lead}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHandleCreateTerminal_BypassModeNeedsAllowBypass(t *testing.T) {
+	s, fake := newTerminalsServer(t, t.TempDir())
+	w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"bypassPermissions"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d body = %s, want 400", w.Code, w.Body.String())
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Režim bez povolení treba najprv povoliť v tabuľke rolí (Tím → Vedenie)."; body.Error != want {
+		t.Errorf("error = %q, want %q", body.Error, want)
+	}
+	if len(fake.created) != 0 {
+		t.Errorf("created %d terminals, want none", len(fake.created))
+	}
+}
+
+func TestHandleCreateTerminal_BypassModeWithAllowBypassStarts(t *testing.T) {
+	root := t.TempDir()
+	s, fake := newTerminalsServer(t, root)
+	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", AllowBypass: true})
+	if w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"bypassPermissions"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	cmd := fake.created[0].Command
+	if i := slices.Index(cmd, "--permission-mode"); i < 0 || cmd[i+1] != "bypassPermissions" || !slices.Contains(cmd, "--allow-dangerously-skip-permissions") {
+		t.Errorf("command = %q, want --permission-mode bypassPermissions and the allow flag", cmd)
+	}
+}
+
+func TestHandleCreateTerminal_StoresNoBypass(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		root := t.TempDir()
+		s, fake := newTerminalsServer(t, root)
+		saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", AllowBypass: allow})
+		if w := doCreateTerminal(s, `{"kind":"lead"}`); w.Code != http.StatusCreated {
+			t.Fatalf("allow %v: code = %d body = %s", allow, w.Code, w.Body.String())
+		}
+		o := fake.created[0]
+		if o.NoBypass == allow {
+			t.Errorf("allow_bypass %v: NoBypass = %v, want %v", allow, o.NoBypass, !allow)
+		}
+		if got := slices.Contains(o.Command, "--allow-dangerously-skip-permissions"); got != allow {
+			t.Errorf("allow_bypass %v: command has the allow flag = %v", allow, got)
+		}
+	}
+}
+
+func TestLeadOptions_StoredBypassWithoutAllowFallsBack(t *testing.T) {
+	root := t.TempDir()
+	s, _ := newTerminalsServer(t, root)
+	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", Mode: "bypassPermissions"})
+
+	opts, warnings, err := s.leadOptions("/fake/claude", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.PermissionMode != "default" {
+		t.Errorf("PermissionMode = %q, want default", opts.PermissionMode)
+	}
+	if i := slices.Index(opts.Command, "--permission-mode"); i < 0 || opts.Command[i+1] != "default" ||
+		slices.Contains(opts.Command, "--allow-dangerously-skip-permissions") || !opts.NoBypass {
+		t.Errorf("command = %q, NoBypass = %v, want default without the allow flag", opts.Command, opts.NoBypass)
+	}
+	want := "Režim bez povolení nie je v tabuľke rolí povolený, Vedenie beží v režime default."
+	if !slices.Contains(warnings, want) {
+		t.Errorf("warnings = %q, want %q", warnings, want)
+	}
+}
+
+func TestLeadOptions_InheritedBypassModeWithoutOwnAllowFallsBack(t *testing.T) {
+	root := t.TempDir()
+	s, _ := newTerminalsServer(t, root)
+	global := roles.Table{Lead: &roles.Setting{Model: "sonnet", Effort: "low", Mode: "bypassPermissions", AllowBypass: true}}
+	if err := roles.SaveGlobal(roles.GlobalPath(), global); err != nil {
+		t.Fatal(err)
+	}
+	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high"})
+
+	opts, warnings, err := s.leadOptions("/fake/claude", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Režim bez povolení nie je v tabuľke rolí povolený, Vedenie beží v režime default."
+	if opts.PermissionMode != "default" || !opts.NoBypass || !slices.Contains(warnings, want) ||
+		slices.Contains(opts.Command, "--allow-dangerously-skip-permissions") {
+		t.Errorf("mode = %q, NoBypass = %v, warnings = %q, command = %q, want default with the warning and no allow flag",
+			opts.PermissionMode, opts.NoBypass, warnings, opts.Command)
+	}
+}
+
+func TestLeadOptions_StoredBypassWithAllowKeepsTheMode(t *testing.T) {
+	root := t.TempDir()
+	s, _ := newTerminalsServer(t, root)
+	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", Mode: "bypassPermissions", AllowBypass: true})
+
+	opts, warnings, err := s.leadOptions("/fake/claude", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.PermissionMode != "bypassPermissions" || opts.NoBypass || len(warnings) != 0 {
+		t.Errorf("mode = %q, NoBypass = %v, warnings = %q, want bypass kept without a warning", opts.PermissionMode, opts.NoBypass, warnings)
 	}
 }
 
@@ -338,7 +496,7 @@ func TestHandleCreateTerminal_LeadPassesCommandUnsetAndMeta(t *testing.T) {
 	if opts.Kind != terminal.KindLead || opts.Label != "Vedenie" || opts.PermissionMode != "plan" {
 		t.Errorf("opts = %+v", opts)
 	}
-	if len(opts.Command) == 0 || opts.Command[0] != "/fake/claude" || !slices.Contains(opts.Command, "Vedenie · shop") {
+	if len(opts.Command) == 0 || opts.Command[0] != "/fake/claude" || !slices.Contains(opts.Command, "Vedenie · shop · 20.12. 14:05") {
 		t.Errorf("Command = %q", opts.Command)
 	}
 	if !slices.Contains(opts.Unset, "ANTHROPIC_API_KEY") {
@@ -368,6 +526,32 @@ func TestHandleCreateTerminal_LeadPassesCommandUnsetAndMeta(t *testing.T) {
 	}
 }
 
+func TestLeadName_HasLabelProjectAndStartTime(t *testing.T) {
+	s, _ := newTerminalsServer(t, "/p/shop")
+	got := s.leadName("Vedenie 2", time.Date(2026, 12, 20, 14, 5, 0, 0, time.Local))
+	if want := "Vedenie 2 · shop · 20.12. 14:05"; got != want {
+		t.Errorf("leadName = %q, want %q", got, want)
+	}
+}
+
+func TestHandleCreateTerminal_LeadStoresItsSessionName(t *testing.T) {
+	s, fake := newTerminalsServer(t, "/p/shop")
+	if w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"plan"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	opts := fake.created[0]
+	const want = "Vedenie · shop · 20.12. 14:05"
+	if opts.SessionName != want {
+		t.Errorf("SessionName = %q, want %q", opts.SessionName, want)
+	}
+	for _, flag := range []string{"--name", "--remote-control"} {
+		i := slices.Index(opts.Command, flag)
+		if i < 0 || i+1 >= len(opts.Command) || opts.Command[i+1] != want {
+			t.Errorf("%s is not followed by %q in %q", flag, want, opts.Command)
+		}
+	}
+}
+
 func TestHandleCreateTerminal_SecondLeadGetsNextLabel(t *testing.T) {
 	s, fake := newTerminalsServer(t, "/p/shop")
 	doCreateTerminal(s, `{"kind":"lead","permission_mode":"default"}`)
@@ -375,7 +559,7 @@ func TestHandleCreateTerminal_SecondLeadGetsNextLabel(t *testing.T) {
 	if len(fake.created) != 2 || fake.created[1].Label != "Vedenie 2" {
 		t.Fatalf("created = %+v", fake.created)
 	}
-	if !slices.Contains(fake.created[1].Command, "Vedenie 2 · shop") {
+	if !slices.Contains(fake.created[1].Command, "Vedenie 2 · shop · 20.12. 14:05") {
 		t.Errorf("Command = %q", fake.created[1].Command)
 	}
 }
@@ -493,7 +677,7 @@ func TestHandleTerminalPreflight_NamesNextLeadAndWarnings(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.NextLeadName != "Vedenie 2 · shop" {
+	if out.NextLeadName != "Vedenie 2 · shop · 20.12. 14:05" {
 		t.Errorf("next_lead_name = %q", out.NextLeadName)
 	}
 	want := "Z prostredia relácie sa vynechá ANTHROPIC_AUTH_TOKEN, lebo Remote Control s ním nefunguje."

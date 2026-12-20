@@ -2,6 +2,7 @@ package db
 
 import (
 	"reflect"
+	"sort"
 	"testing"
 	"time"
 )
@@ -88,6 +89,34 @@ func TestWorkflowAgent_StopSetsVerdictAndEnd(t *testing.T) {
 	}
 }
 
+func TestFlowFindings_CollectsTheFindingsOfAFlowsAgents(t *testing.T) {
+	d := openTestDB(t)
+	for _, id := range []string{"a1", "a2", "a3"} {
+		wf := "wf-1"
+		if id == "a3" {
+			wf = "wf-other"
+		}
+		if err := d.StartWorkflowAgent(WorkflowAgent{ID: id, WorkflowID: wf, AgentType: "kontrola"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = d.StopWorkflowAgent("a1", "done", ReviewVerdict{Verdict: "FAIL", Findings: []string{"[must_fix] a", "[should_fix] b"}})
+	_ = d.StopWorkflowAgent("a2", "done", ReviewVerdict{Verdict: "PASS", Findings: []string{"[should_fix] c"}})
+	_ = d.StopWorkflowAgent("a3", "done", ReviewVerdict{Verdict: "FAIL", Findings: []string{"[must_fix] foreign"}})
+
+	got, err := d.FlowFindings("wf-1")
+	if err != nil {
+		t.Fatalf("FlowFindings: %v", err)
+	}
+	sort.Strings(got)
+	if want := []string{"[must_fix] a", "[should_fix] b", "[should_fix] c"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+	if got, err = d.FlowFindings("none"); err != nil || len(got) != 0 {
+		t.Errorf("unknown flow: %q, %v", got, err)
+	}
+}
+
 func TestWorkflowLog_SaveAndGet(t *testing.T) {
 	d := openTestDB(t)
 	if _, err := d.SaveWorkflowLog("wf-1", "s1", "Edit", "a.go"); err != nil {
@@ -134,6 +163,12 @@ func TestWorkflowAgent_MigratesTableWithoutTokenColumns(t *testing.T) {
 	}
 	if err := d2.SetWorkflowAgentReportedEffort("a", "high"); err != nil {
 		t.Fatalf("reported effort: %v", err)
+	}
+	if err := d2.StopWorkflowAgent("a", "done", ReviewVerdict{Findings: []string{"[must_fix] x"}}); err != nil {
+		t.Fatalf("stop with findings: %v", err)
+	}
+	if f, err := d2.FlowFindings("w"); err != nil || len(f) != 1 {
+		t.Fatalf("findings = %q, %v", f, err)
 	}
 	list, err := d2.ListWorkflowAgents("w")
 	if err != nil || len(list) != 1 || list[0].TokensIn != 5 || list[0].TokensOut != 2 || list[0].ReportedEffort != "high" {

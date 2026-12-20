@@ -1,6 +1,7 @@
 package api
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/MartinNevlaha/stratus-v2/db"
@@ -12,6 +13,18 @@ func setupTestDB(t *testing.T) *db.DB {
 	if err != nil {
 		t.Fatalf("Failed to open test database: %v", err)
 	}
+	return database
+}
+
+// setupFileTestDB opens a file-backed database in a temp folder. A test that sends concurrent
+// requests needs it: every pooled connection of ":memory:" is a separate, empty database.
+func setupFileTestDB(t *testing.T) *db.DB {
+	t.Helper()
+	database, err := db.Open(filepath.Join(t.TempDir(), "stratus.db"))
+	if err != nil {
+		t.Fatalf("Failed to open test database: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
 	return database
 }
 

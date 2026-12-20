@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { closeFlow, resumeFlow, setTaskDifficulty, startCoordinator } from '$lib/api'
+  import { closeFlow, freshContext, getFlowLead, resolveSuggestion, resumeFlow, setFlowReminders, setTaskDifficulty, startCoordinator, startFlowLead } from '$lib/api'
   import { codeOf, messageOf } from '$lib/apiMessage'
   import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
+  import { CONTEXT_WARN_TOKENS } from '$lib/meter'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
   import { listTerminals, type TerminalInfo } from '$lib/terminals'
   import { wsClient } from '$lib/ws'
-  import type { Difficulty, Flow, FlowTask } from '$lib/types'
+  import type { Difficulty, Flow, FlowSuggestion, FlowTask } from '$lib/types'
 
   let { flow, collapsed = false }: { flow: Flow; collapsed?: boolean } = $props()
 
@@ -15,8 +16,14 @@
   let closing = $state(false)
   let starting = $state(false)
   let resuming = $state(false)
+  let startingLead = $state(false)
+  let clearing = $state(false)
   let error = $state('')
-  let resumeWarnings = $state<string[]>([])
+  let startWarnings = $state<string[]>([])
+  let resolving = $state(false)
+  // The suggestion as the server last answered a click; it wins over the flow's own once set; the status only moves forward, so a stale flow cannot bring a resolved suggestion back.
+  let resolved = $state<FlowSuggestion | undefined>()
+  let suggestion = $derived(resolved ?? flow.suggestion)
 
   const STATUS_LABELS: Record<string, string> = { running: 'beží', done: 'hotový', abandoned: 'opustený' }
   const OUTCOME_LABELS: Record<string, string> = {
@@ -40,7 +47,8 @@
   let running = $derived(flow.status === 'running')
 
   $effect(() => {
-    if (!running) return
+    // An ended flow's card needs the terminals only to offer clearing the Vedenie tab it left running.
+    if (!running && !open) return
     const load = () => {
       listTerminals()
         .then((ts) => { liveTerminals = ts })
@@ -72,7 +80,36 @@
       (t) => (!!flow.lead_session && t.session?.session_id === flow.lead_session) || (t.kind === 'lead' && t.flow_id === flow.id),
     ),
   )
+  // The lead's tab still runs the flow's own session: what the clear acts on, also for an ended flow.
+  let leadSessionLive = $derived(
+    !!flow.lead_session && !!liveTerminals?.some((t) => t.kind === 'lead' && t.session?.session_id === flow.lead_session),
+  )
+  let canClear = $derived(running ? approved && leadRunning : leadSessionLive)
   let canResume = $derived(flow.status === 'running' && !!flow.lead_session && liveTerminals !== null && !leadRunning)
+
+  // Claude Code deletes old transcripts, so the lead session may no longer be resumable. The card
+  // asks the server once, when it first has no running Vedenie; a resume that answers
+  // no_transcript says the same.
+  // Both are about one lead session: a new session in the flow's tab (a fresh Vedenie) has its own
+  // transcript, so the card asks again when the lead session changes.
+  let goneFor = $state('')
+  let askedFor = ''
+  let transcriptGone = $derived(goneFor !== '' && goneFor === flow.lead_session)
+  let canStartLead = $derived(!!flow.plan_rel)
+  // The context size the lead session last reported: a large one makes a fresh Vedenie worth offering.
+  let lastContext = $state(0)
+  let largeContext = $derived(lastContext >= CONTEXT_WARN_TOKENS)
+  $effect(() => {
+    const session = flow.lead_session
+    if (!canResume || askedFor === session) return
+    askedFor = session
+    getFlowLead(flow.id)
+      .then((l) => {
+        if (l.transcript === 'missing') goneFor = session
+        lastContext = l.context_tokens ?? 0
+      })
+      .catch((e: unknown) => { console.warn('[flow-card] get lead failed', e) }) // the card keeps offering the resume
+  })
 
   function levelOf(t: FlowTask): Difficulty {
     return t.difficulty || 'normal'
@@ -105,8 +142,9 @@
   async function handleStartCoordinator() {
     starting = true
     error = ''
+    startWarnings = []
     try {
-      await startCoordinator(flow.id)
+      startWarnings = (await startCoordinator(flow.id)).warnings ?? []
     } catch (e) {
       error = messageOf(e)
     } finally {
@@ -114,10 +152,21 @@
     }
   }
 
+  async function handleReminders(e: Event & { currentTarget: HTMLInputElement }) {
+    const box = e.currentTarget
+    error = ''
+    try {
+      await setFlowReminders(flow.id, !box.checked)
+    } catch (err) {
+      error = messageOf(err)
+      box.checked = !flow.reminders?.off
+    }
+  }
+
   async function handleResume() {
     resuming = true
     error = ''
-    resumeWarnings = []
+    startWarnings = []
     try {
       let r
       try {
@@ -128,12 +177,54 @@
         if (!window.confirm(`${messageOf(e)} Pokračovať?`)) return
         r = await resumeFlow(flow.id, true)
       }
-      resumeWarnings = r.warnings ?? []
+      startWarnings = r.warnings ?? []
+      terminalFocus.id = r.terminal_id
+    } catch (e) {
+      if (codeOf(e) === 'no_transcript') goneFor = flow.lead_session
+      else error = messageOf(e)
+    } finally {
+      resuming = false
+    }
+  }
+
+  async function handleStartLead() {
+    startingLead = true
+    error = ''
+    startWarnings = []
+    try {
+      const r = await startFlowLead(flow.id)
+      startWarnings = r.warnings ?? []
       terminalFocus.id = r.terminal_id
     } catch (e) {
       error = messageOf(e)
     } finally {
-      resuming = false
+      startingLead = false
+    }
+  }
+
+  async function handleFreshContext() {
+    if (!window.confirm('Vymazať kontext relácie Vedenia? Flow a plán ostanú, relácia začne odznova.')) return
+    clearing = true
+    error = ''
+    try {
+      const r = await freshContext(flow.id)
+      terminalFocus.id = r.terminal_id
+    } catch (e) {
+      error = messageOf(e)
+    } finally {
+      clearing = false
+    }
+  }
+
+  async function handleSuggestion(action: 'add' | 'dismiss') {
+    resolving = true
+    error = ''
+    try {
+      resolved = (await resolveSuggestion(flow.id, action)).suggestion
+    } catch (e) {
+      error = messageOf(e)
+    } finally {
+      resolving = false
     }
   }
 
@@ -170,9 +261,9 @@
         {#each flow.warnings as w}<div>⚠ {w}</div>{/each}
       </div>
     {/if}
-    {#if resumeWarnings.length}
+    {#if startWarnings.length}
       <div class="warnings" role="alert">
-        {#each resumeWarnings as w}<div>⚠ {w}</div>{/each}
+        {#each startWarnings as w}<div>⚠ {w}</div>{/each}
       </div>
     {/if}
     {#if error}<div class="warnings" role="alert">{error}</div>{/if}
@@ -219,6 +310,17 @@
         <button class="link" onclick={() => { terminalFocus.id = flow.coordinator?.terminal_id ?? null }}>Otvoriť terminál</button>
       </div>
     {/if}
+    {#if running && approved}
+      <div class="reminders">
+        <label><input type="checkbox" checked={!flow.reminders?.off} onchange={handleReminders} /> Pripomienky pri zastavení</label>
+        {#if flow.reminders?.count}<span>Pripomienky: {flow.reminders.count}/3</span>{/if}
+      </div>
+    {/if}
+    {#if flow.verify}
+      <div class="verify" class:failed={flow.verify.status === 'failed'}>
+        {flow.verify.status === 'passed' ? 'Overenie: prešlo' : `Overenie: zlyhalo (${flow.verify.failures ?? 1}/3)`}
+      </div>
+    {/if}
     {#if flow.coordinator?.error}
       <div class="coordinator failed">Koordinátor sa nespustil: {flow.coordinator.error}</div>
     {/if}
@@ -228,8 +330,25 @@
 
     {#if canResume}
       <div class="resume">
-        Vedenie tohto flowu nebeží.
-        <button class="resume-flow" onclick={handleResume} disabled={resuming}>Pokračovať vo flowe</button>
+        {#if transcriptGone}
+          Prepis relácie Vedenia už neexistuje.
+          {#if canStartLead}
+            <button class="resume-flow" onclick={handleStartLead} disabled={startingLead}>Nové Vedenie s plánom</button>
+          {/if}
+        {:else}
+          Vedenie tohto flowu nebeží.
+          {#if largeContext}Posledný kontext Vedenia: ≈ {Math.round(lastContext / 1000)} tis. tokenov.{/if}
+          <button class="resume-flow" onclick={handleResume} disabled={resuming}>Pokračovať vo flowe</button>
+          {#if largeContext && canStartLead}
+            <button class="resume-flow" onclick={handleStartLead} disabled={startingLead}>Nové Vedenie s plánom</button>
+          {/if}
+        {/if}
+      </div>
+    {/if}
+
+    {#if canClear}
+      <div>
+        <button class="resume-flow" onclick={handleFreshContext} disabled={clearing}>{running ? 'Čistý kontext a pokračuj v pláne' : 'Čistý kontext'}</button>
       </div>
     {/if}
 
@@ -257,6 +376,23 @@
         {/if}
       </div>
     {/if}
+  {/if}
+
+  {#if !open && error}<div class="warnings" role="alert">{error}</div>{/if}
+  {#if suggestion?.status === 'open'}
+    <div class="suggestion">
+      <div class="suggestion-head">Návrh poučenia</div>
+      <div>{suggestion.text}</div>
+      <div class="suggestion-why">{suggestion.why}</div>
+      {#if suggestion.kind === 'rule'}<div class="suggestion-why">Hodí sa skôr ako pravidlo s paths: v .claude/rules/.</div>{/if}
+      {#if suggestion.kind === 'hook'}<div class="suggestion-why">Ak to má platiť vždy, patrí to do hooku.</div>{/if}
+      <div class="suggestion-actions">
+        <button class="resume-flow" onclick={() => handleSuggestion('add')} disabled={resolving}>Pridať do CLAUDE.md</button>
+        <button class="resume-flow" onclick={() => handleSuggestion('dismiss')} disabled={resolving}>Zahodiť</button>
+      </div>
+    </div>
+  {:else if suggestion?.status === 'added'}
+    <div class="suggestion added">Pridané do CLAUDE.md.</div>
   {/if}
 </div>
 
@@ -297,6 +433,16 @@
   .approval.waiting { color: #d29922; }
   .coordinator { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #c9d1d9; }
   .coordinator.failed { color: #d29922; }
+  .reminders { display: flex; align-items: center; gap: 12px; font-size: 12px; color: #c9d1d9; }
+  .reminders label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .reminders span { color: #8b949e; }
+  .verify { font-size: 12px; color: #3fb950; }
+  .verify.failed { color: #f85149; }
+  .suggestion { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #c9d1d9; background: #1c2128; border: 1px solid #30363d; border-radius: 6px; padding: 8px 12px; }
+  .suggestion-head { font-weight: 600; color: #8b949e; }
+  .suggestion-why { color: #8b949e; }
+  .suggestion-actions { display: flex; gap: 8px; margin-top: 4px; }
+  .suggestion.added { color: #3fb950; background: none; border: none; padding: 0; }
   .link { background: none; border: none; color: #58a6ff; cursor: pointer; font-size: 12px; padding: 0; }
   .link:hover { text-decoration: underline; }
   .resume { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #d29922; }

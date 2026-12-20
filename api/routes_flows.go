@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
-	"github.com/MartinNevlaha/stratus-v2/terminal"
 )
 
 // maxFlowBody caps the body of the flow routes; observations carry file paths and a
@@ -19,7 +18,7 @@ const maxFlowBody = 1 << 20
 // autodoc pipeline and announces every change to the dashboard.
 func (s *Server) initFlows() {
 	s.flows = flow.NewTracker(s.db)
-	s.flows.SetDocumenter(&flowDocumenter{coord: s.coordinator, db: s.db})
+	s.flows.SetDocumenter(&flowDocumenter{coord: s.coordinator, db: s.db, suggest: s.suggestLesson})
 	s.flows.SetNotify(func(f *flow.Flow) { s.hub.BroadcastJSON("flow_updated", withoutContents(f)) })
 }
 
@@ -32,9 +31,15 @@ func (s *Server) registerFlowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/flows/{id}/close", s.handleCloseFlow)
 	mux.HandleFunc("POST /api/flows/{id}/approve", s.handleApproveFlow)
 	mux.HandleFunc("POST /api/flows/{id}/coordinator", s.handleStartCoordinator)
+	mux.HandleFunc("GET /api/flows/{id}/lead", s.handleGetFlowLead)
+	mux.HandleFunc("POST /api/flows/{id}/lead", s.handleStartFlowLead)
+	mux.HandleFunc("POST /api/flows/{id}/fresh-context", s.handleFreshContext)
 	mux.HandleFunc("POST /api/flows/{id}/resume", s.handleResumeFlow)
 	mux.HandleFunc("POST /api/flows/{id}/coordinator/ready", s.handleCoordinatorReady)
-	mux.HandleFunc("POST /api/flows/{id}/nudge", s.handleNudgeCoordinator)
+	mux.HandleFunc("POST /api/flows/nudge", s.handleNudge)
+	mux.HandleFunc("POST /api/flows/{id}/verify", s.handleRecordVerify)
+	mux.HandleFunc("PUT /api/flows/{id}/reminders", s.handleSetReminders)
+	mux.HandleFunc("POST /api/flows/{id}/suggestion", s.handleFlowSuggestion)
 	mux.HandleFunc("PUT /api/flows/{id}/tasks/{index}/difficulty", s.handleSetTaskDifficulty)
 }
 
@@ -200,6 +205,8 @@ type coordinatorOutcome struct {
 	Started   bool   `json:"started"`
 	Label     string `json:"label"`
 	Reason    string `json:"reason"`
+	// Warning is for the user, for example that the roles table's bypass mode was not used.
+	Warning string `json:"warning,omitempty"`
 }
 
 // handleApproveFlow records the approval. Vedenie carries out the plan, unless the approval
@@ -223,9 +230,9 @@ func (s *Server) handleApproveFlow(w http.ResponseWriter, r *http.Request) {
 	}
 	var out coordinatorOutcome
 	if in.Coordinator {
-		var info terminal.Info
+		var info startedCoordinator
 		f, info, err = s.launchCoordinator(f)
-		out = coordinatorOutcome{Requested: true, Started: err == nil, Label: info.Label}
+		out = coordinatorOutcome{Requested: true, Started: err == nil, Label: info.Label, Warning: strings.Join(info.Warnings, " ")}
 		var running errCoordinatorRunning
 		switch {
 		case errors.As(err, &running):
@@ -263,6 +270,26 @@ func (s *Server) handleSetTaskDifficulty(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	json200(w, f)
+}
+
+// handleSetReminders switches the reminders at a stop of a running flow off or on.
+func (s *Server) handleSetReminders(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Off *bool `json:"off"`
+	}
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	if in.Off == nil {
+		jsonErr(w, http.StatusBadRequest, "off is required (true or false)")
+		return
+	}
+	f, err := s.flows.SetRemindersOff(r.PathValue("id"), *in.Off)
+	if err != nil {
+		flowError(w, "set reminders", err)
+		return
+	}
+	json200(w, withoutContents(f))
 }
 
 // agentOwner is what a subagent is attributed to: the active workflow or running flow of

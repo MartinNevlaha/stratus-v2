@@ -29,8 +29,6 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/waits"
 )
 
-const emitEventTimeout = 5 * time.Second
-
 type Server struct {
 	// idleThrottle limits idle_prompt "waiting" broadcasts so a finished turn per prompt
 	// does not toast every time; its zero value is ready to use.
@@ -55,6 +53,8 @@ type Server struct {
 	lookClaude  func() (string, error) // finds the claude binary for a lead terminal
 	executable  func() (string, error) // the stratus binary a coordinator terminal runs
 	projectRoot string
+	suggestMu   sync.Mutex // serialises resolving a flow's suggestion with its CLAUDE.md write
+	now         func() time.Time // the current time; nil means time.Now (a test seam)
 
 	// rolesCatalog reads the model catalog; nil means asking claude. modelCatalog keeps a
 	// successful answer for an hour and a failed one for a minute.
@@ -69,9 +69,33 @@ type Server struct {
 	roleLaunchesMu sync.Mutex
 	roleLaunches   []RoleLaunch
 
+	// leadMu keeps followLead one at a time: it reads who leads a flow and then writes, and the
+	// stop of an old session and the start of its successor may arrive together. Every caller in
+	// api of Tracker.NoteLead and Tracker.HandOverLead holds it.
+	leadMu sync.Mutex
+
+	// freshing holds the flows whose lead is being cleared (handleFreshContext), so a second
+	// request for one is refused. It is not leadMu: the hand-over takes that while the request waits.
+	freshMu  sync.Mutex
+	freshing map[string]bool
+	// clearEnterDelay is the pause between typing /clear and pressing Enter, clearAdoptTimeout how
+	// long the request waits for the new session to take the flow over; 0 means 150 ms and 10 s
+	// (test seams).
+	clearEnterDelay, clearAdoptTimeout time.Duration
+
+	// reminded holds the sessions a stop reminder went out to and that have called no tool of
+	// their main thread since; a stop of one passes (see handleNudge).
+	remindedMu sync.Mutex
+	reminded   map[string]bool
+
 	// usageReads are, by session id, when each session's transcript was last read for its usage.
 	usageReadsMu sync.Mutex
 	usageReads   map[string]usageReadState
+
+	// usageUnreadable holds the sessions whose transcript has assistant lines but yielded no
+	// tokens at the last read; a read that yields tokens, or the session's end, removes one.
+	usageUnreadableMu sync.Mutex
+	usageUnreadable   map[string]bool
 
 	sttEndpoint   string             // used only when cfg is nil; the STT proxy reads cfg.STT per request
 	sttModel      string             // used only when cfg is nil
@@ -102,6 +126,9 @@ type Server struct {
 	// Superpowers version and update. userHome is where ~/.claude lives; runCommand and the release
 	// URL and client are test seams (nil/empty mean the real claude, GitHub and a 5 s client).
 	userHome              string
+	autoMemoryRootOnce    sync.Once // autoMemoryRootDir is the repo root the auto memory is keyed to
+	autoMemoryRootDir     string
+	openFile              func(path string) error // opens a file with the desktop's opener; nil means xdg-open or open
 	superpowersCache      superpowersLatest
 	superpowersUpdating   atomic.Bool
 	superpowersReleaseURL string
@@ -245,21 +272,8 @@ func (s *Server) markDirty(_ []string) {
 	s.indexSched.MarkDirty()
 }
 
-func (s *Server) emitEvent(eventType events.EventType, source string, payload map[string]any) {
-	if s.eventBus == nil {
-		return
-	}
-	evt := events.NewEvent(eventType, source, payload)
-	ctx, cancel := context.WithTimeout(context.Background(), emitEventTimeout)
-	defer cancel()
-	s.eventBus.Publish(ctx, evt)
-}
-
 func (s *Server) SetEventBus(bus events.EventBus) {
 	s.eventBus = bus
-	if bus != nil {
-		bus.Subscribe(newPrefetcher(s).handleEvent)
-	}
 }
 
 // Handler builds and returns the HTTP handler.
@@ -301,28 +315,14 @@ func (s *Server) Handler() http.Handler {
 	// Orchestration
 	mux.HandleFunc("GET /api/past", s.handleListPast)
 	mux.HandleFunc("GET /api/workflows", s.handleListWorkflows)
-	mux.HandleFunc("POST /api/workflows", s.handleStartWorkflow)
 	mux.HandleFunc("GET /api/workflows/{id}", s.handleGetWorkflow)
-	mux.HandleFunc("PUT /api/workflows/{id}/phase", s.handleTransitionPhase)
 	mux.HandleFunc("POST /api/workflows/{id}/abort", s.handleAbortWorkflow)
-	mux.HandleFunc("POST /api/workflows/{id}/delegate", s.handleRecordDelegation)
-	mux.HandleFunc("POST /api/workflows/{id}/tasks", s.handleSetTasks)
-	mux.HandleFunc("POST /api/workflows/{id}/tasks/{index}/start", s.handleStartTask)
-	mux.HandleFunc("POST /api/workflows/{id}/tasks/{index}/complete", s.handleCompleteTask)
 	mux.HandleFunc("DELETE /api/workflows/{id}", s.handleDeleteWorkflow)
-	mux.HandleFunc("PATCH /api/workflows/{id}/session", s.handleSetWorkflowSession)
-	mux.HandleFunc("PUT /api/workflows/{id}/plan", s.handleSetPlanContent)
-	mux.HandleFunc("PUT /api/workflows/{id}/design", s.handleSetDesignContent)
-	mux.HandleFunc("GET /api/workflows/{id}/dispatch", s.handleDispatch)
-	mux.HandleFunc("GET /api/workflows/{id}/brief", s.handleBrief)
 	mux.HandleFunc("GET /api/workflows/{id}/summary", s.handleGetSummary)
 	mux.HandleFunc("GET /api/workflows/{id}/summary.md", s.handleGetSummaryMD)
-	mux.HandleFunc("PUT /api/workflows/{id}/summary", s.handleUpdateSummary)
 	mux.HandleFunc("GET /api/workflows/{id}/agents", s.handleListWorkflowAgents)
 	mux.HandleFunc("GET /api/workflows/{id}/logs", s.handleListWorkflowLogs)
 	mux.HandleFunc("GET /api/workflows/{id}/agents/{agent}/transcript", s.handleAgentTranscript)
-	mux.HandleFunc("POST /api/workflows/{id}/tasks/{index}/reset", s.handleResetTask)
-	mux.HandleFunc("POST /api/workflows/{id}/tasks/{index}/skip", s.handleSkipTask)
 	mux.HandleFunc("GET /api/workflow-agents", s.handleListAllAgents)
 	mux.HandleFunc("GET /api/workflows/{id}/denials", s.handleWorkflowDenials)
 	mux.HandleFunc("GET /api/workflows/{id}/run-summary", s.handleRunSummary)
@@ -330,9 +330,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/workflow-agents/attention", s.handleAttention)
 	mux.HandleFunc("POST /api/workflow-agents/events", s.handleWorkflowAgentEvent)
 	mux.HandleFunc("POST /api/claude-sessions/events", s.handleSessionEvent)
+	mux.HandleFunc("POST /api/claude-sessions/meter", s.handleSessionMeter)
 	mux.HandleFunc("GET /api/claude-sessions", s.handleListClaudeSessions)
 	s.registerSessionCheckRoutes(mux)
 	s.registerUsageRoutes(mux)
+	mux.HandleFunc("GET /api/usage/tools", s.handleToolUsage)
 	mux.HandleFunc("PUT /api/workflow-agents/{id}/status", s.handleSetWorkflowAgentStatus)
 
 	// Flows
@@ -352,6 +354,10 @@ func (s *Server) Handler() http.Handler {
 	// Superpowers
 	mux.HandleFunc("GET /api/superpowers", s.handleSuperpowers)
 	mux.HandleFunc("POST /api/superpowers/update", s.handleSuperpowersUpdate)
+
+	// Auto memory of Claude Code
+	mux.HandleFunc("GET /api/memory/auto", s.handleAutoMemory)
+	mux.HandleFunc("POST /api/memory/auto/open", s.handleAutoMemoryOpen)
 
 	// STT
 	mux.HandleFunc("POST /api/stt/transcribe", s.handleSTTTranscribe)
@@ -420,6 +426,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/config/questions", s.handlePutQuestionsConfig)
 	mux.HandleFunc("GET /api/config/worktree", s.handleGetWorktreeConfig)
 	mux.HandleFunc("PUT /api/config/worktree", s.handlePutWorktreeConfig)
+	mux.HandleFunc("GET /api/config/verify", s.handleGetVerifyConfig)
+	mux.HandleFunc("PUT /api/config/verify", s.handlePutVerifyConfig)
+	mux.HandleFunc("GET /api/config/cost", s.handleGetCostConfig)
+	mux.HandleFunc("PUT /api/config/cost", s.handlePutCostConfig)
 	mux.HandleFunc("GET /api/config/voice", s.handleGetVoiceConfig)
 	mux.HandleFunc("PUT /api/config/voice", s.handlePutVoiceConfig)
 

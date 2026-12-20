@@ -9,7 +9,8 @@ function lead(session: Partial<SessionInfo> | null = null): TerminalInfo {
     id: 'lead-1', kind: 'lead', label: 'Vedenie', permission_mode: 'default', created_at: '2026-12-17T10:00:00Z',
     session: session && {
       session_id: 's1', terminal_id: 'lead-1', state: 'working', waiting_type: '', message: '', error: '',
-      permission_mode: 'default', started_at: '2026-12-17T10:00:00Z', updated_at: '2026-12-17T10:00:00Z', ...session,
+      permission_mode: 'default', started_at: '2026-12-17T10:00:00Z', updated_at: '2026-12-17T10:00:00Z',
+      context_tokens: 0, context_size: 0, cost_usd: 0, ...session,
     },
   }
 }
@@ -97,6 +98,31 @@ it('should mark the current mode as pressed', async () => {
     await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
     expect(optionButton(target, 'predvolený').getAttribute('aria-pressed')).toBe('true')
     expect(optionButton(target, 'plán').getAttribute('aria-pressed')).toBe('false')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should hide the bypass option when the terminal runs without it', async () => {
+  const { target, app } = render({ ...lead(), no_bypass: true })
+  try {
+    badge(target).click()
+    await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
+    const names = [...target.querySelectorAll('fieldset button')].map((b) => b.textContent ?? '')
+    expect(names).toHaveLength(4)
+    expect(names.some((n) => n.includes('bez povolení'))).toBe(false)
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should offer the bypass option when the terminal has no no_bypass field', async () => {
+  const { target, app } = render(lead())
+  try {
+    badge(target).click()
+    await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
+    expect(optionButton(target, 'bez povolení')).toBeTruthy()
+    expect(target.querySelectorAll('fieldset button')).toHaveLength(5)
   } finally {
     await unmount(app)
   }

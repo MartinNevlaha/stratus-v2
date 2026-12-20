@@ -444,7 +444,11 @@ func approvalText(res any) any {
 	}
 	if started, _ := c["started"].(bool); started {
 		label, _ := c["label"].(string)
-		return "Plán je schválený. Realizáciu robí Koordinátor v záložke „" + label + "“. Výsledok ti pošle správou; plán zatiaľ nerealizuj."
+		text := "Plán je schválený. Realizáciu robí Koordinátor v záložke „" + label + "“. Výsledok ti pošle správou; plán zatiaľ nerealizuj."
+		if warning, _ := c["warning"].(string); warning != "" {
+			text += " Upozornenie pre používateľa: " + warning + " Povedz mu to."
+		}
+		return text
 	}
 	if requested, has := c["requested"].(bool); has && !requested {
 		return "Plán je schválený. Realizuj ho sám skillom superpowers:subagent-driven-development."

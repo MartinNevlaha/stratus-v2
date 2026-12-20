@@ -42,10 +42,10 @@ Out of the box, Claude Code has no memory across sessions, no record of how a la
 - **Tags + refs** — structured metadata on every event
 
 ### Retrieval
-- **Dual-backend**: Vexor (code embeddings, semantic) + FTS5 (governance docs, keyword)
-- **Auto-routed** — code-like queries go to Vexor; governance/ADR queries go to FTS5
+- **Three sources**: Vexor (code embeddings, semantic), FTS5 over the governance docs (keyword) and the FTS5 wiki
+- **Auto mode** — a query without `corpus` asks all three and merges the results; `corpus=code|governance|wiki` asks one
 - **Watcher hook** — re-indexes on every file write, always fresh
-- **Governance docs** — your ADRs, rules, and `.claude/` files chunked and indexed automatically
+- **Governance docs** — your ADRs (`docs/decisions/`), architecture docs (`docs/architecture.md`, `docs/architecture/`), `.claude/templates/` and the README, chunked and indexed automatically; Claude Code loads rules, skills, agents and `CLAUDE.md` itself, so they are not indexed again
 
 ### Flow
 Stratus follows a larger change through the [Superpowers](https://github.com/obra/superpowers) skills (verified with Superpowers 7.0.2 and 7.1.0; install the Superpowers plugin alongside Stratus). Small changes need no flow.
@@ -55,9 +55,14 @@ Stratus follows a larger change through the [Superpowers](https://github.com/obr
 - **Difficulty and approval** — each plan task carries a `**Náročnosť:**` line (`jednoduchá`, `bežná` or `náročná`, with a one-line reason); once the plan is written, Claude calls `flow_approve` and Claude Code asks you to approve it before implementation starts
 - **Koordinátor** — Vedenie carries out an approved plan itself; when you ask for it at the approval, a Koordinátor tab carries it out instead, in the flow's own git worktree with the role agents, and sends the result to Vedenie (see [Koordinátor](#koordinátor))
 - **Follows by itself** — progress is read from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`; nobody has to report phases
-- **Shown in Prehľad** — the running flow with its steps and plan progress; when it ends Stratus writes a Wiki page about it; when the flow's Vedenie no longer runs in any terminal tab (the app was closed, or its process ran out of memory), the card offers „Pokračovať vo flowe“, which opens a new Vedenie tab with `claude --resume` on the flow's session
+- **Shown in Prehľad** — the running flow with its steps and plan progress; when it ends Stratus writes a Wiki page about it
+- **The flow belongs to Vedenie's tab** — a new session in the same tab (`/clear`, a fork, a fresh Vedenie) takes the running flow over, so it follows the work instead of one session id. Each Vedenie tab is named with its start time (`Vedenie 2 · <project> · 20.12. 14:05`)
+- **Coming back** — when the flow's Vedenie no longer runs in any tab (the app was closed, or its process ran out of memory), the card offers „Pokračovať vo flowe“ (`claude --resume` on the flow's session; a forced one forks it). When Claude Code has already deleted the session's transcript, resume is refused and the card offers „Nové Vedenie s plánom“, a new Vedenie told which plan to continue. For a Vedenie with a large context (200 000 tokens or more) the card offers the same, and for a running one „Čistý kontext a pokračuj v pláne“, which types `/clear` once Vedenie is idle and then the prompt that continues the plan
+- **Reminders** — when Vedenie (with an approved plan and no Koordinátor) or the Koordinátor stops while a plan task is not complete in the SDD ledger, the `stop` hook keeps it going with the numbers of the open tasks; at most 3 times since the last finished task, never twice without a tool call in between, never while an agent it started still runs or it waits for you. A switch on the flow card turns them off
+- **Verification** — with `verify.command` set (see [Configuration](#configuration)), the `stop` hook runs it once all plan tasks are done and blocks the stop with the end of the output when it fails, at most 3 failing runs in a row
+- **Lesson** — when a flow ends, repeated review findings and blocked tool calls can produce one suggested line for `CLAUDE.md`; the card adds it under „Poučenia z flowov“ or dismisses it
 - **History** — workflows from earlier versions stay readable in Prehľad; the `orchestration` package still holds their state machine
-- **Role agents** — every session is told at start (also after resume, clear and compact) which role agent does which work, which model and effort the roles table gives it, and the `Stratus: …` line each launch carries in its prompt
+- **Role agents** — every session gets, with the MCP server instructions, which role agent does which work, which model and effort the roles table gives it, and the `Stratus: …` line each launch carries in its prompt; the Koordinátor gets no flow guide because its plan is approved already. `session_start` adds only state: the running flow and the comms identity
 - **Guard** — `agent_guard` checks that line, the model and the effort of every role agent launch against the roles table; `phase_guard` holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own worktree and blocks any session's Bash call to Stratus's approval endpoints; if a hook cannot read its input it blocks the call
 
 ### Role Agents (4) and Explore
@@ -90,7 +95,7 @@ Each launch of a role agent states a difficulty, and the roles table turns role 
 | Implementácia | sonnet/low | sonnet/medium | sonnet/high |
 | Kontrola | opus/low | opus/medium | opus/high |
 
-The table is layered cell by cell and changed in the Tím table of the window, with `PUT /api/roles`, or by editing the files: built-in defaults, then the global file `$XDG_CONFIG_HOME/stratus/roles.json` (`~/.config/stratus/roles.json` when `XDG_CONFIG_HOME` is not set), then the `roles` key of the project's `.stratus.json`. The lead (Vedenie) and the coordinator have a cell each, with the model, the effort and the permission mode the session starts in (`default`, `acceptEdits`, `plan`, `auto` or `bypassPermissions`): Vedenie opus/high in `default`, Koordinátor opus/medium in `auto`. A new Vedenie starts in its mode unless you pick another one in the „+“ menu of the terminals.
+The table is layered cell by cell and changed in the Tím table of the window, with `PUT /api/roles`, or by editing the files: built-in defaults, then the global file `$XDG_CONFIG_HOME/stratus/roles.json` (`~/.config/stratus/roles.json` when `XDG_CONFIG_HOME` is not set), then the `roles` key of the project's `.stratus.json`. The lead (Vedenie) and the coordinator have a cell each, with the model, the effort and the permission mode the session starts in (`default`, `acceptEdits`, `plan`, `auto` or `bypassPermissions`): Vedenie opus/high in `default`, Koordinátor opus/medium in `auto`. A new Vedenie starts in its mode unless you pick another one in the „+“ menu of the terminals. `bypassPermissions` needs `"allow_bypass": true` on the cell: only then is `--allow-dangerously-skip-permissions` on the command line of Vedenie or the Koordinátor, and a stored bypass mode without it falls back to `default` with a warning.
 
 ### Rules of the roles
 - **Rule 1 — a plan first.** `implementacia` runs only in a flow with an approved plan; `agent_guard` checks that at launch.
@@ -103,18 +108,20 @@ Vedenie carries out an approved plan itself. When you ask for the Koordinátor i
 1. **Worktree** — it creates `<project>/.stratus/worktrees/<flow id>` on the branch `flow/<flow id>` from the project's `HEAD`, or reuses the worktree or the branch of an earlier start. `.stratus/` gets a `.gitignore` with `*`, so the worktree stays out of the main checkout's `git status`.
 2. **Files** — it copies the files that `.worktreeinclude` names (`.gitignore` syntax) and git ignores, for example `.env`, and the untracked files under `.claude/` (the agents, skills and plugin hooks `stratus init` wrote). A file already in the worktree stays as it is.
 3. **Setup** — it runs the commands of `worktree.setup_commands` in the worktree root. When that list is empty, it runs `go mod download`, `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `uv sync` or `poetry install` for each `go.mod`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock` or `poetry.lock` in the worktree root and in its first-level directories. A failed command is reported and the launch goes on; once every command has succeeded, a later start skips the setup.
-4. **Claude** — it starts `claude --agent koordinator` in the worktree with the model, effort and permission mode of the roles table's coordinator cell, Remote Control named `Koordinátor · <flow title>`, and the plan's path and the flow's id in the first prompt.
+4. **Claude** — it starts `claude --agent koordinator` in the worktree with the model, effort and permission mode of the roles table's coordinator cell (`--allow-dangerously-skip-permissions` only when that cell has `allow_bypass`), Remote Control named `Koordinátor · <flow title>`, and the plan's path and the flow's id in the first prompt.
 
 The Koordinátor carries out the plan with `superpowers:subagent-driven-development` and the role agents, and when Realizácia ends it sends the result to Vedenie through SendMessage. The flow card shows its tab („Otvoriť terminál“) and the worktree with its branch. One Koordinátor runs per flow; another start answers 409 with the tab it runs in. When it cannot start (claude not found, no plan, a terminal error), the approval stands, `flow_approve` tells Vedenie to carry out the plan itself, and the flow card offers „Spustiť Koordinátora“. The card offers it again when the Koordinátor's tab closes; a flow approved without the Koordinátor has no such button, so the plan is never carried out twice. Approved again without asking while a Koordinátor runs, `flow_approve` tells Vedenie that one carries out the plan.
 
 - **Session** — the Koordinátor gets `STRATUS_ROLE=coordinator`, `STRATUS_FLOW_ID`, `STRATUS_PORT`, `STRATUS_PROJECT_ROOT`, `CLAUDE_CODE_DISABLE_WORKFLOWS=1` and `CLAUDE_CODE_DISABLE_FAST_MODE=1` (no fast mode). A Vedenie tab gets `STRATUS_ROLE=lead`, `STRATUS_PORT` and `STRATUS_PROJECT_ROOT`. When the Koordinátor's session starts, it joins the flow, so the agents it runs belong to the flow.
 - **Role agents only** — in a Koordinátor session `agent_guard` lets only `navrh-a-plan`, `diagnostika`, `implementacia`, `kontrola` and `Explore` run; any other type, `general-purpose` included, is blocked with a reason that names the role agent to use.
-- **Reminders** — when the Koordinátor stops while a plan task is not complete in the SDD ledger (`progress.md` under `.superpowers/sdd/`), the `coordinator_stop` hook keeps the session going with the numbers of the open tasks and a hint to ask you through AskUserQuestion when it needs your decision. That happens at most 3 times per flow. Before the ledger exists, once every task is complete, and on any error, the stop goes through.
+- **Reminders** — when the Koordinátor stops while a plan task is not complete in the SDD ledger (`progress.md` under `.superpowers/sdd/`), the `stop` hook keeps the session going with the numbers of the open tasks and a hint to ask you through AskUserQuestion when it needs your decision, or to stop if you asked it to. The rules are those of [Reminders in the flow](#flow). Before the ledger exists, once every task is complete, while an agent still runs, and on any error, the stop goes through.
 
 ### Dashboard
 - **Overview** — the running flow with its steps and plan progress, earlier workflows as history
 - **Agenti → Živé** — the first view of the Agenti tab: the sessions with label, role, model, state and tokens, and below them the agents. A role agent reads like `Implementácia · úloha 6 · náročná · sonnet/high`, with its last tool and running time; a finished one shows its verdict and tokens; any other agent shows its type and model
 - **Tím** — under the roles table, `Relácie` lists each session with label, role, model, effort and tokens, and names what differs from the roles table: another model (`Model nesedí s tabuľkou: …`), another reported effort (`Effort nesedí s tabuľkou: …`) and each variable that overrides the model or effort (`Prepísané premennou …`). A session started outside the app is marked `Spustená mimo appky` and compared with nothing, and a line says when fast mode is on in `~/.claude/settings.json`. `Spotreba za 30 dní` sums the tokens of the agents by flow, role, level and model, and of the sessions by role, model and flow
+- **Context and cost** — the status line reports each session's context size and cost to the server; Živé shows them per session, and with thresholds set (`cost` in [Configuration](#configuration)) it flags a session, a running flow or the five-hour window of your subscription that passed its limit. Tím → „Limity predplatného Claude“ shows the subscription limits. Settings → „Strážca nákladov“ sets the thresholds
+- **Auto memory** — the Memory view of the Wiki tab measures the project's Claude Code auto memory (`MEMORY.md`, which loads 200 lines or 25 000 bytes at most) and opens it in your editor
 - **Čaká na teba** — what Claude waits for (open questions and permission requests) is listed at the top of the overview; while the dashboard is open you answer an `AskUserQuestion` there instead of in the terminal, and Settings → Otázky od Clauda sets how many seconds a question waits for your answer (`questions.wait_seconds`, default 60, 0 = straight to the terminal)
 - **Terminal** — full PTY terminal embedded 50/50 next to the overview via xterm.js + WebSocket; where systemd allows it, each terminal runs in its own user scope with `OOMPolicy=continue`, so a process that runs out of memory takes down neither the window nor the other sessions
 - **Voice mode** — talk to Vedenie or the Koordinátor and hear the answers, hands-free (see [Voice mode](#voice-mode--talk-and-listen))
@@ -123,70 +130,20 @@ The Koordinátor carries out the plan with `superpowers:subagent-driven-developm
 
 Models and tokens are the ones Claude Code reports. A session's model comes from SessionStart and from a model switch (PostModelSwitch), its tokens from its transcript under `~/.claude/projects`. An agent's model and tokens come from the result of its Agent call (`resolvedModel`, `usage`); a background agent's tokens come from its transcript when it stops. Effort is the level Claude Code reports with the hook events (`effort.level`): a session's from the main thread's Stop and tool events, an agent's from its own tool events and its SubagentStop. Until one is reported, a session shows the effort it was started with, or `CLAUDE_CODE_EFFORT_LEVEL` when that is set, and an agent the effort of its launch. The variables reported as overrides are `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_SUBAGENT_EFFORT`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `ANTHROPIC_DEFAULT_FABLE_MODEL`.
 
-### Analytics Dashboard
-
-Real-time metrics visualization for the workflows recorded so far:
-
-**Components:**
-- **Summary Cards** — Total Workflows, Success Rate, Avg Duration, Tasks Completed
-- **Workflow Trend Chart** — Line chart showing completed workflows over time
-- **Agent Performance Chart** — Bar chart of tasks completed per agent
-- **Success Rate Distribution** — Doughnut chart (High ≥80%, Medium 50-80%, Low <50%, Failed 0%)
-- **Task by Domain** — Stacked bar chart showing success/failed tasks grouped by agent domain
-- **Daily Metrics Table** — Historical metrics with newest first
-- **Agent Performance Cards** — Per-agent stats (tasks, success rate, avg time)
-
-**Architecture:**
-```
-┌─────────────────────────────────────────────────────┐
-│                   FRONTEND                          │
-│  Analytics.svelte                                   │
-│  ├── onMount() → loadMetrics()                     │
-│  ├── $effect() → WebSocket updates (debounced 2s)  │
-│  └── generateChartData() → 4 Chart.js charts       │
-└─────────────────────────────────────────────────────┘
-                        │
-                        │ HTTP GET /api/metrics/*
-                        ▼
-┌─────────────────────────────────────────────────────┐
-│                   BACKEND                           │
-│  api/routes_analytics.go                            │
-│  ├── GET /api/metrics/summary?days=7              │
-│  ├── GET /api/metrics/daily?limit=30              │
-│  ├── GET /api/metrics/agents?days=30              │
-│  └── GET /api/metrics/export?days=30 (CSV)        │
-└─────────────────────────────────────────────────────┘
-                        │
-                        ▼
-┌─────────────────────────────────────────────────────┐
-│                   DATABASE                          │
-│  db/metrics.go + db/aggregator.go                   │
-│  Tables: daily_metrics, agent_metrics              │
-│  AggregateYesterday() runs at server start         │
-└─────────────────────────────────────────────────────┘
-```
-
-**Data Flow:**
-1. Page load → 3 parallel API calls (summary, daily, agents)
-2. WebSocket event → `analyticsUpdateCounter++` → debounced reload (2s)
-3. LIVE badge shows for 30s after last WebSocket update
-4. Charts auto-update with real data; "No Data" fallback when empty
-
-**Time Range:** 7d / 30d / 90d selector with smart reload (skips if already selected)
-
 ### Hooks
-| Hook | Behaviour |
-|------|-----------|
-| `phase_guard` | Holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own git worktree; blocks Bash calls to Stratus's own approval endpoints in every session; blocks the call when its input cannot be read |
-| `agent_guard` | Checks the `Stratus: …` launch line, the model and the effort of every role agent launch (`Agent`, `Task`) against the roles table; blocks the launch with the reason. In a Koordinátor session it lets only the role agents and `Explore` run |
-| `watcher` | Queues written files for Vexor re-indexing |
-| `session_start` | Registers the session and tells it how flows work, which flow it takes part in and which role agents to use with which model and effort |
-| `agent_activity` | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files; reports a session's model at SessionStart and on PostModelSwitch, its role, its overriding variables and its transcript path, and the resolved model and usage of each Agent call |
-| `coordinator_stop` | On Stop of a Koordinátor session, keeps it going with a reminder while a plan task is open in the SDD ledger, at most 3 times per flow; every other stop, and any error, lets it through |
-| `ask_question` | Holds an `AskUserQuestion` for the dashboard window while it is open; otherwise the terminal asks as usual |
-| `inbox` | Delivers messages from other agent sessions into this session |
-| `session_end` | Marks the session as ended for messaging |
-| `voice_prompt` | On UserPromptSubmit, adds the brief-answer instruction (`additionalContext`) to a prompt that the user spoke in voice mode; any other prompt, and any error, passes unchanged (timeout 5 s, not in `strictHooks`) |
+The `stratus` plugin registers one hook process per event, so an event costs one `stratus hook <name>` start. A composite runs its handlers concurrently and combines their answers: the first block wins, otherwise the context texts are joined.
+
+| Hook | Event | Behaviour |
+|------|-------|-----------|
+| `phase_guard` | PreToolUse `Write\|Edit\|Bash\|NotebookEdit` | Holds `navrh-a-plan` to Markdown under `docs/`, `kontrola` to writing nothing and `diagnostika` to its own git worktree; blocks Bash calls to Stratus's own approval endpoints in every session; blocks the call when its input cannot be read |
+| `agent_guard` | PreToolUse `Agent\|Task` | Checks the `Stratus: …` launch line, the model and the effort of every role agent launch against the roles table; blocks the launch with the reason. In a Koordinátor session it lets only the role agents and `Explore` run |
+| `ask_question` | PreToolUse `AskUserQuestion` | Holds the question for the dashboard window while it is open; otherwise the terminal asks as usual |
+| `post_tool` | PostToolUse | Queues written files for Vexor re-indexing (the watcher), reports the session's state and delivers messages from other agent sessions |
+| `prompt` | UserPromptSubmit | Delivers messages, reports the session's state and, for a prompt spoken in voice mode, adds the brief-answer instruction (any error passes the prompt unchanged) |
+| `session_start` | SessionStart | Registers the session and tells it the running flow it takes part in and its comms identity; the guidance on flows and role agents comes with the MCP server instructions |
+| `session_end` | SessionEnd | Reports the end (the server reads the session's usage) and marks the session ended for messaging |
+| `stop` | Stop | Reports the stop, then keeps a session with an unfinished approved plan going (reminders) and runs the `verify` command when the plan's tasks are done; any error lets the stop through |
+| `agent_activity` | PreToolUse `AskUserQuestion`, PermissionRequest, Notification, PostToolUseFailure, SubagentStart, SubagentStop, StopFailure, PostModelSwitch | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files; reports a session's model, role, overriding variables and transcript path. The resolved model and usage of each Agent call come through `post_tool`, which runs it for PostToolUse |
 
 The rule hooks read a Bash command as text and cannot look inside strings handed to an interpreter. A command run through `python -c`, `perl -pi`, `bash -c`, `sh -c` or `eval` is not seen by `phase_guard`, so a write made that way passes. Treat the hooks as a guard against slips, not as a sandbox.
 
@@ -194,7 +151,7 @@ The rule hooks read a Bash command as text and cannot look inside strings handed
 
 ## Install
 
-**Requirements:** Go 1.25 or newer, and Claude Code 2.1.295 or newer (verified with 2.1.352).
+**Requirements:** Go 1.25 or newer, and Claude Code 2.1.295 or newer (verified with 2.1.353).
 
 Claude Code 2.1.295 is the first that honors `onFailure: "block"` on command hooks, which the rule hooks (`agent_guard`, `phase_guard`) rely on to block a call they cannot check. The other hook features came earlier: `PostModelSwitch` in 2.1.251, plugins loaded from `.claude/skills` in 2.1.157, `effort.level` in hook input in 2.1.133, `StopFailure` in 2.1.78, and `PostToolUseFailure` by 2.1.119. With an older Claude Code the `stratus` plugin's hooks are not loaded or do not block.
 
@@ -226,13 +183,14 @@ make install     # builds frontend + Go binary → GOPATH/bin
 | `make install-app` | Install a production build of `stratus-app` to `GOPATH/bin` with a menu entry; `AUTOSTART=1` also starts it at login |
 | `make uninstall-app` | Remove `stratus-app`, its menu entry and autostart (servers keep running) |
 | `make test-app` | Run the desktop window's Go tests |
+| `make check-transcript` | Read the newest local Claude Code transcript and check that Stratus still gets tokens and a model from it (run before a release) |
 | `make clean` | Remove `./stratus` build artifact |
 
 ---
 
 ## Desktop app (stratus-app)
 
-`stratus-app` is a separate Linux desktop window for working across several projects. It shows your projects with their live state, opens each project's dashboard, and runs terminal tabs next to it, including Vedenie (a Claude Code lead session you can also reach through Remote Control) with a switch for its permission mode. It has a tray icon and sends a desktop notification when a session waits for you.
+`stratus-app` is a separate Linux desktop window for working across several projects. It shows your projects with their live state, opens each project's dashboard, and runs terminal tabs next to it, including Vedenie (a Claude Code lead session you can also reach through Remote Control) with a switch for its permission mode. It has a tray icon and sends a desktop notification when a session waits for you or fails, and when a cost threshold is passed (a session, a running flow, or the five-hour window of your subscription — the last one once for all projects; set the thresholds in Settings → „Strážca nákladov“).
 
 **Requirements:** Linux with GTK 4 and WebKitGTK 6.0, Go 1.26 or newer, Node.js, Claude Code for Vedenie, and a claude.ai login for Remote Control.
 
@@ -254,7 +212,7 @@ Start it from "Stratus" in the app menu, or run `stratus-app`.
 - **Closing and quitting:** closing the window hides it to the tray. "Ukončiť a vypnúť servery" in the tray stops the servers of the window's projects together with their terminals and Claude sessions; while a session works or waits for you, it asks first. Servers of other projects keep running. When the window ends any other way (a crash, logging out), the servers keep running and the window takes them over when it starts again.
 - **Updating:** `stratus update` updates only the `stratus` binary; `git pull && make install && make install-app` updates both it and the window. Then choose "Reštartovať servery" in the window (terminals and sessions survive the restart); a new window build runs after you quit the window from the tray and start it again.
 - **Uninstall:** `make uninstall-app` removes the binary, the menu entry and autostart. Servers keep running.
-- **Files and images:** drag files or images onto a terminal to hand Claude their paths; the copies live in `~/.cache/stratus/uploads` for 7 days.
+- **Files and images:** drop a file from your file manager onto a terminal and the window types its path, shell-quoted, at the cursor (a name with spaces, accents, `#`, `%` or an apostrophe stays one argument; nothing but local files is typed). Images and files dragged from a browser are uploaded and their paths typed instead; those copies live in `~/.cache/stratus/uploads` for 7 days.
 - **Pasting images:** Ctrl+V with an image in the clipboard is Claude Code's own paste and needs `sudo apt install xclip` (X11) or `sudo apt install wl-clipboard` (Wayland).
 
 **Troubleshooting:**
@@ -302,11 +260,13 @@ The dashboard includes a terminal and has no login, so it answers only on the ma
 | `/security-review` | OWASP and security vulnerability analysis |
 | `/create-architecture` | Architecture design and documentation |
 | `/explain-architecture` | Architecture explanation and diagramming |
-| `/frontend-design` | UI/UX design and Svelte/React components |
-| `/react-native-best-practices` | Mobile-specific patterns and conventions |
+| `/create-agent` | Create a new agent for Claude Code |
+| `/react-native-best-practices` | Mobile-specific patterns and conventions (you start it yourself) |
 | `/vexor-cli` | Code embedding and semantic search via Vexor |
-| `/governance-db` | Governance document management |
-| `/sync-stratus` | Health check: audits agents, skills, rules, hooks |
+| `/governance-db` | Look up ADRs and architecture docs through `retrieve` |
+| `/sync-stratus` | Health check: audits agents, skills, rules, hooks (you start it yourself) |
+
+Skills marked „you start it yourself“ never load on their own. This repository also has a `/release` skill in `.claude/skills/release` (not shipped with Stratus) that checks, tags and publishes a Stratus release.
 
 ---
 
@@ -320,15 +280,17 @@ The dashboard includes a terminal and has no login, so it answers only on the ma
 | `timeline` | Chronological context around a memory event |
 | `get_observations` | Batch fetch full event details by IDs |
 | `save_memory` | Persist a memory event (with deduplication) |
-| `retrieve` | Semantic/keyword search across code + governance docs |
+| `retrieve` | Semantic/keyword search across code, governance docs (ADRs, architecture docs, templates, README) and the Wiki |
 | `index_status` | Index freshness and Vexor/FTS backend availability |
 | `flow_start` | Start a flow for a larger change (title, steps, reason) |
 | `flow_steps` | Change the steps of a running flow, with a reason |
+| `flow_approve` | Ask you to approve the plan through a Claude Code permission prompt; `coordinator: true` only when you asked for the Koordinátor |
 | `agents_status` | State of the agents of a session's flow, one line per agent (role, task, running time, last step, id for SendMessage); `session_id` is required. Voice mode uses it when you ask what the agents do |
 | `get_workflow` | Read a workflow from earlier versions (history) |
 | `list_workflows` | List workflows from earlier versions (history) |
 | `wiki_search` / `wiki_query` | Search and ask the project Wiki |
 | `vault_sync` | Sync the Wiki with its Markdown vault |
+| `peers_list`, `peer_rename`, `message_send`, `message_inbox`, `message_wait` | Messages between agent sessions (Claude Code and Codex) |
 
 ---
 
@@ -346,48 +308,64 @@ POST   /api/events/batch                 Batch fetch events by IDs
 ```
 POST   /api/flows                        Start a flow (title, steps, reason, session_id)
 GET    /api/flows                        List flows
-GET    /api/flows/{id}                   Get a flow with its steps and plan progress
+GET    /api/flows/{id}                   Get a flow with its steps, plan progress, coordinator, reminders, verify and suggestion
 PUT    /api/flows/{id}/steps             Change the steps, with a reason
+POST   /api/flows/{id}/approve           Approve the plan (the user's decision; `coordinator: true` starts the Koordinátor)
+PUT    /api/flows/{id}/tasks/{index}/difficulty   Set the difficulty of a plan task
 POST   /api/flows/{id}/close             End a flow
 POST   /api/flows/observe                Hooks report Superpowers skills and files (best-effort)
+GET    /api/flows/{id}/lead              The flow's Vedenie: session, tab, whether it runs, transcript state, last context size
+POST   /api/flows/{id}/lead              Open a new Vedenie tab told which plan to continue (201 {terminal_id, label, warnings}; 409 while one runs or without a plan)
+POST   /api/flows/{id}/resume            Resume the Vedenie session in a new tab ({"force": bool}); 409 `no_transcript` when Claude Code deleted the transcript, 409 `outside` for a session that ran outside Stratus
+POST   /api/flows/{id}/fresh-context     Type /clear into the idle Vedenie and then the prompt that continues the plan; 409 while Vedenie works or waits for you, 409 `not_adopted` when the new session never reported
+PUT    /api/flows/{id}/reminders         Switch the reminders at a stop off or on ({"off": bool})
+POST   /api/flows/nudge                  Whether a stopping session gets a reminder or a verify run ({session_id}) — used by the stop hook
+POST   /api/flows/{id}/verify            The stop hook reports the result of the verify run
+POST   /api/flows/{id}/suggestion        Add the flow's lesson to CLAUDE.md or dismiss it ({"action": "add"|"dismiss"})
 POST   /api/flows/{id}/coordinator       Start the Koordinátor of an approved flow (201 {terminal_id, label}; 409 with the reason, e.g. one runs)
 POST   /api/flows/{id}/coordinator/ready `stratus coordinator-run` records the worktree and branch it prepared, or its error
-POST   /api/flows/{id}/nudge             Whether a stopping Koordinátor session gets a reminder ({session_id}) — used by coordinator_stop
 GET    /api/config/worktree              Setup commands of a flow's worktree
 PUT    /api/config/worktree              Replace them (at most 10, each 1–300 characters on one line)
+GET    /api/config/verify                The verify command and its time limit
+PUT    /api/config/verify                Replace them (one line of at most 300 characters; limit 0 = default 300, otherwise 10–1800 seconds)
 ```
 
-### Sessions and usage
+### Sessions, usage and cost
 ```
+GET    /api/claude-sessions              Sessions of the last 24 h with context size and cost, and the cost alerts
+POST   /api/claude-sessions/meter        The status line reports a session's context size and cost
 GET    /api/sessions/check               Sessions of the last 24 h against the roles table: model, effort, overrides, mismatch lines, tokens; the user's fast mode
 GET    /api/usage?days=30                Tokens of the agents by flow, role, level and model, and of the sessions by role, model and flow (days 1–365)
+GET    /api/usage/tools                  Calls of the Stratus MCP tools and memory events
+GET    /api/plan-usage                   The subscription limits Claude Code reported to the status line
+GET    /api/config/cost                  Cost thresholds: session_usd, flow_usd, five_hour_percent (0 = off)
+PUT    /api/config/cost                  Replace them (amounts 0–10 000, percentage 0–100; 400 with the field name otherwise)
+GET    /api/memory/auto                  Size of the project's Claude Code auto memory against its load limits
+POST   /api/memory/auto/open             Open it in the user's editor
 ```
 
 ### Roles and rules
 ```
-GET    /api/roles                        Effective roles table with its layers, sources and the model catalog
+GET    /api/roles                        Effective roles table with its layers, sources and the model catalog (`?catalog=0`: the table alone)
 PUT    /api/roles?scope=global|project   Replace the global or the project layer of the table
 POST   /api/roles/check                  Check a role agent launch (subagent_type, model, effort, prompt) — used by agent_guard
 GET    /api/roles/blocks                 Blocks of the rule hooks in this project over the last 30 days, per hook (the Tím table)
 ```
 
 ### Workflows (history)
+The write routes of the earlier spec/bug workflows are gone; flows replaced them. What stays is the history:
 ```
-POST   /api/workflows                    Start workflow (spec | bug)
 GET    /api/workflows                    List all workflows
 GET    /api/workflows/{id}               Get workflow state
-PUT    /api/workflows/{id}/phase         Transition phase
-POST   /api/workflows/{id}/delegate      Record agent delegation
-POST   /api/workflows/{id}/tasks         Set task list
-POST   /api/workflows/{id}/tasks/{n}/start     Mark task in-progress
-POST   /api/workflows/{id}/tasks/{n}/complete  Mark task done
-DELETE /api/workflows/{id}               Abort workflow
-GET    /api/workflows/{id}/dispatch      Dispatch info for MCP
+POST   /api/workflows/{id}/abort         Abort a workflow
+DELETE /api/workflows/{id}               Delete a workflow
+GET    /api/workflows/{id}/agents        Agents of a workflow
+GET    /api/workflows/{id}/summary       Summary of a finished workflow (`/summary.md` as Markdown)
 ```
 
 ### Retrieval
 ```
-GET    /api/retrieve                     Semantic search (auto-routed code/governance)
+GET    /api/retrieve                     Search over code, governance docs and wiki (all three unless `corpus` is set)
 GET    /api/retrieve/status              Index freshness and backend availability
 POST   /api/retrieve/index               Trigger re-index of governance docs
 POST   /api/retrieve/vexor-index         Start a Vexor index run now (202; 409 while one runs)
@@ -396,23 +374,12 @@ POST   /api/retrieve/vexor-index         Start a Vexor index run now (202; 409 w
 ### Analytics
 ```
 GET    /api/metrics/summary        Summary metrics (total workflows, success rate, avg duration)
-GET    /api/metrics/daily          Daily metrics history (limit up to 365)
+GET    /api/metrics/daily          Daily metrics history
 GET    /api/metrics/agents         Agent performance metrics
-GET    /api/metrics/workflows/{id} Metrics for a specific workflow
-GET    /api/metrics/export         Export metrics as CSV
-GET    /api/metrics/report/{type}  Reports: daily / weekly / monthly
-GET    /api/metrics/predictions    Trend predictions and bottleneck analysis
-GET    /api/metrics/anomalies      Detected anomalies with alert status
-GET    /api/metrics/trends         Trend analysis with top performers
+GET    /api/metrics/projects       Metrics per project
+GET    /api/metrics/workflows      Metrics per workflow
 POST   /api/metrics/aggregate      Trigger daily aggregation manually
 ```
-
-### Briefs
-```
-GET    /api/workflows/{id}/brief            Compact, capped brief for a worker (also returned by /dispatch as `brief`)
-```
-
-The brief also includes, automatically and without agents saving anything, the latest review verdict (PASS/FAIL with must_fix/should_fix counts, the phase it happened in, and a note when later work or a running re-review has outdated it).
 
 ### Voice
 ```
@@ -420,7 +387,7 @@ GET    /api/config/voice                 Transcription and speech settings: stt 
 PUT    /api/config/voice                 Replace them; 400 with the field name on a value out of bounds (silence_ms 300–3000, keys at most 500 characters)
 POST   /api/voice/speech                 Read {"text"} (at most 2000 characters) aloud through the speech endpoint; answers its wav audio, 503 when the speech endpoint, model or voice is empty
 POST   /api/voice/sentences              Record a spoken sentence {session_id, terminal_id, text}; answers 201 {id}, and starts reading the answer from the session transcript
-POST   /api/voice/prompt                 Is this prompt a recorded sentence? {session_id, prompt} → {voice} — used by the voice_prompt hook
+POST   /api/voice/prompt                 Is this prompt a recorded sentence? {session_id, prompt} → {voice} — used by the `prompt` hook
 GET    /api/workflow-agents?session_id=  Agents of that session's flow (the agents_status tool reads it)
 WS     voice_reply                       Event {session_id, terminal_id, sentence_id, text}: the text of Claude's answer to a spoken sentence, to be read aloud
 ```
@@ -470,6 +437,8 @@ WS     /api/terminal/ws        PTY terminal I/O
 
 Environment overrides: `STRATUS_PORT`, `STRATUS_DATA_DIR`.
 
+`.stratus.json` holds commands that run automatically: `verify.command` (at every stop once a flow's plan tasks are done; the hook reads it from this file, never from the server) and `worktree.setup_commands`. Review the file of a cloned repository the way you would review its Makefile.
+
 Two optional keys belong to the roles. `roles` overrides cells of the roles table for this project (same shape as the global file; cells you leave out keep their lower layer):
 
 ```json
@@ -483,6 +452,22 @@ Two optional keys belong to the roles. `roles` overrides cells of the roles tabl
 ```json
 {
   "worktree": {"setup_commands": ["npm ci", "make generate"]}
+}
+```
+
+`verify` runs a command once all tasks of a flow's plan are done, so a plan does not end on a red build. `command` is run with `sh -c` in the session's directory (empty switches it off; one line, at most 300 characters) and `timeout_seconds` kills it (0 = 300, otherwise 10–1800). A failing run blocks the stop of Vedenie or the Koordinátor with the end of its output, at most 3 times in a row. Change it in Settings → „Overenie po dokončení plánu“, with `PUT /api/config/verify`, or in `.stratus.json`:
+
+```json
+{
+  "verify": {"command": "go test ./...", "timeout_seconds": 600}
+}
+```
+
+`cost` sets when Stratus warns about spending; 0 switches a threshold off. `session_usd` flags one session whose cost is above it, `flow_usd` a running flow whose sessions together cost more (both 0–10 000), and `five_hour_percent` the use of your subscription's five-hour window (0–100). The warnings show in Živé and, in the desktop window, as notifications. Change it in Settings → „Strážca nákladov“, with `PUT /api/config/cost`, or in `.stratus.json`:
+
+```json
+{
+  "cost": {"session_usd": 20, "flow_usd": 60, "five_hour_percent": 80}
 }
 ```
 
@@ -544,7 +529,7 @@ Dictation puts text at the cursor and waits for you. Voice mode is the hands-fre
 - one open question (`AskUserQuestion`) held for the dashboard — it answers the question: if the sentence names an option label, that option is chosen (several for a multi-select), otherwise the sentence is the custom answer. A question with more parts, or more open waits, keeps the sentence in the panel and tells you to answer on the card;
 - a permission request, or a question the terminal asks itself (not held for the dashboard) — the sentence is **held** in the panel until the request is gone. **Permissions are never given by voice**: they are decided only in the terminal or through Remote Control. The same holds when a permission dialog is on the terminal screen at the moment of typing, and for the Enter, which is held too.
 
-Before it is typed, the sentence is recorded on the server (`POST /api/voice/sentences`). The `voice_prompt` hook then recognises the prompt on UserPromptSubmit and adds the instruction to answer briefly, in whole sentences, without code, tables, lists and file paths, and to use `agents_status` when you ask what the agents do. The instruction is best effort: a message Claude Code takes in the middle of a turn without UserPromptSubmit is still read aloud, only without it.
+Before it is typed, the sentence is recorded on the server (`POST /api/voice/sentences`). The `prompt` hook then recognises it on UserPromptSubmit and adds the instruction to answer briefly, in whole sentences, without code, tables, lists and file paths, and to use `agents_status` when you ask what the agents do. The instruction is best effort: a message Claude Code takes in the middle of a turn without UserPromptSubmit is still read aloud, only without it.
 
 **What is spoken.**
 
@@ -561,28 +546,11 @@ Before it is typed, the sentence is recorded on the server (`POST /api/voice/sen
 
 ## Architecture
 
-```
-cmd/stratus/        CLI entry point — go:embed for skills, agents, rules, commands
-config/             Config loading (.stratus.json + env overrides)
-db/                 SQLite wrapper — all queries in one package
-orchestration/      Phase state machine of the earlier spec + bug workflows (history)
-flow/               Flow tracker: steps, Superpowers progress, Wiki page at the end
-api/                HTTP server, all REST routes, WebSocket hub, SPA handler
-mcp/                MCP stdio server (JSON-RPC, 20 tools) — thin HTTP proxy
-hooks/              Hook handlers: phase_guard, agent_guard, watcher, session_start, agent_activity, coordinator_stop, ask_question, inbox, session_end, voice_prompt
-voice/              Voice mode on the server: spoken-sentence store, reply reader (session transcript), Speakable text for the speech
-roles/              Roles table (model and effort per role and difficulty), the role instruction, the launch line parser
-shellcmd/           Reads shell commands for the hooks: whether one calls a Stratus approval endpoint
-terminal/           PTY session management + WebSocket I/O (creack/pty + xterm.js)
-worktree/           The Koordinátor's flow worktree: git worktree, .worktreeinclude, dependency setup
-vexor/              CLI wrapper for Vexor code embedding
-frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)
-```
+The package map, the flow, the roles and the Koordinátor are described in [docs/architecture.md](docs/architecture.md). In short:
 
-**Key design principles:**
 - **MCP is a thin proxy** — `mcp/` never touches the DB directly; it translates JSON-RPC calls into HTTP requests to the API server
 - **Hooks are stateless** — read JSON from stdin; allow with `{"continue": true}` and exit 0, block with the reason on stderr and exit 2, or add context through `hookSpecificOutput`; `phase_guard` and `agent_guard` block the call when they cannot read their input, every other hook allows it
-- **Flows follow, they do not gate** — Stratus reads Superpowers skills and files; the earlier workflow state machine (`orchestration/state.go`, `validTransitions`) is kept for history
+- **Flows follow, they do not gate** — Stratus reads Superpowers skills and files; the earlier workflow state machine (`orchestration/state.go`) is kept for history
 - **Single SQLite connection** — `db.DB` is the shared connection passed to all subsystems; no connection pools, no ORMs
 
 ### Database (1 SQLite, 20+ tables)
@@ -602,23 +570,15 @@ frontend/           Svelte 5 + TypeScript + xterm.js dashboard (Vite)
 
 ## Release Process
 
-The frontend is committed as pre-built static files so `go install` works without Node.js.
+The frontend is committed as pre-built static files so `go install` works without Node.js, and only a release commits them.
 
-```bash
-# 1. Make your changes
+In Claude Code, run `/release x.y.z` (the skill in `.claude/skills/release`). It asks for your approval before it pushes, tags or deploys, and it checks first that:
 
-# 2. Build frontend + install locally to test
-make install
-stratus serve   # smoke-test at http://localhost:41777
+- the work is on `origin/main` and `frontend/src` is committed (`make release` stages only `cmd/stratus/static/` and `cmd/stratus/version.go`);
+- `go test ./...` and `cd frontend && npx vitest run && npm run check` pass, and `make test-app` when `cmd/stratus-app` changed since the last tag;
+- **`make check-transcript` passes**: it reads the newest local Claude Code transcript and confirms that Stratus still gets tokens and a model from it. Claude Code may change its transcript format; this catches that before a release, not after.
 
-# 3. Commit everything including built static files
-git add cmd/stratus/static/ <other files>
-git commit -m "feat: ..."
-
-# 4. Tag and push (semver — go install @latest picks the highest tag)
-git tag v0.X.Y
-git push origin main --tags
-```
+Then `make release VERSION=x.y.z` bumps `cmd/stratus/version.go`, builds the frontend, commits the static files, tags `vx.y.z`, pushes and creates the GitHub Release (`go install @latest` picks the highest tag). Do not tag by hand.
 
 ---
 

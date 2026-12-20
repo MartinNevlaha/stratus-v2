@@ -65,7 +65,7 @@
   let skillCreatorCopied = $state(false)
 
   function copySkillCreatorCommand() {
-    navigator.clipboard.writeText('claude /skill-creator')
+    navigator.clipboard.writeText('claude /skill-creator:skill-creator')
     skillCreatorCopied = true
     setTimeout(() => { skillCreatorCopied = false }, 2000)
   }
@@ -636,7 +636,7 @@
         <button class="create-option" onclick={() => { showSkillPicker = false; showSkillCreatorLauncher = true }}>
           <div class="option-icon">✨</div>
           <div class="option-label">AI-assisted</div>
-          <div class="option-desc">Use <code>skill-creator</code> via Claude Code</div>
+          <div class="option-desc">Use the official <code>skill-creator</code> plugin via Claude Code</div>
         </button>
         <button class="create-option" onclick={() => { showSkillPicker = false; showCreateSkill = true }}>
           <div class="option-icon">✏️</div>
@@ -656,9 +656,9 @@
   <div class="modal-overlay" onclick={() => (showSkillCreatorLauncher = false)} role="presentation">
     <div class="modal" role="document" onclick={(e) => e.stopPropagation()}>
       <h3>Launch skill-creator</h3>
-      <p class="launcher-desc">Run the command below in your project directory. The <code>skill-creator</code> skill will guide you through the process interactively.</p>
+      <p class="launcher-desc">Install the official <code>skill-creator</code> plugin once (<code>/plugin install skill-creator@claude-plugins-official</code> in Claude Code), then run the command below in your project directory. The skill will guide you through the process interactively.</p>
       <div class="command-block">
-        <code class="command-text">claude /skill-creator</code>
+        <code class="command-text">claude /skill-creator:skill-creator</code>
         <button class="btn-sm" onclick={copySkillCreatorCommand}>
           {skillCreatorCopied ? '✓ Copied' : 'Copy'}
         </button>

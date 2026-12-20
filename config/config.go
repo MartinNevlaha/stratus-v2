@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -176,6 +177,10 @@ type Config struct {
 	Questions QuestionsConfig `json:"questions"`
 	// Worktree configures the dependency setup of a flow's worktree.
 	Worktree WorktreeConfig `json:"worktree"`
+	// Verify configures the command the Stop hook runs once a flow's plan tasks are all done.
+	Verify VerifyConfig `json:"verify"`
+	// Cost sets the thresholds of the cost alerts; 0 switches each off.
+	Cost CostConfig `json:"cost"`
 }
 
 // Bounds of WorktreeConfig.SetupCommands.
@@ -204,6 +209,79 @@ func ValidateWorktreeConfig(w WorktreeConfig) error {
 		if n := utf8.RuneCountInString(strings.TrimSpace(c)); n < 1 || n > MaxSetupCommandRunes {
 			return fmt.Errorf("setup_commands[%d] must be 1 to %d characters, got %d", i, MaxSetupCommandRunes, n)
 		}
+	}
+	return nil
+}
+
+// Bounds of VerifyConfig.
+const (
+	MaxVerifyCommandRunes = 300
+	MinVerifyTimeout      = 10
+	MaxVerifyTimeout      = 1800
+	DefaultVerifyTimeout  = 300
+)
+
+// VerifyConfig configures the verification run when a flow's plan tasks are all done.
+type VerifyConfig struct {
+	// Command is run with sh -c in the session's working directory; empty switches the run off.
+	Command string `json:"command"`
+	// TimeoutSeconds kills the command after that long; 0 means DefaultVerifyTimeout.
+	TimeoutSeconds int `json:"timeout_seconds"`
+}
+
+// EffectiveTimeout is the limit in seconds the command runs under.
+func (v VerifyConfig) EffectiveTimeout() int {
+	if v.TimeoutSeconds == 0 {
+		return DefaultVerifyTimeout
+	}
+	return v.TimeoutSeconds
+}
+
+// ValidateVerifyConfig rejects a command with a line break or over 300 characters, and a limit
+// that is neither 0 (the default) nor between 10 and 1800 seconds.
+func ValidateVerifyConfig(v VerifyConfig) error {
+	if strings.ContainsAny(v.Command, "\r\n") {
+		return fmt.Errorf("command must be a single line")
+	}
+	if n := utf8.RuneCountInString(v.Command); n > MaxVerifyCommandRunes {
+		return fmt.Errorf("command must be at most %d characters, got %d", MaxVerifyCommandRunes, n)
+	}
+	if v.TimeoutSeconds != 0 && (v.TimeoutSeconds < MinVerifyTimeout || v.TimeoutSeconds > MaxVerifyTimeout) {
+		return fmt.Errorf("timeout_seconds must be 0 (default %d) or between %d and %d, got %d",
+			DefaultVerifyTimeout, MinVerifyTimeout, MaxVerifyTimeout, v.TimeoutSeconds)
+	}
+	return nil
+}
+
+// Bounds of CostConfig.
+const (
+	MaxCostUSD            = 10000
+	MaxFiveHourPercentage = 100
+)
+
+// CostConfig sets when the cost alerts fire; 0 switches an alert off.
+type CostConfig struct {
+	// SessionUSD is the cost of one session above which it is flagged.
+	SessionUSD float64 `json:"session_usd"`
+	// FlowUSD is the summed cost of a running flow's sessions above which it is flagged.
+	FlowUSD float64 `json:"flow_usd"`
+	// FiveHourPercent is the use of the subscription's five-hour window from which it is flagged.
+	FiveHourPercent int `json:"five_hour_percent"`
+}
+
+// ValidateCostConfig rejects an amount that is not between 0 and 10 000 (NaN and infinity
+// included) and a percentage that is not between 0 and 100.
+func ValidateCostConfig(c CostConfig) error {
+	for _, f := range []struct {
+		name string
+		v    float64
+	}{{"session_usd", c.SessionUSD}, {"flow_usd", c.FlowUSD}} {
+		if math.IsNaN(f.v) || f.v < 0 || f.v > MaxCostUSD {
+			return fmt.Errorf("%s must be between 0 and %d, got %v", f.name, MaxCostUSD, f.v)
+		}
+	}
+	if c.FiveHourPercent < 0 || c.FiveHourPercent > MaxFiveHourPercentage {
+		return fmt.Errorf("five_hour_percent must be between 0 and %d, got %d", MaxFiveHourPercentage, c.FiveHourPercent)
 	}
 	return nil
 }

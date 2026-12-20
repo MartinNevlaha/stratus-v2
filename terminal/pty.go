@@ -245,6 +245,8 @@ func (m *Manager) CreateWith(id string, opts CreateOptions) (*Session, error) {
 		FlowID:         opts.FlowID,
 		Model:          opts.Model,
 		Effort:         opts.Effort,
+		SessionName:    opts.SessionName,
+		NoBypass:       opts.NoBypass,
 		CreatedAt:      time.Now().UTC(),
 	}
 	if err := writeSidecar(sock, info); err != nil {
@@ -432,6 +434,16 @@ func (m *Manager) Close(id string) error {
 		return fmt.Errorf("close terminal %s: %w", id, ErrNotFound)
 	}
 	return s.Close()
+}
+
+// Write sends input to terminal id as Session.Write does. It returns ErrNotFound when no
+// terminal has the id.
+func (m *Manager) Write(id string, data []byte) error {
+	s, ok := m.Get(id)
+	if !ok {
+		return fmt.Errorf("write to terminal %s: %w", id, ErrNotFound)
+	}
+	return s.Write(data)
 }
 
 // OnExit makes fn run with the id of each terminal that ends: its holder

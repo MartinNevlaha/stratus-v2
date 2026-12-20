@@ -19,21 +19,14 @@ import (
 // 2025-03-26 is left out: it requires JSON-RPC batches, which this server does not handle.
 var protocolVersions = []string{"2025-06-18", "2024-11-05"}
 
-// instructions reach the model with the tool list (Claude Code shows them as server
-// instructions), so they say when to use which tool, not how each one works. They carry the
-// role instruction with the default table; the SessionStart hook gives the effective one.
-var instructions = `Stratus tracks this project's flows (larger changes done with Superpowers skills), memory, governance docs, and wiki.
-- For a larger change, call flow_start once with a title, the steps you chose and why; when you change the steps, call flow_steps with the reason. Stratus follows the rest from the skills you run and the files they write.
-- In the plan, give each task a line ` + "`**Náročnosť:** jednoduchá|bežná|náročná — <reason in one line>`" + ` (simple: 1–2 files with exact steps; normal: several files fitting into existing code; hard: design decisions, concurrency, security or data migration). When the plan is written, call flow_approve with the flow id (or your session_id) and a one-sentence summary before implementing; Claude Code asks the user to approve it. After the approval you carry out the plan yourself with superpowers:subagent-driven-development. Only when the user asks for the Koordinátor (the plan carried out in its own tab), pass coordinator: true to flow_approve; the Koordinátor then carries out the plan, not you.
-- Before planning, implementing or reviewing, use retrieve for code, governance and wiki context; search, timeline and get_observations recall past decisions.
-` + roles.Instruction(roles.Default()) + "\n" + commsInstructions
-
 // Server handles MCP JSON-RPC communication over stdio.
 type Server struct {
-	instructions string
-	tools        map[string]Tool
-	reader       *bufio.Reader
-	writer       io.Writer
+	// instructionsFn builds the instructions of the initialize reply; nil gives the
+	// default ones.
+	instructionsFn func() string
+	tools          map[string]Tool
+	reader         *bufio.Reader
+	writer         io.Writer
 }
 
 // Tool represents a callable MCP tool.
@@ -56,6 +49,21 @@ func New() *Server {
 		reader: bufio.NewReader(os.Stdin),
 		writer: os.Stdout,
 	}
+}
+
+// SetInstructions sets how the initialize reply gets its instructions; fn is called once
+// per initialize.
+func (s *Server) SetInstructions(fn func() string) {
+	s.instructionsFn = fn
+}
+
+// instructionsText is the instructions of the initialize reply. Without SetInstructions
+// they are the ones of a session with no role and the default roles table.
+func (s *Server) instructionsText() string {
+	if s.instructionsFn != nil {
+		return s.instructionsFn()
+	}
+	return Instructions("", roles.Default())
 }
 
 // Register adds a tool to the server.
@@ -131,12 +139,7 @@ func (s *Server) handle(req jsonRPCRequest) {
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "stratus", "version": "2.0.0"},
-			"instructions": func() string {
-				if s.instructions != "" {
-					return s.instructions
-				}
-				return instructions
-			}(),
+			"instructions":    s.instructionsText(),
 		})
 
 	case "ping":

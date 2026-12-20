@@ -207,11 +207,11 @@ func validateSpecPhaseReadiness(state *WorkflowState, to Phase) []string {
 		if to == PhaseImplement {
 			if len(state.Tasks) == 0 {
 				warnings = append(warnings,
-					"tasks not defined — use /api/workflows/<id>/tasks to set tasks before implementing")
+					"tasks not defined — set the workflow's tasks before implementing")
 			}
 			if state.PlanContent == "" {
 				warnings = append(warnings,
-					"plan not defined — write plan to docs/plans/<slug>.md and set via /api/workflows/<id>/plan")
+					"plan not defined — set the workflow's plan before implementing")
 			}
 		}
 
@@ -261,7 +261,7 @@ func validateBugPhaseReadiness(state *WorkflowState, to Phase) []string {
 		if to == PhaseFix {
 			if len(state.Tasks) == 0 {
 				warnings = append(warnings,
-					"tasks not defined — use /api/workflows/<id>/tasks to set fix tasks before transitioning to fix")
+					"tasks not defined — set the workflow's fix tasks before transitioning to fix")
 			}
 		}
 
@@ -604,7 +604,8 @@ func (c *Coordinator) listActive(query string) ([]*WorkflowState, error) {
 
 // SetSessionID records the Claude Code session ID for a workflow.
 // First-writer-wins: no-op if a session ID is already set.
-// Used when a workflow is first created via POST /api/workflows.
+// The HTTP route that created workflows is removed; workflows are history now and only tests
+// call this.
 func (c *Coordinator) SetSessionID(id, sessionID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -621,7 +622,7 @@ func (c *Coordinator) SetSessionID(id, sessionID string) error {
 
 // UpdateSessionID sets (or replaces) the Claude Code session ID for a workflow.
 // Unlike SetSessionID, this always overwrites the existing value.
-// Used by the /resume skill via PATCH /api/workflows/{id}/session.
+// The HTTP route that patched the session is removed; only tests call this now.
 func (c *Coordinator) UpdateSessionID(id, sessionID string) (*WorkflowState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

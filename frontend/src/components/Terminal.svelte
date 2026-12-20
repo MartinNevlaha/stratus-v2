@@ -7,10 +7,10 @@
   import SttButton from './SttButton.svelte'
   import ImageUploadToast from './ImageUploadToast.svelte'
   import { uploadTerminalFile } from '$lib/api'
-  import { shellQuote } from '$lib/fileDrop'
+  import { shellQuote, hasUriList, localPathsFromUriList, localPathsFromHtml } from '$lib/fileDrop'
   import { appState } from '$lib/store'
   import { sanitizeTerminalPayload } from '$lib/ui'
-  import { readClipboard, writeClipboard } from '$lib/embed'
+  import { readClipboard, writeClipboard, appChannel } from '$lib/embed'
 
   // The server owns the terminal; this component only attaches to it. The id
   // never changes during the component's life (the parent keys on it), so the
@@ -375,7 +375,9 @@
 
     // Drag-and-drop of files of any type.
     const onDragOver = (e: DragEvent) => {
-      if (e.dataTransfer?.types.includes('Files')) {
+      // In the app window a file dragged from another app arrives only as a
+      // text/uri-list (no File), so its path is typed instead of uploaded.
+      if (e.dataTransfer?.types.includes('Files') || (appChannel() !== null && hasUriList(e.dataTransfer))) {
         e.preventDefault()
         dragOver = true
       }
@@ -389,8 +391,20 @@
       e.preventDefault()
       dragOver = false
       const files = e.dataTransfer?.files
-      if (!files?.length) return
-      await handleFileUpload(Array.from(files, (file) => ({ file, name: file.name })))
+      if (files?.length) {
+        await handleFileUpload(Array.from(files, (file) => ({ file, name: file.name })))
+        return
+      }
+      if (appChannel() === null || !hasUriList(e.dataTransfer)) return
+      let paths = localPathsFromUriList(e.dataTransfer!.getData('text/uri-list'))
+      // WebKitGTK blanks the list; the file URI is left in the text/html.
+      if (paths.length === 0) paths = localPathsFromHtml(e.dataTransfer!.getData('text/html'))
+      if (paths.length === 0) return
+      if (canSend()) {
+        autoScroll = true
+        send('input', { id, data: paths.map(shellQuote).join(' ') + ' ' })
+      }
+      toastMessage = paths.length === 1 ? `Súbor: ${paths[0].split('/').pop()}` : `Súbory: ${paths.length}`
     }
     container.addEventListener('dragover', onDragOver)
     container.addEventListener('dragleave', onDragLeave)
@@ -633,7 +647,11 @@
     align-items: center;
   }
 
+  /* content-box: the fit addon sizes xterm from this element's computed height,
+     which with the global border-box includes the padding, so at some window
+     heights it fitted one row too many and the bottom row was cut off. */
   .terminal-container {
+    box-sizing: content-box;
     flex: 1;
     min-height: 0;
     overflow: hidden;

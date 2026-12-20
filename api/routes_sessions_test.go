@@ -124,7 +124,7 @@ func TestHandleListClaudeSessions_EmptyIsArray(t *testing.T) {
 	s := newSessionsServer(t)
 	w := httptest.NewRecorder()
 	s.handleListClaudeSessions(w, httptest.NewRequest(http.MethodGet, "/api/claude-sessions", nil))
-	if got := strings.TrimSpace(w.Body.String()); got != `{"sessions":[]}` {
+	if got := strings.TrimSpace(w.Body.String()); got != `{"sessions":[],"alerts":[]}` {
 		t.Fatalf("body = %s", got)
 	}
 }
@@ -482,5 +482,129 @@ func TestSessionUsage_KeptAfterSessionEndWithRoleModelAndFlow(t *testing.T) {
 	r := rows[0]
 	if r.SessionID != "s1" || r.Role != "lead" || r.Model != "claude-opus-5-5" || r.FlowID != f.ID || r.TokensIn != 137 || r.TokensOut != 8 {
 		t.Errorf("usage row = %+v, want s1 lead claude-opus-5-5 in flow %s with 137/8", r, f.ID)
+	}
+}
+
+func postSessionMeter(s *Server, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/claude-sessions/meter", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	s.handleSessionMeter(w, req)
+	return w
+}
+
+func TestSessionMeter_StoresAndBroadcasts(t *testing.T) {
+	s := newSessionsServer(t)
+	postSessionEvent(s, `{"event":"prompt","session_id":"s1"}`)
+	ch := listenHub(s.hub)
+	const body = `{"session_id":"s1","context_tokens":215000,"context_size":1000000,"cost_usd":12.4}`
+
+	w := postSessionMeter(s, body)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"changed":true}` {
+		t.Fatalf("meter = %d %s, want 200 changed true", w.Code, w.Body.String())
+	}
+	if again := postSessionMeter(s, body); strings.TrimSpace(again.Body.String()) != `{"changed":false}` {
+		t.Errorf("the same meter again = %s, want changed false", again.Body.String())
+	}
+
+	var msgs []Message
+	for done := false; !done; {
+		select {
+		case m := <-ch:
+			msgs = append(msgs, m)
+		default:
+			done = true
+		}
+	}
+	if len(msgs) != 1 || msgs[0].Type != "session_state" {
+		t.Fatalf("messages = %+v, want exactly one session_state", msgs)
+	}
+
+	lw := httptest.NewRecorder()
+	s.handleListClaudeSessions(lw, httptest.NewRequest(http.MethodGet, "/api/claude-sessions", nil))
+	var out struct {
+		Sessions []struct {
+			ContextTokens int     `json:"context_tokens"`
+			ContextSize   int     `json:"context_size"`
+			CostUSD       float64 `json:"cost_usd"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(lw.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Sessions) != 1 || out.Sessions[0].ContextTokens != 215000 || out.Sessions[0].ContextSize != 1000000 || out.Sessions[0].CostUSD != 12.4 {
+		t.Errorf("sessions = %+v, want the stored meter", out.Sessions)
+	}
+}
+
+func TestSessionMeter_UnknownSessionChangesNothing(t *testing.T) {
+	s := newSessionsServer(t)
+	w := postSessionMeter(s, `{"session_id":"nope","context_tokens":5,"context_size":200000,"cost_usd":1}`)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"changed":false}` {
+		t.Errorf("meter of an unknown session = %d %s, want 200 changed false", w.Code, w.Body.String())
+	}
+}
+
+func TestSessionMeter_RejectsOutOfRange(t *testing.T) {
+	s := newSessionsServer(t)
+	postSessionEvent(s, `{"event":"prompt","session_id":"s1"}`)
+	for name, body := range map[string]string{
+		"empty session":    `{"session_id":"","context_tokens":1,"context_size":1,"cost_usd":1}`,
+		"negative tokens":  `{"session_id":"s1","context_tokens":-1,"context_size":1,"cost_usd":1}`,
+		"too many tokens":  `{"session_id":"s1","context_tokens":10000001,"context_size":1,"cost_usd":1}`,
+		"too large window": `{"session_id":"s1","context_tokens":1,"context_size":10000001,"cost_usd":1}`,
+		"negative cost":    `{"session_id":"s1","context_tokens":1,"context_size":1,"cost_usd":-0.1}`,
+		"too high cost":    `{"session_id":"s1","context_tokens":1,"context_size":1,"cost_usd":100001}`,
+		"not json":         `{`,
+	} {
+		if w := postSessionMeter(s, body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: code = %d, want 400 (%s)", name, w.Code, w.Body.String())
+		}
+	}
+	if se := storedClaudeSession(t, s, "s1"); se.ContextTokens != 0 || se.CostUSD != 0 {
+		t.Errorf("session = %+v, want nothing stored by refused meters", se)
+	}
+}
+
+func TestKeepSessionUsage_CopiesCostAndContext(t *testing.T) {
+	s := newSessionsServer(t)
+	s.userHome = t.TempDir()
+	path := sessionTranscript(t, s.userHome)
+	postSessionEvent(s, `{"event":"session_start","session_id":"s1","role":"lead"}`)
+	postSessionMeter(s, `{"session_id":"s1","context_tokens":215000,"context_size":1000000,"cost_usd":12.4}`)
+	postSessionEvent(s, `{"event":"session_end","session_id":"s1","role":"lead","transcript_path":"`+path+`"}`)
+
+	rows, err := s.db.ListSessionUsage(time.Now().Add(-time.Hour))
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("usage rows = %+v, %v; want one", rows, err)
+	}
+	if rows[0].CostUSD != 12.4 || rows[0].ContextTokens != 215000 {
+		t.Errorf("usage row = %+v, want cost 12.4 and context 215000 copied from the session", rows[0])
+	}
+	if n, err := s.db.SessionContextTokens("s1"); err != nil || n != 215000 {
+		t.Errorf("SessionContextTokens after the end = %d, %v; want 215000", n, err)
+	}
+}
+
+func TestSessionEvent_CountsStratusToolCalls(t *testing.T) {
+	s := newSessionsServer(t)
+	for _, body := range []string{
+		`{"event":"tool","session_id":"s1","tool_name":"mcp__stratus__search"}`,
+		`{"event":"tool","session_id":"s1","agent_id":"a1","tool_name":"mcp__stratus__search"}`,
+		`{"event":"tool","session_id":"s1","tool_name":"Bash"}`,
+		`{"event":"tool","session_id":"s1","tool_name":"mcp__other__search"}`,
+		`{"event":"tool","session_id":"s1","tool_name":"mcp__stratus__../x"}`,
+		`{"event":"prompt","session_id":"s1","tool_name":"mcp__stratus__retrieve"}`,
+	} {
+		if w := postSessionEvent(s, body); w.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	got, err := s.db.ToolCalls(time.Now().Add(-48 * time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []db.ToolCallCount{{Tool: "search", Calls: 2}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ToolCalls = %+v, want %+v", got, want)
 	}
 }

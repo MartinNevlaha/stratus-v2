@@ -68,3 +68,12 @@ func TestBuildFTS5Query_SingleTerm_ReturnsSinglePart(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestOpen_CreatesEventsTypeIDIndex(t *testing.T) {
+	d := openTestDB(t)
+	var name string
+	err := d.sql.QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_events_type_id'`).Scan(&name)
+	if err != nil {
+		t.Fatalf("idx_events_type_id missing: %v", err)
+	}
+}

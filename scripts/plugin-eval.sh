@@ -41,7 +41,7 @@ low | medium | high | xhigh | max) perl -0pi -e "s/^effort: .*\\n//m; s/^(model:
 *) echo "STRATUS_EVAL_AGENT_EFFORT must be low, medium, high, xhigh or max" >&2 && exit 2 ;;
 esac
 # A plugin's agents are named <plugin>:<agent>; a bare name would fall back to the general-purpose agent.
-perl -pi -e 's/^agent: delivery-/agent: stratus:delivery-/' "$plugin"/skills/*/SKILL.md
+perl -pi -e 's/^agent: (kontrola|navrh-a-plan|diagnostika|implementacia)\s*$/agent: stratus:$1\n/' "$plugin"/skills/*/SKILL.md
 cp -R "$repo/evals/stratus" "$plugin/evals"
 
 PATH="$work/bin:$PATH" claude plugin eval "$plugin" \

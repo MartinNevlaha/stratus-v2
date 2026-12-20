@@ -53,9 +53,14 @@ type ClaudeSession struct {
 	Overrides []string `json:"overrides,omitempty"`
 	// TokensIn (input + cache read + cache creation) and TokensOut are the totals of the
 	// session's transcript when it was last read.
-	TokensIn      int    `json:"tokens_in"`
-	TokensOut     int    `json:"tokens_out"`
-	TerminalLabel string `json:"terminal_label,omitempty"` // filled by the API, never stored
+	TokensIn  int `json:"tokens_in"`
+	TokensOut int `json:"tokens_out"`
+	// ContextTokens and ContextSize are the context window's fill and size, CostUSD the cost,
+	// as the status line last reported them; 0 until it does.
+	ContextTokens int     `json:"context_tokens"`
+	ContextSize   int     `json:"context_size"`
+	CostUSD       float64 `json:"cost_usd"`
+	TerminalLabel string  `json:"terminal_label,omitempty"` // filled by the API, never stored
 }
 
 // SessionUsage is a session's token totals read from its transcript.
@@ -84,11 +89,15 @@ func ValidSessionEvent(event string) bool {
 const claudeSessionCols = `session_id, terminal_id, state, waiting_type, message, error, permission_mode, started_at, updated_at,
 	model, role, overrides, tokens_in, tokens_out, effort`
 
+// claudeSessionSelectCols adds the meter columns, which only SetSessionMeter writes.
+const claudeSessionSelectCols = claudeSessionCols + `, context_tokens, context_size, cost_usd`
+
 func scanClaudeSession(row interface{ Scan(...any) error }) (ClaudeSession, error) {
 	var s ClaudeSession
 	var overrides string
 	err := row.Scan(&s.SessionID, &s.TerminalID, &s.State, &s.WaitingType, &s.Message, &s.Error,
-		&s.PermissionMode, &s.StartedAt, &s.UpdatedAt, &s.Model, &s.Role, &overrides, &s.TokensIn, &s.TokensOut, &s.Effort)
+		&s.PermissionMode, &s.StartedAt, &s.UpdatedAt, &s.Model, &s.Role, &overrides, &s.TokensIn, &s.TokensOut, &s.Effort,
+		&s.ContextTokens, &s.ContextSize, &s.CostUSD)
 	if err == nil && overrides != "" {
 		if jerr := json.Unmarshal([]byte(overrides), &s.Overrides); jerr != nil {
 			return s, fmt.Errorf("decode overrides of session %s: %w", s.SessionID, jerr)
@@ -140,7 +149,7 @@ func (d *DB) ApplySessionEvent(ev SessionEvent, now time.Time) (ClaudeSession, b
 	ts := now.UTC().Format(time.RFC3339Nano)
 
 	cur, err := scanClaudeSession(d.sql.QueryRow(
-		`SELECT `+claudeSessionCols+` FROM claude_sessions WHERE session_id = ?`, ev.SessionID))
+		`SELECT `+claudeSessionSelectCols+` FROM claude_sessions WHERE session_id = ?`, ev.SessionID))
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return ClaudeSession{}, false, fmt.Errorf("read session %s: %w", ev.SessionID, err)
@@ -231,7 +240,7 @@ func (d *DB) ApplySessionEvent(ev SessionEvent, now time.Time) (ClaudeSession, b
 
 // GetClaudeSession returns the stored session with the id; ok is false when there is none.
 func (d *DB) GetClaudeSession(sessionID string) (s ClaudeSession, ok bool, err error) {
-	s, err = scanClaudeSession(d.sql.QueryRow(`SELECT `+claudeSessionCols+` FROM claude_sessions WHERE session_id = ?`, sessionID))
+	s, err = scanClaudeSession(d.sql.QueryRow(`SELECT `+claudeSessionSelectCols+` FROM claude_sessions WHERE session_id = ?`, sessionID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClaudeSession{}, false, nil
 	}
@@ -245,7 +254,7 @@ func (d *DB) GetClaudeSession(sessionID string) (s ClaudeSession, ok bool, err e
 // after since, oldest start first. Timestamps are compared as parsed times: RFC3339Nano
 // strings do not sort reliably because trailing zeros are trimmed.
 func (d *DB) ListClaudeSessions(since time.Time) ([]ClaudeSession, error) {
-	rows, err := d.sql.Query(`SELECT ` + claudeSessionCols + ` FROM claude_sessions`)
+	rows, err := d.sql.Query(`SELECT ` + claudeSessionSelectCols + ` FROM claude_sessions`)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
 	}
@@ -281,7 +290,7 @@ func (d *DB) ListClaudeSessions(since time.Time) ([]ClaudeSession, error) {
 
 // EndTerminalSessions deletes the sessions bound to a terminal and returns them as ended.
 func (d *DB) EndTerminalSessions(terminalID string) ([]ClaudeSession, error) {
-	rows, err := d.sql.Query(`SELECT `+claudeSessionCols+` FROM claude_sessions WHERE terminal_id = ?`, terminalID)
+	rows, err := d.sql.Query(`SELECT `+claudeSessionSelectCols+` FROM claude_sessions WHERE terminal_id = ?`, terminalID)
 	if err != nil {
 		return nil, fmt.Errorf("list terminal sessions: %w", err)
 	}
@@ -326,4 +335,58 @@ func (d *DB) DeleteSessionsNotInTerminals(live []string) (int, error) {
 		return 0, fmt.Errorf("count deleted sessions: %w", err)
 	}
 	return int(n), nil
+}
+
+// SessionMeter is the context and cost figures the status line reports for a session.
+type SessionMeter struct {
+	SessionID                  string
+	ContextTokens, ContextSize int
+	CostUSD                    float64
+}
+
+// SetSessionMeter stores the status line's figures on an existing session row; a session it
+// does not know is left alone. The cost is the larger of the stored and the reported one, so
+// a session that restarts its count never lowers it. The bool reports whether a figure
+// changed; updated_at stays as it is, so a status line alone never keeps a session listed. The update is one statement, so concurrent status lines cannot undo each other.
+func (d *DB) SetSessionMeter(m SessionMeter, _ time.Time) (ClaudeSession, bool, error) {
+	res, err := d.sql.Exec(`UPDATE claude_sessions
+		SET context_tokens = ?, context_size = ?, cost_usd = MAX(cost_usd, ?)
+		WHERE session_id = ? AND (context_tokens != ? OR context_size != ? OR cost_usd < ?)`,
+		m.ContextTokens, m.ContextSize, m.CostUSD, m.SessionID, m.ContextTokens, m.ContextSize, m.CostUSD)
+	if err != nil {
+		return ClaudeSession{}, false, fmt.Errorf("store meter of session %s: %w", m.SessionID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return ClaudeSession{}, false, fmt.Errorf("count meter update of session %s: %w", m.SessionID, err)
+	}
+	if n == 0 {
+		return ClaudeSession{}, false, nil
+	}
+	s, ok, err := d.GetClaudeSession(m.SessionID)
+	if err != nil || !ok {
+		return ClaudeSession{}, false, err
+	}
+	return s, true, nil
+}
+
+// SessionContextTokens is the context size the status line last reported for the session:
+// from its live row, else from session_usage after it ended, else 0.
+func (d *DB) SessionContextTokens(sessionID string) (int, error) {
+	s, ok, err := d.GetClaudeSession(sessionID)
+	if err != nil {
+		return 0, fmt.Errorf("context tokens of session %s: %w", sessionID, err)
+	}
+	if ok {
+		return s.ContextTokens, nil
+	}
+	var n int
+	err = d.sql.QueryRow(`SELECT context_tokens FROM session_usage WHERE session_id = ?`, sessionID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("context tokens of ended session %s: %w", sessionID, err)
+	}
+	return n, nil
 }

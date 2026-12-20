@@ -27,6 +27,7 @@ type terminalControl interface {
 	List() []terminal.Info
 	LiveForFlow(flowID string) (terminal.Info, bool)
 	Close(id string) error
+	Write(id string, data []byte) error
 }
 
 const (
@@ -69,14 +70,25 @@ func blocksRemoteControl(name, value string) bool {
 	return err != nil || u.Hostname() != "api.anthropic.com"
 }
 
-// leadCommand is the command line of a lead terminal.
+// bypassNotAllowedMsg is the refusal of a lead request for the bypass mode while the roles table
+// does not allow it.
+const bypassNotAllowedMsg = "Režim bez povolení treba najprv povoliť v tabuľke rolí (Tím → Vedenie)."
+
+// errBypassNotAllowed is leadOptions' refusal of a requested bypass mode the lead cell does not allow.
+var errBypassNotAllowed = errors.New(bypassNotAllowedMsg)
+
+// leadCommand is the command line of a lead terminal. The switch to the bypass mode
+// (--allow-dangerously-skip-permissions) is on it only when the cell allows it.
 func leadCommand(claudeBin, rcName, mode string, lead roles.Setting) []string {
 	cmd := []string{claudeBin, "--model", lead.Model}
 	if lead.Effort != "" {
 		cmd = append(cmd, "--effort", lead.Effort)
 	}
-	return append(cmd, "--permission-mode", mode,
-		"--allow-dangerously-skip-permissions", "--remote-control", rcName, "--name", rcName)
+	cmd = append(cmd, "--permission-mode", mode)
+	if lead.AllowBypass {
+		cmd = append(cmd, "--allow-dangerously-skip-permissions")
+	}
+	return append(cmd, "--remote-control", rcName, "--name", rcName)
 }
 
 // leadUnset returns the variables of env that a lead terminal must not get.
@@ -198,9 +210,18 @@ func (s *Server) leadLaunch() (unset, warnings []string) {
 	return leadUnset(env), remoteControlWarnings(env, home, s.projectRoot)
 }
 
-// leadName is the Remote Control and session name of the lead in the terminal with the label.
-func (s *Server) leadName(label string) string {
-	return label + " · " + filepath.Base(s.projectRoot)
+// leadName is the Remote Control and session name of a lead started at the time: its label, the
+// project folder and the start time, so that no two Vedenie sessions of a project share a name.
+func (s *Server) leadName(label string, at time.Time) string {
+	return label + " · " + filepath.Base(s.projectRoot) + " · " + at.Format("02.01. 15:04")
+}
+
+// clock is the current time; tests replace it through Server.now.
+func (s *Server) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // sessionEnv is the environment that tells a lead or coordinator session its role and how to
@@ -257,11 +278,13 @@ func (s *Server) handleListTerminals(w http.ResponseWriter, r *http.Request) {
 }
 
 // leadOptions returns the options of a new lead terminal and the warnings to show before it
-// starts. An empty mode starts it in the mode of the roles table. The caller holds terminalsMu,
-// so that the label stays unique until the terminal is created.
-func (s *Server) leadOptions(claude, mode string, live []terminal.Info) (terminal.CreateOptions, []string) {
+// starts. An empty mode starts it in the mode of the roles table; a stored bypass mode the cell
+// does not allow becomes default, with a warning. A requested bypass mode the cell does not allow
+// is errBypassNotAllowed. The caller holds terminalsMu, so that the label stays unique until the
+// terminal is created.
+func (s *Server) leadOptions(claude, mode string, live []terminal.Info) (terminal.CreateOptions, []string, error) {
 	label := nextLabel(leadLabel, liveOfKind(live, terminal.KindLead))
-	rcName := s.leadName(label)
+	rcName := s.leadName(label, s.clock())
 	unset, warnings := s.leadLaunch()
 	lead := *roles.Default().Lead
 	if table, err := s.effectiveRoles(); err != nil {
@@ -270,12 +293,19 @@ func (s *Server) leadOptions(claude, mode string, live []terminal.Info) (termina
 	} else {
 		lead = *table.Lead
 	}
-	if mode == "" {
+	switch {
+	case mode == roles.BypassMode && !lead.AllowBypass:
+		return terminal.CreateOptions{}, nil, errBypassNotAllowed
+	case mode == "":
 		mode = lead.Mode
+		if mode == roles.BypassMode && !lead.AllowBypass {
+			mode = "default"
+			warnings = append(warnings, "Režim bez povolení nie je v tabuľke rolí povolený, Vedenie beží v režime default.")
+		}
 	}
 	return terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: mode,
 		Command: leadCommand(claude, rcName, mode, lead), Unset: unset, Env: s.sessionEnv("lead"),
-		Model: lead.Model, Effort: lead.Effort}, warnings
+		Model: lead.Model, Effort: lead.Effort, SessionName: rcName, NoBypass: !lead.AllowBypass}, warnings, nil
 }
 
 // handleCreateTerminal starts a lead (Vedenie) or a shell terminal.
@@ -314,7 +344,11 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	defer s.terminalsMu.Unlock()
 	live := s.terminals.List()
 	if in.Kind == terminal.KindLead {
-		opts, warnings = s.leadOptions(claude, in.PermissionMode, live)
+		var err error
+		if opts, warnings, err = s.leadOptions(claude, in.PermissionMode, live); err != nil {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	} else {
 		opts = terminal.CreateOptions{Kind: terminal.KindShell, Label: nextLabel(shellLabel, liveOfKind(live, terminal.KindShell))}
 	}
@@ -357,7 +391,7 @@ func (s *Server) handleTerminalPreflight(w http.ResponseWriter, r *http.Request)
 		warnings = []string{}
 	}
 	label := nextLabel(leadLabel, liveOfKind(s.terminals.List(), terminal.KindLead))
-	json200(w, map[string]any{"warnings": warnings, "next_lead_name": s.leadName(label)})
+	json200(w, map[string]any{"warnings": warnings, "next_lead_name": s.leadName(label, s.clock())})
 }
 
 // onTerminalExit ends the sessions of a terminal that has gone, forgets it as a flow's

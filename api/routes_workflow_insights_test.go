@@ -139,27 +139,6 @@ func TestHandleRunComparison_NoPreviousRun(t *testing.T) {
 	}
 }
 
-func TestHandleSkipTask_SkipsAndRejectsDone(t *testing.T) {
-	s, id := agentTestServer(t)
-	_, _ = s.coordinator.SetTasks(id, []string{"a", "b"})
-	_, _ = s.coordinator.StartTask(id, 0)
-	_, _ = s.coordinator.CompleteTask(id, 0)
-	skip := func(idx string) int {
-		req := httptest.NewRequest(http.MethodPost, "/x", nil)
-		req.SetPathValue("id", id)
-		req.SetPathValue("index", idx)
-		w := httptest.NewRecorder()
-		s.handleSkipTask(w, req)
-		return w.Code
-	}
-	if c := skip("1"); c != http.StatusOK {
-		t.Fatalf("skip pending: %d", c)
-	}
-	if c := skip("0"); c != http.StatusBadRequest {
-		t.Fatalf("skip done: %d, want 400", c)
-	}
-}
-
 func TestHandleRunSummary_ReturnsStoredSummaryAfterComplete(t *testing.T) {
 	s, id := agentTestServer(t)
 	_, _ = s.coordinator.SetRunSummary(id, "## stored report")

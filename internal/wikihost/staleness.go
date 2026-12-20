@@ -39,14 +39,14 @@ func (h *Host) checkStartupStaleness(parent context.Context) {
 	currentSHA = strings.TrimSpace(currentSHA)
 
 	// Get stored HEAD.
-	storedSHA, err := h.database.GetBaseline("wiki_last_head_sha")
+	storedSHA, err := h.database.GetWikiState("wiki_last_head_sha")
 	if err != nil {
 		slog.Warn("startup staleness: get baseline failed", "err", err)
 	}
 
 	// Always update stored HEAD before returning.
 	defer func() {
-		if setErr := h.database.SetBaseline("wiki_last_head_sha", currentSHA); setErr != nil {
+		if setErr := h.database.SetWikiState("wiki_last_head_sha", currentSHA); setErr != nil {
 			slog.Warn("startup staleness: set baseline failed", "err", setErr)
 		}
 	}()

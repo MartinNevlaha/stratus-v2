@@ -142,8 +142,25 @@ func (s *Server) rolesView(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleGetRoles answers GET /api/roles. With catalog=0 it answers the effective table
+// alone, without waiting for the model catalog (a cold one can take seconds), for callers
+// such as the MCP server that only need the table.
 func (s *Server) handleGetRoles(w http.ResponseWriter, r *http.Request) {
-	s.rolesView(w, r)
+	switch r.URL.Query().Get("catalog") {
+	case "":
+		s.rolesView(w, r)
+	case "0":
+		global, project, err := s.loadRoleLayers()
+		if err != nil {
+			log.Printf("roles: %v", err)
+			rolesLoadFailed(w, err)
+			return
+		}
+		eff, _ := roles.Effective(global, project)
+		json200(w, map[string]any{"table": eff})
+	default:
+		jsonErr(w, http.StatusBadRequest, "catalog must be 0 or absent")
+	}
 }
 
 // handlePutRoles replaces the global or the project layer with the body.

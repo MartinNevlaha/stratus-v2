@@ -7,6 +7,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -116,7 +118,8 @@ Commands:
   mcp-serve   Start MCP stdio server
   hook <name> Run a Claude Code hook handler
   init        Initialize stratus in the current project
-              Flags: --force (re-run), --target [claude-code|codex]
+              Flags: --force (re-run), --target [claude-code|codex],
+              --ask-git-push (ask before every git push in this project)
   update      Update stratus binary and refresh project files
   refresh     Refresh agents, skills, and rules from the current binary
               Flags: --target [claude-code|codex]
@@ -195,8 +198,8 @@ func cmdServe() {
 
 	coord := orchestration.NewCoordinator(database)
 	coord.SetWikiStore(database)
-	// The event bus is always created: the coordinator and the dashboard's
-	// prefetcher use it, and the no-op cost is negligible when nobody subscribes.
+	// The event bus is always created. Nothing publishes to it or subscribes to it any more
+	// (the coordinator's SetEventBus is a stub); it stays so the server keeps its SetEventBus seam.
 	eventBus := events.NewInMemoryBus(1000)
 	coord.SetEventBus(eventBus)
 	vexorClient := vexor.New(cfg.Vexor.BinaryPath, cfg.Vexor.Model, cfg.Vexor.TimeoutSec, cfg.Vexor.IndexTimeoutSec).WithRoot(cfg.ProjectRoot)
@@ -604,7 +607,7 @@ func cmdHook() {
 }
 
 // hookHandlers answers `stratus hook <name>`; the stratus plugin's hooks/hooks.json
-// registers each of them with Claude Code.
+// registers each of them with Claude Code, except the legacy entries named below.
 var hookHandlers = map[string]hooks.Handler{
 	"phase_guard":    hooks.PhaseGuard,
 	"agent_guard":    hooks.AgentGuard,
@@ -615,7 +618,14 @@ var hookHandlers = map[string]hooks.Handler{
 	"inbox":          hooks.Inbox,
 	"session_end":    hooks.SessionEnd,
 
-	"coordinator_stop": hooks.CoordinatorStop,
+	// One process per event: hooks.json registers these. The legacy entries watcher, inbox,
+	// coordinator_stop and voice_prompt stay handled for a project whose hooks.json
+	// `stratus refresh` has not rewritten yet.
+	"post_tool": hooks.PostTool,
+	"prompt":    hooks.Prompt,
+	"stop":      hooks.Stop,
+
+	"coordinator_stop": hooks.StopCheck,
 	"voice_prompt":     hooks.VoicePrompt,
 }
 
@@ -635,25 +645,18 @@ func parseInitFlags() (force bool, target string) {
 	return
 }
 
-func cmdInit() {
-	force, target := parseInitFlags()
-	if err := checkTarget(target); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
-	}
-	if target == "codex" {
-		root, _ := os.Getwd()
-		if err := installCodex(root, false); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
-	wd, _ := os.Getwd()
+// initProject writes the project's .stratus.json, its Claude Code files and the sync state, and
+// with askPush the git push rule. It returns false when the project is already initialised and
+// force is off; the rule is still added then, since it does not need the rest of init.
+func initProject(wd string, force, askPush bool) bool {
 	cfgPath := filepath.Join(wd, ".stratus.json")
 
 	if _, err := os.Stat(cfgPath); err == nil && !force {
 		fmt.Println("stratus already initialized (.stratus.json exists) — use --force to re-run")
-		return
+		if askPush {
+			askGitPush(wd) // the rule does not need the rest of init
+		}
+		return false
 	}
 
 	cfgContent := `{
@@ -677,6 +680,9 @@ func cmdInit() {
 
 	allHashes := make(map[string]string)
 	initClaudeCode(wd, allHashes)
+	if askPush {
+		askGitPush(wd)
+	}
 
 	// Record sync state so future refreshes can detect user customizations.
 	if err := saveSyncState(cfgPath, func(cfg *config.Config) {
@@ -686,6 +692,26 @@ func cmdInit() {
 		}
 	}); err != nil {
 		log.Printf("warning: could not save sync state: %v", err)
+	}
+	return true
+}
+
+func cmdInit() {
+	force, target := parseInitFlags()
+	if err := checkTarget(target); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	if target == "codex" {
+		root, _ := os.Getwd()
+		if err := installCodex(root, false); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	wd, _ := os.Getwd()
+	if !initProject(wd, force, slices.Contains(os.Args[2:], "--ask-git-push")) {
+		return
 	}
 
 	// Pull STT Docker image (best-effort — skip if docker not installed)
@@ -708,6 +734,67 @@ func cmdInit() {
 		fmt.Println()
 		fmt.Println(note)
 	}
+}
+
+// askGitPushRule is the permission rule that makes Claude Code ask before every git push.
+const askGitPushRule = "Bash(git push *)"
+
+// askGitPush adds the git push rule to the project's settings and tells the user how it went.
+func askGitPush(wd string) {
+	if err := initAskGitPush(wd); err != nil {
+		log.Printf("warning: could not add the git push rule: %v", err)
+		return
+	}
+	fmt.Printf("Claude Code will ask before git push (%s in permissions.ask of .claude/settings.json).\n", askGitPushRule)
+}
+
+// initAskGitPush adds "Bash(git push *)" to permissions.ask of <wd>/.claude/settings.json, once,
+// creating the file when it is missing. Every other key is kept (the file is written back with
+// sorted keys and two-space indentation). A file that is not a JSON object, or has a
+// permissions or ask of another shape, is left untouched and reported.
+func initAskGitPush(wd string) error {
+	path := filepath.Join(wd, ".claude", "settings.json")
+	settings := map[string]any{}
+	switch data, err := os.ReadFile(path); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("read %s: %w", path, err)
+	default:
+		if err := json.Unmarshal(data, &settings); err != nil {
+			return fmt.Errorf("parse %s: %w", path, err)
+		}
+		if settings == nil { // the file holds null
+			return fmt.Errorf("parse %s: it is not a JSON object", path)
+		}
+	}
+	perms := map[string]any{}
+	if raw, ok := settings["permissions"]; ok {
+		if perms, ok = raw.(map[string]any); !ok {
+			return fmt.Errorf("%s: permissions is not an object", path)
+		}
+	}
+	var ask []any
+	if raw, ok := perms["ask"]; ok {
+		if ask, ok = raw.([]any); !ok {
+			return fmt.Errorf("%s: permissions.ask is not a list", path)
+		}
+	}
+	if slices.Contains(ask, any(askGitPushRule)) {
+		return nil
+	}
+	perms["ask"] = append(ask, askGitPushRule)
+	settings["permissions"] = perms
+	out, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", path, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create directory of %s: %w", path, err)
+	}
+	if err := os.WriteFile(path, append(out, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
 }
 
 // initClaudeCode writes all Claude Code integration files: .mcp.json,
@@ -740,66 +827,65 @@ func initClaudeCode(wd string, allHashes map[string]string) {
 	}
 }
 
+// embeddedNames returns the sorted names of the entries directly under root in fsys,
+// without a ".md" suffix; dirsOnly keeps directories only (skills, plugins).
+func embeddedNames(fsys embed.FS, root string, dirsOnly bool) []string {
+	entries, err := fs.ReadDir(fsys, root)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		if dirsOnly != e.IsDir() {
+			continue
+		}
+		names = append(names, strings.TrimSuffix(e.Name(), ".md"))
+	}
+	slices.Sort(names)
+	return names
+}
+
+var hookCommandRe = regexp.MustCompile(`stratus hook (\w+)`)
+
+// embeddedHookNames returns the sorted, deduplicated names of the hooks the embedded
+// stratus plugin registers.
+func embeddedHookNames() []string {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, m := range hookCommandRe.FindAllSubmatch(data, -1) {
+		names = append(names, string(m[1]))
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// initSummary is the text printed after `stratus init`. It lists what ships from the
+// embedded files, so it cannot drift from them.
+func initSummary() string {
+	var b strings.Builder
+	b.WriteString("stratus initialized!\n\n")
+
+	b.WriteString("Skills written to .claude/skills/:\n")
+	for _, n := range embeddedNames(skillsFS, "skills", true) {
+		fmt.Fprintf(&b, "  /%s\n", n)
+	}
+	b.WriteString("\nLarger changes run as a flow with the Superpowers plugin (flow_start, flow_steps).\n")
+	b.WriteString("Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.\n\n")
+
+	fmt.Fprintf(&b, "Agents written to .claude/agents/: %s\n\n", strings.Join(embeddedNames(agentsFS, "agents", false), ", "))
+	fmt.Fprintf(&b, "Rules written to .claude/rules/: %s\n\n", strings.Join(embeddedNames(rulesFS, "rules", false), ", "))
+	fmt.Fprintf(&b, "Hooks registered by the stratus plugin (.claude/skills/stratus/hooks/hooks.json): %s\n\n", strings.Join(embeddedHookNames(), ", "))
+	b.WriteString("Statusline registered in .claude/settings.json — workflow status visible in Claude Code status bar\n\n")
+	fmt.Fprintf(&b, "Plugins written to .claude/skills/ (Claude Code loads them once the project folder is trusted): %s\n\n", strings.Join(embeddedNames(modsFS, "mods", true), ", "))
+	b.WriteString("ADRs and architecture docs are indexed for retrieve\n")
+	return b.String()
+}
+
 func printInitSummary() {
-	const skills = `Skills written to .claude/skills/:
-  /sync-stratus                — installation health check
-  /vexor-cli                   — semantic file discovery
-  /governance-db               — query governance docs and ADRs
-  /create-architecture         — design ADRs, component diagrams, interfaces
-  /explain-architecture        — read-only architecture explanation
-  /run-tests                   — auto-detect and run test suite
-  /code-review                 — structured code review (PASS/FAIL)
-  /find-bugs                   — systematic bug diagnosis (read-only)
-  /security-review             — security audit (OWASP, secrets, injection)
-  /frontend-design             — distinctive UI design guidance
-  /react-native-best-practices — React Native / Expo performance patterns
-  /system-reminder             — read-only reminder for planning and review agents
-
-Larger changes run as a flow with the Superpowers plugin (flow_start, flow_steps).
-Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`
-
-	const ccAgents = `Agents written to .claude/agents/:
-  navrh-a-plan   — design, ADRs and a plan with a difficulty per task (writes docs/ only)
-  diagnostika    — root cause diagnosis in its own worktree
-  implementacia  — one task of an approved plan, with tests and a commit
-  kontrola       — review of a change against the plan (read-only)
-  Explore        — read-only search on Haiku`
-
-	const rules = `Rules written to .claude/rules/:
-  review-verdict-format — structured PASS/FAIL verdicts
-  tdd-requirements      — test-driven development
-  error-handling        — consistent error patterns`
-
-	const ccHooks = `Hooks registered by the stratus plugin (.claude/skills/stratus/hooks/hooks.json):
-  PreToolUse  phase_guard     — holds the role agents to rule 2 (plan: docs, review: nothing, diagnose: own worktree)
-  PreToolUse  agent_guard     — checks every role agent launch (difficulty, model, effort, plan) against the Stratus roles table
-  PostToolUse watcher         — queues modified files for vexor reindexing
-  SessionStart session_start  — registers the session and tells it how Stratus flows work
-  UserPromptSubmit, PostToolUse inbox — delivers messages from other agent sessions
-  UserPromptSubmit voice_prompt — asks for a short answer when the prompt was spoken into the window
-  SessionEnd  session_end     — marks the session as ended for messaging
-  AskUserQuestion ask_question — holds a question for the dashboard window and answers it from there
-  most events agent_activity  — reports activity to the dashboard; the flow follows Superpowers skills and files
-
-Statusline registered in .claude/settings.json — workflow status visible in Claude Code status bar
-
-Plugins written to .claude/skills/ (Claude Code loads them once the project folder is trusted):
-  stratus     — the hooks above
-  mdview      — click a .md path to read it rendered beside the session (Claude Code 2.1.287+)
-  stratus-hud — this session's flow above the prompt, hook-denial toasts, /stratus pane with the flow and denials`
-
-	fmt.Println("stratus initialized!")
-	fmt.Println()
-	fmt.Println(skills)
-	fmt.Println()
-
-	fmt.Println(ccAgents)
-	fmt.Println()
-	fmt.Println(rules)
-	fmt.Println()
-	fmt.Println(ccHooks)
-	fmt.Println()
-	fmt.Println("Governance docs indexed into DB (CLAUDE.md, rules, skills, agents, ADRs)")
+	fmt.Print(initSummary())
 }
 
 // sha256hex returns the hex-encoded SHA-256 digest of data.
@@ -1138,13 +1224,20 @@ func writeHooks(projectRoot string) error {
 
 	settingsPath := filepath.Join(claudeDir, "settings.json")
 
-	// Read existing settings (best-effort; start with empty map on miss).
-	var settings map[string]any
-	if data, err := os.ReadFile(settingsPath); err == nil {
-		_ = json.Unmarshal(data, &settings)
-	}
-	if settings == nil {
-		settings = map[string]any{}
+	// Read existing settings; a missing file starts empty, one that cannot be read or parsed is
+	// left untouched (writing {} over it would lose the user's settings).
+	settings := map[string]any{}
+	switch data, err := os.ReadFile(settingsPath); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("read %s: %w", settingsPath, err)
+	default:
+		if err := json.Unmarshal(data, &settings); err != nil {
+			return fmt.Errorf("parse %s: %w", settingsPath, err)
+		}
+		if settings == nil { // the file holds null
+			return fmt.Errorf("parse %s: it is not a JSON object", settingsPath)
+		}
 	}
 
 	// The stratus plugin registers the hooks now; once its hooks.json is in place, drop

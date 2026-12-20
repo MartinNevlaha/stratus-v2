@@ -52,30 +52,63 @@ type Approval struct {
 }
 
 // CoordinatorInfo is the Koordinátor that runs the approved plan: its terminal, its Claude
-// session once known, when it started, and why it did not start. Nudges counts the
-// reminders the flow has sent it.
+// session once known, when it started, and why it did not start.
 type CoordinatorInfo struct {
 	TerminalID string `json:"terminal_id,omitempty"`
 	Label      string `json:"label,omitempty"`
 	SessionID  string `json:"session_id,omitempty"`
 	StartedAt  string `json:"started_at,omitempty"`
 	Error      string `json:"error,omitempty"`
-	Nudges     int    `json:"nudges,omitempty"`
+	// Nudges is the count of the earlier per-flow reminder cap; only old flows carry it.
+	Nudges int `json:"nudges,omitempty"`
+}
+
+// Reminders is the state of the reminders a session gets when it stops with plan tasks left:
+// how many went out since the last progress (Done is how many tasks were done then) and
+// whether the user switched them off.
+type Reminders struct {
+	Count int  `json:"count,omitempty"`
+	Done  int  `json:"done,omitempty"`
+	Off   bool `json:"off,omitempty"`
+}
+
+// Verify is the state of the verification run when the plan's tasks are all done: Status is
+// passed or failed, Failures the failing runs in a row and Tail the end of the last failing
+// run's output.
+type Verify struct {
+	Status   string `json:"status"`
+	Failures int    `json:"failures,omitempty"`
+	At       string `json:"at,omitempty"`
+	Tail     string `json:"tail,omitempty"`
+}
+
+// Suggestion is the one lesson Stratus proposes when a flow ends, for the user to add to the
+// project's CLAUDE.md or dismiss. Kind is claude_md, rule or hook (where it fits best) and
+// Status is open, added or dismissed.
+type Suggestion struct {
+	Kind   string `json:"kind"`
+	Text   string `json:"text"`
+	Why    string `json:"why"`
+	Status string `json:"status"`
 }
 
 // Flow is the state of one followed flow. Status is running, done or
 // abandoned; Outcome is merged, pr, discarded, implemented, replaced, closed
 // or empty. Times are RFC3339 strings supplied by the caller.
 type Flow struct {
-	ID          string         `json:"id"`
-	Title       string         `json:"title"`
-	Reason      string         `json:"reason"`
-	Status      string         `json:"status"`
-	Outcome     string         `json:"outcome,omitempty"`
-	LeadSession string         `json:"lead_session"`
-	Sessions    []string       `json:"sessions"`
-	Steps       []Step         `json:"steps"`
-	History     []HistoryEntry `json:"history"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Reason      string `json:"reason"`
+	Status      string `json:"status"`
+	Outcome     string `json:"outcome,omitempty"`
+	LeadSession string `json:"lead_session"`
+	// LeadTerminal is the tab the lead (Vedenie) session runs in and LeadTranscript the
+	// transcript of its current session; both are empty until the lead's events name them.
+	LeadTerminal   string         `json:"lead_terminal,omitempty"`
+	LeadTranscript string         `json:"lead_transcript,omitempty"`
+	Sessions       []string       `json:"sessions"`
+	Steps          []Step         `json:"steps"`
+	History        []HistoryEntry `json:"history"`
 
 	DesignPath    string `json:"design_path,omitempty"`
 	DesignRel     string `json:"design_rel,omitempty"`
@@ -100,6 +133,9 @@ type Flow struct {
 	Branch   string `json:"branch,omitempty"`
 
 	Coordinator *CoordinatorInfo `json:"coordinator,omitempty"`
+	Reminders   *Reminders       `json:"reminders,omitempty"`
+	Verify      *Verify          `json:"verify,omitempty"`
+	Suggestion  *Suggestion      `json:"suggestion,omitempty"`
 
 	Rulings  []string `json:"rulings"`
 	Warnings []string `json:"warnings"`
@@ -421,8 +457,21 @@ func (f *Flow) RecordRaise(change, reason, at string) {
 	f.UpdatedAt = at
 }
 
-// SetCoordinator replaces the coordinator info with c. The nudge count belongs to the flow,
-// so it stays. A new terminal is noted as started at at, and a new error as a failed start.
+// HandOverLead makes sessionID, a new session in the lead's tab, the lead of the flow: the
+// transcript is the new session's and the old session stays among the flow's sessions. The
+// plan approval is kept. It reports false, changing nothing, when sessionID already leads.
+func (f *Flow) HandOverLead(sessionID, transcript, at string) bool {
+	if f.LeadSession == sessionID {
+		return false
+	}
+	f.LeadSession = sessionID
+	f.LeadTranscript = transcript
+	f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: "Vedenie pokračuje v novej relácii."})
+	f.UpdatedAt = at
+	return true
+}
+
+// SetCoordinator replaces the coordinator info with c. The old nudge count stays. A new terminal is noted as started at at, and a new error as a failed start.
 func (f *Flow) SetCoordinator(c CoordinatorInfo, at string) {
 	prev := f.Coordinator
 	if prev != nil {
@@ -451,14 +500,15 @@ func (f *Flow) CoordinatorExited(at string) {
 	f.UpdatedAt = at
 }
 
-// MaxNudges is how many reminders a flow sends its coordinator.
+// MaxNudges is how many reminders in a row a flow sends without progress.
 const MaxNudges = 3
 
-// Nudge decides whether the coordinator that stops now gets a reminder: the flow has a
-// ledger, some plan task is not complete and fewer than MaxNudges reminders went out. On
-// yes it counts the reminder, notes it in the history and returns the text for the coordinator.
-func (f *Flow) Nudge(at string) (string, bool) {
-	if f.LedgerPath == "" || (f.Coordinator != nil && f.Coordinator.Nudges >= MaxNudges) {
+// Remind decides whether the session of who (Vedeniu, Koordinátorovi) that stops now gets a
+// reminder: the flow has a ledger, reminders are not off, some plan task is not complete and
+// fewer than MaxNudges reminders went out since the last progress (a task newly done restarts
+// the count). On yes it counts the reminder, notes it in the history and returns the text.
+func (f *Flow) Remind(who, at string) (string, bool) {
+	if f.LedgerPath == "" || (f.Reminders != nil && f.Reminders.Off) {
 		return "", false
 	}
 	var open []string
@@ -470,15 +520,77 @@ func (f *Flow) Nudge(at string) (string, bool) {
 	if len(open) == 0 {
 		return "", false
 	}
-	if f.Coordinator == nil {
-		f.Coordinator = &CoordinatorInfo{}
+	if f.Reminders == nil {
+		f.Reminders = &Reminders{}
 	}
-	f.Coordinator.Nudges++
+	done := f.DoneTasks()
+	if done > f.Reminders.Done {
+		f.Reminders.Count = 0
+	}
+	if f.Reminders.Count >= MaxNudges {
+		return "", false
+	}
+	f.Reminders.Count++
+	f.Reminders.Done = done
 	f.History = append(f.History, HistoryEntry{At: at, By: "stratus",
-		Change: fmt.Sprintf("Pripomienka Koordinátorovi (%d/%d)", f.Coordinator.Nudges, MaxNudges)})
+		Change: fmt.Sprintf("Pripomienka %s (%d/%d)", who, f.Reminders.Count, MaxNudges)})
 	f.UpdatedAt = at
 	return "Realizácia ešte nie je hotová: chýbajú úlohy " + strings.Join(open, ", ") +
-		". Pokračuj podľa záznamu SDD. Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion.", true
+		". Pokračuj podľa záznamu SDD. Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion." +
+		" Ak ťa používateľ požiadal prestať, skonči bez ďalšej práce.", true
+}
+
+// Limits of the verification run.
+const (
+	// MaxVerifyFailures is how many failing runs in a row block a stop; then the stop passes.
+	MaxVerifyFailures = 3
+	// MaxVerifyTail is how many characters of a failing run's output the flow keeps.
+	MaxVerifyTail = 2000
+)
+
+// VerifyDue says whether a stop is to run the verify command: the flow has a ledger, every plan
+// task is done, and the command has not passed yet nor failed MaxVerifyFailures times in a row.
+func (f *Flow) VerifyDue() bool {
+	if f.LedgerPath == "" || len(f.Tasks) == 0 || f.DoneTasks() != len(f.Tasks) {
+		return false
+	}
+	return f.Verify == nil || (f.Verify.Status == "failed" && f.Verify.Failures < MaxVerifyFailures)
+}
+
+// RecordVerify stores the result of a verify run and notes it in the history. A pass clears the
+// failures; a failure counts and keeps the last MaxVerifyTail characters of the output.
+func (f *Flow) RecordVerify(ok bool, tail, at string) {
+	if ok {
+		f.Verify = &Verify{Status: "passed", At: at}
+		f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: "Overenie prešlo."})
+		f.UpdatedAt = at
+		return
+	}
+	failures := 1
+	if f.Verify != nil && f.Verify.Status == "failed" {
+		failures = f.Verify.Failures + 1
+	}
+	if r := []rune(tail); len(r) > MaxVerifyTail {
+		tail = string(r[len(r)-MaxVerifyTail:])
+	}
+	f.Verify = &Verify{Status: "failed", Failures: failures, At: at, Tail: tail}
+	f.History = append(f.History, HistoryEntry{At: at, By: "stratus",
+		Change: fmt.Sprintf("Overenie zlyhalo (%d/%d).", failures, MaxVerifyFailures)})
+	f.UpdatedAt = at
+}
+
+// SetRemindersOff switches the reminders at a stop off or on and notes it as the user's choice.
+func (f *Flow) SetRemindersOff(off bool, at string) {
+	if f.Reminders == nil {
+		f.Reminders = &Reminders{}
+	}
+	f.Reminders.Off = off
+	change := "Pripomienky zapnuté."
+	if off {
+		change = "Pripomienky vypnuté."
+	}
+	f.History = append(f.History, HistoryEntry{At: at, By: "user", Change: change})
+	f.UpdatedAt = at
 }
 
 // SetWorktree records the checkout the coordinator prepared for the flow.

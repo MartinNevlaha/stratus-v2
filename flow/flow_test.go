@@ -614,3 +614,131 @@ func TestFlow_IgnoresReleaseGrantsOfAnOlderVersion(t *testing.T) {
 		t.Errorf("flow %s still carries release_grants", raw)
 	}
 }
+
+// remindFlow is a flow with a ledger and the given task statuses ("done" or "pending").
+func remindFlow(statuses ...string) *Flow {
+	f := newFlow()
+	f.LedgerPath = "/p/.superpowers/sdd/x/progress.md"
+	for i, s := range statuses {
+		f.Tasks = append(f.Tasks, Task{Index: i + 1, Title: "T", Status: s})
+	}
+	return f
+}
+
+func TestRemind_ThreeInARowWithoutProgress(t *testing.T) {
+	f := remindFlow("done", "pending", "pending")
+	for n := 1; n <= 3; n++ {
+		if _, ok := f.Remind("Vedeniu", t1); !ok {
+			t.Fatalf("reminder %d: ok = false, want true", n)
+		}
+	}
+	if reason, ok := f.Remind("Vedeniu", t1); ok || reason != "" {
+		t.Fatalf("4th reminder = %q %v, want none", reason, ok)
+	}
+	if f.Reminders.Count != 3 {
+		t.Errorf("count = %d, want 3", f.Reminders.Count)
+	}
+	if h := f.History[len(f.History)-1]; h.Change != "Pripomienka Vedeniu (3/3)" || h.By != "stratus" {
+		t.Errorf("last history = %+v", h)
+	}
+}
+
+func TestRemind_ProgressResetsTheCount(t *testing.T) {
+	f := remindFlow("done", "pending", "pending", "pending")
+	f.Remind("Vedeniu", t1)
+	f.Remind("Vedeniu", t1)
+	f.Tasks[1].Status = "done"
+	if _, ok := f.Remind("Vedeniu", t2); !ok {
+		t.Fatal("reminder after progress: ok = false")
+	}
+	if f.Reminders.Count != 1 || f.Reminders.Done != 2 {
+		t.Errorf("reminders = %+v, want count 1 and done 2", f.Reminders)
+	}
+	if h := f.History[len(f.History)-1]; h.Change != "Pripomienka Vedeniu (1/3)" {
+		t.Errorf("last history = %+v", h)
+	}
+}
+
+func TestRemind_OffOrNoLedgerOrAllDoneSendsNothing(t *testing.T) {
+	off := remindFlow("done", "pending")
+	off.Reminders = &Reminders{Off: true}
+	noLedger := remindFlow("done", "pending")
+	noLedger.LedgerPath = ""
+	allDone := remindFlow("done", "done")
+	for name, f := range map[string]*Flow{"off": off, "no ledger": noLedger, "all done": allDone} {
+		before := len(f.History)
+		if reason, ok := f.Remind("Vedeniu", t1); ok || reason != "" {
+			t.Errorf("%s: Remind = %q %v, want none", name, reason, ok)
+		}
+		if len(f.History) != before {
+			t.Errorf("%s: history grew: %+v", name, f.History)
+		}
+	}
+	if off.Reminders.Count != 0 {
+		t.Errorf("off: count = %d, want 0", off.Reminders.Count)
+	}
+}
+
+func TestRemind_NamesOpenTasksAndTheWayOut(t *testing.T) {
+	f := remindFlow("done", "done", "pending", "pending")
+	reason, ok := f.Remind("Koordinátorovi", t1)
+	want := "Realizácia ešte nie je hotová: chýbajú úlohy 3, 4. Pokračuj podľa záznamu SDD. " +
+		"Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion. " +
+		"Ak ťa používateľ požiadal prestať, skonči bez ďalšej práce."
+	if !ok || reason != want {
+		t.Errorf("Remind = %q %v, want %q", reason, ok, want)
+	}
+	if h := f.History[len(f.History)-1]; h.Change != "Pripomienka Koordinátorovi (1/3)" {
+		t.Errorf("last history = %+v", h)
+	}
+}
+
+func TestVerifyDue_OnlyWhenAllTasksAreDone(t *testing.T) {
+	noLedger := remindFlow("done", "done")
+	noLedger.LedgerPath = ""
+	noTasks := remindFlow()
+	failedTwice := remindFlow("done")
+	failedTwice.Verify = &Verify{Status: "failed", Failures: 2}
+	failedThrice := remindFlow("done")
+	failedThrice.Verify = &Verify{Status: "failed", Failures: MaxVerifyFailures}
+	passed := remindFlow("done")
+	passed.Verify = &Verify{Status: "passed"}
+	for name, c := range map[string]struct {
+		f    *Flow
+		want bool
+	}{
+		"all done, never run": {remindFlow("done", "done"), true},
+		"a task open":         {remindFlow("done", "pending"), false},
+		"no ledger":           {noLedger, false},
+		"no tasks":            {noTasks, false},
+		"failed twice":        {failedTwice, true},
+		"failed three times":  {failedThrice, false},
+		"passed already":      {passed, false},
+	} {
+		if got := c.f.VerifyDue(); got != c.want {
+			t.Errorf("%s: VerifyDue = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestRecordVerify_KeepsTheTailAndCounts(t *testing.T) {
+	f := remindFlow("done")
+	f.RecordVerify(false, "first", t1)
+	f.RecordVerify(false, strings.Repeat("x", 3000)+"END", t2)
+	if f.Verify.Status != "failed" || f.Verify.Failures != 2 || f.Verify.At != t2 {
+		t.Errorf("verify = %+v, want failed twice at %s", f.Verify, t2)
+	}
+	if n := len([]rune(f.Verify.Tail)); n != MaxVerifyTail || !strings.HasSuffix(f.Verify.Tail, "END") {
+		t.Errorf("tail has %d characters, ends %q; want %d characters, the end kept", n, f.Verify.Tail[len(f.Verify.Tail)-3:], MaxVerifyTail)
+	}
+	if h := f.History[len(f.History)-1]; h.Change != "Overenie zlyhalo (2/3)." || h.By != "stratus" {
+		t.Errorf("last history = %+v", h)
+	}
+	f.RecordVerify(true, "ignored", t2)
+	if f.Verify.Status != "passed" || f.Verify.Failures != 0 || f.Verify.Tail != "" {
+		t.Errorf("verify after a pass = %+v, want passed with no failures and no tail", f.Verify)
+	}
+	if h := f.History[len(f.History)-1]; h.Change != "Overenie prešlo." {
+		t.Errorf("last history = %+v", h)
+	}
+}

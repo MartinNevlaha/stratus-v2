@@ -20,6 +20,11 @@ const (
 	// sessionUsageInterval is how often a stop may read the session transcript for its usage.
 	sessionUsageInterval = time.Minute
 
+	// Bounds of what the status line may report for a session's meter.
+	sessionMeterBodyLimit  = 4 << 10
+	sessionMeterMaxTokens  = 10_000_000
+	sessionMeterMaxCostUSD = 100_000
+
 	// eventSubagentStop is a session event only for the waits: it never reaches the session row.
 	eventSubagentStop = "subagent_stop"
 )
@@ -45,8 +50,58 @@ type sessionEventInput struct {
 	Overrides []string `json:"overrides"`
 	// Effort is the effort level Claude Code reports for the main thread (effort.level).
 	Effort string `json:"effort"`
+	// Source is why a session_start happened: startup, resume, clear, compact or fork.
+	Source string `json:"source"`
 	// TranscriptPath is the session's transcript, read for its usage on stop and session_end.
 	TranscriptPath string `json:"transcript_path"`
+}
+
+// sessionMeterInput is posted by the status line: the session's context size and cost.
+type sessionMeterInput struct {
+	SessionID     string  `json:"session_id"`
+	ContextTokens int     `json:"context_tokens"`
+	ContextSize   int     `json:"context_size"`
+	CostUSD       float64 `json:"cost_usd"`
+}
+
+// handleSessionMeter stores the context size and cost the status line reports for a known
+// session and broadcasts the session when a figure changed.
+func (s *Server) handleSessionMeter(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, sessionMeterBodyLimit)
+	var in sessionMeterInput
+	if err := decodeBody(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	switch {
+	case in.SessionID == "":
+		jsonErr(w, http.StatusBadRequest, "session_id is required")
+		return
+	case len(in.SessionID) > sessionIDMaxBytes:
+		jsonErr(w, http.StatusBadRequest, "session_id is too long")
+		return
+	case in.ContextTokens < 0 || in.ContextTokens > sessionMeterMaxTokens:
+		jsonErr(w, http.StatusBadRequest, "context_tokens must be from 0 to 10000000")
+		return
+	case in.ContextSize < 0 || in.ContextSize > sessionMeterMaxTokens:
+		jsonErr(w, http.StatusBadRequest, "context_size must be from 0 to 10000000")
+		return
+	case in.CostUSD < 0 || in.CostUSD > sessionMeterMaxCostUSD:
+		jsonErr(w, http.StatusBadRequest, "cost_usd must be from 0 to 100000")
+		return
+	}
+	session, changed, err := s.db.SetSessionMeter(db.SessionMeter{
+		SessionID: in.SessionID, ContextTokens: in.ContextTokens, ContextSize: in.ContextSize, CostUSD: in.CostUSD,
+	}, time.Now())
+	if err != nil {
+		log.Printf("sessions: %v", err)
+		jsonErr(w, http.StatusInternalServerError, "record session meter failed")
+		return
+	}
+	if changed {
+		s.hub.BroadcastJSON("session_state", session)
+	}
+	json200(w, map[string]any{"changed": changed})
 }
 
 // effortLevelRe is what a reported effort level looks like (low, medium, high, xhigh, max).
@@ -105,6 +160,7 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 	}, time.Now())
 	// The event is valid, so what it ended is over whether or not the session row was updated.
 	s.closeWaitsForEvent(in.Event, in.SessionID, in.AgentID, in.ToolName)
+	s.countStratusToolCall(in)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, "record session event failed")
 		return
@@ -115,10 +171,32 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 	if changed {
 		s.hub.BroadcastJSON("session_state", session)
 	}
-	if in.Event == db.SessionEventStart {
+	switch {
+	case in.Event == db.SessionEventTool && in.AgentID == "", in.Event == db.SessionEventEnd:
+		s.clearReminded(in.SessionID) // work went on, or the session is gone: it may be reminded again
+	case in.Event == db.SessionEventStart:
 		s.attachCoordinatorSession(in)
 	}
+	s.followLead(in)
 	json200(w, map[string]any{"changed": changed})
+}
+
+// stratusToolRe matches the name Claude Code gives a tool of the Stratus MCP server.
+var stratusToolRe = regexp.MustCompile(`^mcp__stratus__([a-z_]{1,60})$`)
+
+// countStratusToolCall counts a tool event of a Stratus MCP tool, from the main thread or an
+// agent. A failure is only logged: the event itself is handled all the same.
+func (s *Server) countStratusToolCall(in sessionEventInput) {
+	if in.Event != db.SessionEventTool {
+		return
+	}
+	m := stratusToolRe.FindStringSubmatch(in.ToolName)
+	if m == nil {
+		return
+	}
+	if err := s.db.CountToolCall(m[1], time.Now()); err != nil {
+		log.Printf("session event: %v", err)
+	}
 }
 
 // followVoiceSession tells the voice store what reading answers to spoken sentences needs:
@@ -175,12 +253,55 @@ func (s *Server) readSessionUsage(in sessionEventInput) *db.SessionUsage {
 	if !due {
 		return nil
 	}
-	_, u, err := readAgentTranscript(in.TranscriptPath, 0)
+	_, u, assistantLines, err := readTranscript(in.TranscriptPath, 0)
 	if err != nil {
 		log.Printf("sessions: usage of session %s: %v", in.SessionID, err)
 		return nil
 	}
-	return &db.SessionUsage{TokensIn: u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens, TokensOut: u.OutputTokens}
+	usage := &db.SessionUsage{TokensIn: u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens, TokensOut: u.OutputTokens}
+	// A transcript with assistant lines but no tokens means the format may have changed.
+	unreadable := assistantLines > 0 && usage.TokensIn == 0 && usage.TokensOut == 0
+	if s.markUsageUnreadable(in.SessionID, unreadable) {
+		log.Printf("sessions: usage of session %s: %d assistant lines in the transcript but no tokens; "+
+			"the transcript format may have changed (make check-transcript)", in.SessionID, assistantLines)
+	}
+	if end {
+		s.markUsageUnreadable(in.SessionID, false) // the session row goes with the end
+	}
+	return usage
+}
+
+// markUsageUnreadable records whether the session's transcript, read for its usage, had
+// assistant lines but no tokens. It reports whether the session was newly marked, so the
+// caller logs it once.
+func (s *Server) markUsageUnreadable(sessionID string, unreadable bool) (added bool) {
+	s.usageUnreadableMu.Lock()
+	defer s.usageUnreadableMu.Unlock()
+	if !unreadable {
+		delete(s.usageUnreadable, sessionID)
+		return false
+	}
+	if s.usageUnreadable[sessionID] {
+		return false
+	}
+	if s.usageUnreadable == nil {
+		s.usageUnreadable = map[string]bool{}
+	}
+	s.usageUnreadable[sessionID] = true
+	return true
+}
+
+// countUsageUnreadable counts the marked sessions among the given ones.
+func (s *Server) countUsageUnreadable(sessions []db.ClaudeSession) int {
+	s.usageUnreadableMu.Lock()
+	defer s.usageUnreadableMu.Unlock()
+	n := 0
+	for _, se := range sessions {
+		if s.usageUnreadable[se.SessionID] {
+			n++
+		}
+	}
+	return n
 }
 
 // keepSessionUsage stores a usage read where it outlives the session row, with the session's
@@ -197,7 +318,8 @@ func (s *Server) keepSessionUsage(session db.ClaudeSession, role string, u db.Se
 		}
 	}
 	row := db.SessionUsageRow{SessionID: session.SessionID, Role: cmp.Or(session.Role, role), Model: session.Model,
-		FlowID: flowID, TokensIn: u.TokensIn, TokensOut: u.TokensOut}
+		FlowID: flowID, TokensIn: u.TokensIn, TokensOut: u.TokensOut,
+		ContextTokens: session.ContextTokens, CostUSD: session.CostUSD}
 	if err := s.db.UpsertSessionUsage(row, time.Now()); err != nil {
 		log.Printf("sessions: %v", err)
 	}
@@ -225,7 +347,8 @@ func (s *Server) sessionTranscriptAllowed(path string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
-// handleListClaudeSessions returns the sessions bound to a terminal and recently active unbound ones.
+// handleListClaudeSessions returns the sessions bound to a terminal and recently active unbound
+// ones, and the cost alerts that apply now.
 func (s *Server) handleListClaudeSessions(w http.ResponseWriter, r *http.Request) {
 	sessions, err := s.db.ListClaudeSessions(time.Now().Add(-sessionListWindow))
 	if err != nil {
@@ -244,5 +367,8 @@ func (s *Server) handleListClaudeSessions(w http.ResponseWriter, r *http.Request
 			sessions[i].TerminalLabel = labels[sessions[i].TerminalID]
 		}
 	}
-	json200(w, map[string]any{"sessions": sessions})
+	json200(w, struct {
+		Sessions []db.ClaudeSession `json:"sessions"`
+		Alerts   []sessionAlert     `json:"alerts"`
+	}{sessions, s.costAlerts(sessions)})
 }

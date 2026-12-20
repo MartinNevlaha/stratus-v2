@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
 type recordedCall struct {
@@ -288,12 +290,12 @@ func TestCodexSession_RejectsUnusableIDs(t *testing.T) {
 }
 
 func TestInstructions_MentionComms(t *testing.T) {
-	if !strings.Contains(instructions, "message_send") {
+	if !strings.Contains(Instructions("", roles.Default()), "message_send") {
 		t.Error("default instructions do not mention comms tools")
 	}
 	var calls []recordedCall
 	s := commsServer(t, "codex", `{}`, &calls)
-	if !strings.Contains(s.instructions, "message_send") {
+	if !strings.Contains(s.instructionsText(), "message_send") {
 		t.Error("codex instructions do not mention comms tools")
 	}
 }

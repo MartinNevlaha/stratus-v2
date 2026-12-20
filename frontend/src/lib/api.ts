@@ -1,5 +1,6 @@
 import type {
   Flow,
+  FlowLead,
   Difficulty,
   DashboardState,
   Event,
@@ -39,8 +40,13 @@ import type {
   RoleBlocks,
   ClaudeSession,
   SessionsCheckResponse,
+  AutoMemory,
   UsageResponse,
+  ToolUsageResponse,
   PlanUsage,
+  VerifyConfig,
+  CostConfig,
+  SessionAlert,
   VoiceConfig,
   VoiceConfigUpdate,
   Wait,
@@ -132,9 +138,18 @@ export const listFlows = (status: 'running' | 'done' | 'abandoned' | 'all' = 'ru
   get<{ flows: Flow[] }>('/flows', { status, limit: String(limit) })
 export const closeFlow = (id: string) => post<Flow>(`/flows/${encodeURIComponent(id)}/close`)
 export const startCoordinator = (flowId: string) =>
-  post<{ terminal_id: string; label: string }>(`/flows/${encodeURIComponent(flowId)}/coordinator`)
+  post<{ terminal_id: string; label: string; warnings?: string[] }>(`/flows/${encodeURIComponent(flowId)}/coordinator`)
 export const resumeFlow = (flowId: string, force = false) =>
   post<{ terminal_id: string; label: string; warnings: string[] }>(`/flows/${encodeURIComponent(flowId)}/resume`, { force })
+export const getFlowLead = (flowId: string) => get<FlowLead>(`/flows/${encodeURIComponent(flowId)}/lead`)
+export const startFlowLead = (flowId: string) =>
+  post<{ terminal_id: string; label: string; warnings: string[] }>(`/flows/${encodeURIComponent(flowId)}/lead`)
+export const freshContext = (flowId: string) =>
+  post<{ terminal_id: string; label: string; continued: boolean }>(`/flows/${encodeURIComponent(flowId)}/fresh-context`)
+export const setFlowReminders = (flowId: string, off: boolean) =>
+  put<Flow>(`/flows/${encodeURIComponent(flowId)}/reminders`, { off })
+export const resolveSuggestion = (flowId: string, action: 'add' | 'dismiss') =>
+  post<Flow>(`/flows/${encodeURIComponent(flowId)}/suggestion`, { action })
 export const listWaits = () => get<{ waits: Wait[] }>('/waits')
 export const answerWait = (id: string, answers: Record<string, string>) =>
   post<unknown>(`/waits/${encodeURIComponent(id)}/answer`, { answers })
@@ -142,15 +157,31 @@ export const releaseWait = (id: string) => post<unknown>(`/waits/${encodeURIComp
 export const getQuestionsConfig = () => get<{ wait_seconds: number }>('/config/questions')
 export const updateQuestionsConfig = (c: { wait_seconds: number }) =>
   put<{ wait_seconds: number }>('/config/questions', c)
+export const getVerifyConfig = () => get<VerifyConfig>('/config/verify')
+export const updateVerifyConfig = (c: VerifyConfig) => put<VerifyConfig>('/config/verify', c)
+export const getCostConfig = () => get<CostConfig>('/config/cost')
+export const updateCostConfig = (c: CostConfig) => put<CostConfig>('/config/cost', c)
 export const getVoiceConfig = () => get<VoiceConfig>('/config/voice')
 export const updateVoiceConfig = (body: VoiceConfigUpdate) => put<VoiceConfig>('/config/voice', body)
 export const getRoles = () => get<RolesResponse>('/roles')
 export const saveRoles = (scope: 'global' | 'project', table: RolesTable) =>
   put<RolesResponse>(`/roles?scope=${scope}`, table)
 export const getRoleBlocks = () => get<RoleBlocks>('/roles/blocks')
-export const listClaudeSessions = () => get<{ sessions: ClaudeSession[] }>('/claude-sessions')
+export const listClaudeSessions = () =>
+  get<{ sessions: ClaudeSession[]; alerts: SessionAlert[] }>('/claude-sessions')
 export const getSessionsCheck = () => get<SessionsCheckResponse>('/sessions/check')
+export const getAutoMemory = () => get<AutoMemory>('/memory/auto')
+// The server answers 204, so there is no body to parse.
+export async function openAutoMemory(name: string): Promise<void> {
+  const res = await fetch(BASE + '/memory/auto/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`)
+}
 export const getUsage = (days = 30) => get<UsageResponse>('/usage', { days: String(days) })
+export const getToolUsage = (days = 30) => get<ToolUsageResponse>('/usage/tools', { days: String(days) })
 export const getPlanUsage = () => get<PlanUsage>('/plan-usage')
 export const setTaskDifficulty = (flowId: string, index: number, difficulty: Difficulty) =>
   put<Flow>(`/flows/${encodeURIComponent(flowId)}/tasks/${index}/difficulty`, { difficulty })
@@ -165,10 +196,6 @@ export const getRunComparison = (id: string) =>
   get<RunComparison>(`/workflows/${encodeURIComponent(id)}/comparison`)
 export const getAgentTranscript = (workflowId: string, agentId: string) =>
   get<AgentTranscript>(`/workflows/${encodeURIComponent(workflowId)}/agents/${encodeURIComponent(agentId)}/transcript`)
-export const resetTask = (workflowId: string, index: number) =>
-  post<WorkflowState>(`/workflows/${encodeURIComponent(workflowId)}/tasks/${index}/reset`)
-export const skipTask = (workflowId: string, index: number) =>
-  post<WorkflowState>(`/workflows/${encodeURIComponent(workflowId)}/tasks/${index}/skip`)
 export const listAllAgents = (params?: Record<string, string>) =>
   get<{ agents: MissionAgent[] }>('/workflow-agents', params)
 export const abortWorkflow = (id: string) =>
@@ -185,21 +212,6 @@ export const getWorkflow = (id: string) => get<WorkflowState>(`/workflows/${id}`
 
 export const getWorkflowSummary = (id: string) =>
   get<ChangeSummary | { status: string }>(`/workflows/${id}/summary`)
-
-export const updateWorkflowSummary = (id: string, summary: Partial<ChangeSummary>) =>
-  put<ChangeSummary>(`/workflows/${id}/summary`, summary)
-
-export const transitionPhase = (id: string, phase: string) =>
-  put<WorkflowState>(`/workflows/${id}/phase`, { phase })
-
-export const setTasks = (id: string, tasks: string[]) =>
-  post<WorkflowState>(`/workflows/${id}/tasks`, { tasks })
-
-export const startTask = (id: string, index: number) =>
-  post<WorkflowState>(`/workflows/${id}/tasks/${index}/start`)
-
-export const completeTask = (id: string, index: number) =>
-  post<WorkflowState>(`/workflows/${id}/tasks/${index}/complete`)
 
 // System
 export const getVersion = () => get<VersionInfo>('/system/version')

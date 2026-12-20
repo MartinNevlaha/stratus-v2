@@ -11,6 +11,7 @@ import (
 
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/mcp"
 	"github.com/MartinNevlaha/stratus-v2/planusage"
 )
 
@@ -34,6 +35,8 @@ type sessionUsage struct {
 	FlowID    string `json:"flow_id"`
 	TokensIn  int    `json:"tokens_in"`
 	TokensOut int    `json:"tokens_out"`
+	// CostUSD is the sum of the sessions' costs as the status line reported them.
+	CostUSD float64 `json:"cost_usd"`
 }
 
 func (s *Server) registerUsageRoutes(mux *http.ServeMux) {
@@ -63,17 +66,26 @@ func (s *Server) handlePlanUsage(w http.ResponseWriter, r *http.Request) {
 	json200(w, out)
 }
 
+// usageDays reads ?days (default 30, 1..365). It answers 400 and returns false for any other value.
+func usageDays(w http.ResponseWriter, r *http.Request) (int, bool) {
+	raw := r.URL.Query().Get("days")
+	if raw == "" {
+		return defaultUsageDays, true
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > maxUsageDays {
+		jsonErr(w, http.StatusBadRequest, "days must be a whole number from 1 to 365")
+		return 0, false
+	}
+	return n, true
+}
+
 // handleUsage sums the token usage of the last ?days (default 30, 1..365): the agents by
 // flow, role, level and model, and the sessions by role, model and flow, the largest first.
 func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
-	days := defaultUsageDays
-	if raw := r.URL.Query().Get("days"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > maxUsageDays {
-			jsonErr(w, http.StatusBadRequest, "days must be a whole number from 1 to 365")
-			return
-		}
-		days = n
+	days, ok := usageDays(w, r)
+	if !ok {
+		return
 	}
 	since := time.Now().AddDate(0, 0, -days)
 
@@ -124,6 +136,7 @@ func groupSessionUsage(rows []db.SessionUsageRow) []sessionUsage {
 		}
 		sums[k].TokensIn += r.TokensIn
 		sums[k].TokensOut += r.TokensOut
+		sums[k].CostUSD += r.CostUSD
 	}
 	out := make([]sessionUsage, 0, len(sums))
 	for _, g := range sums {
@@ -134,6 +147,57 @@ func groupSessionUsage(rows []db.SessionUsageRow) []sessionUsage {
 			cmp.Compare(b.TokensIn+b.TokensOut, a.TokensIn+a.TokensOut),
 			cmp.Compare(a.Role, b.Role), cmp.Compare(a.Model, b.Model), cmp.Compare(a.FlowID, b.FlowID),
 		)
+	})
+	return out
+}
+
+// handleToolUsage returns the calls of each Stratus MCP tool over the last ?days (default 30,
+// 1..365) and the memory events by author and type. Every tool the server registers is listed,
+// also with no call, the most called first, so an unused tool shows.
+func (s *Server) handleToolUsage(w http.ResponseWriter, r *http.Request) {
+	days, ok := usageDays(w, r)
+	if !ok {
+		return
+	}
+	since := time.Now().AddDate(0, 0, -days)
+
+	calls, err := s.db.ToolCalls(since)
+	if err != nil {
+		log.Printf("usage tools: %v", err)
+		jsonErr(w, http.StatusInternalServerError, "sum tool calls failed")
+		return
+	}
+	events, err := s.db.EventCounts(since)
+	if err != nil {
+		log.Printf("usage tools: %v", err)
+		jsonErr(w, http.StatusInternalServerError, "count memory events failed")
+		return
+	}
+	if events == nil {
+		events = []db.EventCount{}
+	}
+	json200(w, map[string]any{"days": days, "tools": listToolCalls(calls), "events": events})
+}
+
+// listToolCalls adds every registered tool that has no call yet and orders the list by calls,
+// the most first, then by name.
+func listToolCalls(calls []db.ToolCallCount) []db.ToolCallCount {
+	names := mcp.ToolNames()
+	seen := map[string]bool{}
+	out := make([]db.ToolCallCount, 0, len(names))
+	for _, c := range calls {
+		if slices.Contains(names, c.Tool) { // a tool that is no longer registered is left out
+			out = append(out, c)
+			seen[c.Tool] = true
+		}
+	}
+	for _, name := range names {
+		if !seen[name] {
+			out = append(out, db.ToolCallCount{Tool: name})
+		}
+	}
+	slices.SortFunc(out, func(a, b db.ToolCallCount) int {
+		return cmp.Or(cmp.Compare(b.Calls, a.Calls), cmp.Compare(a.Tool, b.Tool))
 	})
 	return out
 }

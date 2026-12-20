@@ -3,8 +3,8 @@
 `claude plugin eval` cases for Stratus' skills. `make eval-plugin` builds the binary, writes a
 project as `stratus refresh` does, and wraps its skills and agents in a plugin around the
 `stratus` hooks plugin, since `claude plugin eval` takes a plugin (inside it the skills' agents
-are `stratus:delivery-*`, as a plugin's agents are named). It then copies this suite in and runs
-the eval. Extra arguments go to `claude plugin eval`, e.g.:
+are `stratus:kontrola`, `stratus:navrh-a-plan` and `stratus:diagnostika`, as a plugin's agents
+are named). It then copies this suite in and runs the eval. Extra arguments go to `claude plugin eval`, e.g.:
 
     make eval-plugin ARGS="--runs 1 --ablation none --max-cost-usd 5"
 
@@ -33,8 +33,12 @@ triggering the skill about half the time; the default model triggered it in ever
 
 ## Model and effort sweeps
 
-Agents take their model and effort from their frontmatter in `cmd/stratus/agents/`, not from
-`--model`. To check a different setting, run the suite with every agent overridden:
+The four role agents (`kontrola`, `navrh-a-plan`, `diagnostika`, `implementacia`) set no model or
+effort in their frontmatter in `cmd/stratus/agents/`: Stratus takes them from the roles table when
+a session launches one, which `claude plugin eval` does not do. The overrides below rewrite the
+`model:` line of an agent file (and put `effort:` after it), so today they change only agents that
+have a `model:` line, which is `Explore`. To check a different setting, run the suite with every such
+agent overridden:
 
     STRATUS_EVAL_AGENT_EFFORT=medium make eval-plugin ARGS="--runs 3 --ablation none --max-cost-usd 5"
     STRATUS_EVAL_AGENT_MODEL=fable STRATUS_EVAL_AGENT_EFFORT=low make eval-plugin ARGS="--runs 3 --ablation none --max-cost-usd 5"

@@ -60,6 +60,9 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 	switch event.HookEventName {
 	case "SessionStart":
 		p["event"] = "session_start"
+		if event.Source != "" {
+			p["source"] = event.Source // why it started: startup, resume, clear, compact or fork
+		}
 		if event.Model != "" {
 			p["model"] = event.Model
 		}

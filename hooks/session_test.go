@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/roles"
 )
 
@@ -60,17 +61,52 @@ func TestSessionStart_TellsRunningFlowAndRegistersSession(t *testing.T) {
 	if !decision.Continue {
 		t.Fatalf("SessionStart must never block, got %+v", decision)
 	}
-	for _, want := range []string{wantFlowInstruction, "Your running flow: Dark mode (flow-dark-mode)."} {
-		if !strings.Contains(decision.Context, want) {
-			t.Errorf("context lacks %q: %q", want, decision.Context)
-		}
+	if want := "Your running flow: Dark mode (flow-dark-mode)."; !strings.Contains(decision.Context, want) {
+		t.Errorf("context lacks %q: %q", want, decision.Context)
 	}
 	want := []string{
 		`/api/sessions {"content_session_id":"s1","project":"shop"}`,
 		`/api/peers {"project":"shop","project_root":"/home/u/projects/shop","runtime":"claude-code","session_key":"s1"}`,
 	}
-	if got := api.posted(); len(got) < len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("posts = %v, want them to start with %v", got, want)
+	got := api.posted()
+	if len(got) < 3 || !strings.HasPrefix(got[0], "/api/claude-sessions/events ") || got[1] != want[0] || got[2] != want[1] {
+		t.Fatalf("posts = %v, want the session event, then %v", got, want)
+	}
+}
+
+func TestSessionStart_ReportsTheSessionBeforeReadingTheFlow(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		order = append(order, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/api/flows" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"flows": runningFlows})
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(server.Close)
+	u, _ := url.Parse(server.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+
+	SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s1", Source: "clear", Cwd: "/home/u/projects/shop"})
+
+	mu.Lock()
+	defer mu.Unlock()
+	report, read := -1, -1
+	for i, call := range order {
+		if call == "POST /api/claude-sessions/events" && report < 0 {
+			report = i
+		}
+		if call == "GET /api/flows" && read < 0 {
+			read = i
+		}
+	}
+	if report < 0 || read < 0 || report > read {
+		t.Fatalf("calls = %v, want POST /api/claude-sessions/events before GET /api/flows", order)
 	}
 }
 
@@ -102,32 +138,58 @@ func TestSessionStart_NoWorkflowRegistrationLine(t *testing.T) {
 	}
 }
 
-func TestSessionStart_AllowsWhenAPIIsDown(t *testing.T) {
-	t.Setenv("STRATUS_PORT", "1")
-	t.Setenv("STRATUS_ROLE", "lead")
+func TestSessionStart_WithMCP_CarriesOnlyState(t *testing.T) {
+	startFakeAPI(t, runningFlows)
 
-	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s9", Cwd: t.TempDir()})
+	decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s1", Cwd: t.TempDir()})
 
-	if want := wantFlowInstruction + "\n\n" + roles.Instruction(roles.Default()) + "\n" + roles.LeadNote; !decision.Continue || decision.Context != want {
-		t.Fatalf("got %+v, want allow with the flow instruction, the default roles table and the lead note only", decision)
+	if !strings.Contains(decision.Context, "Your running flow:") {
+		t.Errorf("context lacks the running flow: %q", decision.Context)
+	}
+	for _, gone := range []string{"Agenti rolí Stratusu", "flow_start", "flow_approve", "Tabuľka (rola", "Schválený plán realizuješ sám"} {
+		if strings.Contains(decision.Context, gone) {
+			t.Errorf("context carries the static guidance %q: %q", gone, decision.Context)
+		}
 	}
 }
 
-func TestSessionStart_LeadNoteOnlyOutsideCoordinator(t *testing.T) {
+func TestSessionStart_NoFlowNoComms_IsEmpty(t *testing.T) {
 	t.Setenv("STRATUS_PORT", "1")
-	const note = "Schválený plán realizuješ sám. Koordinátor v novej záložke beží, len keď si ho používateľ vypýta; vtedy plán realizuje on a výsledok ti pošle správou."
-	for _, c := range []struct {
-		role string
-		want bool
-	}{{"", true}, {"lead", true}, {"coordinator", false}} {
-		t.Setenv("STRATUS_ROLE", c.role)
+	for _, role := range []string{"", "lead"} {
+		t.Setenv("STRATUS_ROLE", role)
 		decision := SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s9", Cwd: t.TempDir()})
-		if got := strings.Contains(decision.Context, note); got != c.want {
-			t.Errorf("STRATUS_ROLE=%q: context has the lead note = %v, want %v", c.role, got, c.want)
+		if !decision.Continue || decision.Context != "" {
+			t.Errorf("STRATUS_ROLE=%q: got %+v, want allow with an empty context", role, decision)
 		}
-		if !strings.Contains(decision.Context, roles.Instruction(roles.Default())) {
-			t.Errorf("STRATUS_ROLE=%q: context lacks the roles instruction", c.role)
+	}
+}
+
+func TestSessionStart_MCPDisabled_AddsRolesExceptOnResumeAndFork(t *testing.T) {
+	dir := t.TempDir()
+	writeSettings(t, dir, "settings.json", `{"disabledMcpjsonServers":["stratus"]}`)
+	t.Setenv("STRATUS_PORT", "1")
+	for source, want := range map[string]bool{"startup": true, "clear": true, "compact": true, "resume": false, "fork": false} {
+		decision := SessionStart(HookEvent{HookEventName: "SessionStart", Source: source, SessionID: "s1", Cwd: dir})
+		if !strings.Contains(decision.Context, "is disabled for this project") {
+			t.Errorf("source %s: context lacks the disabled notice: %q", source, decision.Context)
 		}
+		if got := strings.Contains(decision.Context, "Agenti rolí Stratusu"); got != want {
+			t.Errorf("source %s: context has the roles = %v, want %v", source, got, want)
+		}
+	}
+}
+
+func TestSessionStart_MCPDisabled_RolesUseTheEffectiveTable(t *testing.T) {
+	dir := t.TempDir()
+	writeSettings(t, dir, "settings.json", `{"disabledMcpjsonServers":["stratus"]}`)
+	table := roles.Default()
+	table.Agents[roles.Review][flow.Normal] = roles.Setting{Model: "opus", Effort: "xhigh"}
+	startRolesAPI(t, table)
+
+	decision := SessionStart(HookEvent{HookEventName: "SessionStart", Source: "compact", SessionID: "s1", Cwd: dir})
+
+	if want := "Kontrola: opus/low | opus/xhigh | opus/high"; !strings.Contains(decision.Context, want) {
+		t.Errorf("context lacks %q: %q", want, decision.Context)
 	}
 }
 
@@ -143,7 +205,7 @@ func TestSessionStart_CoordinatorGetsItsFlowNotTheFlowInstruction(t *testing.T) 
 	if !decision.Continue || !strings.Contains(decision.Context, "Stratus flow: realizuješ schválený plán flow „Dark mode“ (flow-dark-mode)") {
 		t.Fatalf("context lacks the coordinator's flow line: %q", decision.Context)
 	}
-	for _, gone := range []string{wantFlowInstruction, "flow_start", "flow_approve", "Your running flow"} {
+	for _, gone := range []string{"flow_start", "flow_approve", "Your running flow"} {
 		if strings.Contains(decision.Context, gone) {
 			t.Errorf("a Koordinátor session gets %q: %q", gone, decision.Context)
 		}

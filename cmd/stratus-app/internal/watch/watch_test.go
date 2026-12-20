@@ -568,3 +568,96 @@ func TestFetchFrom_UndecodableSessionsAreUnread(t *testing.T) {
 		t.Errorf("state = %+v, want running with unread sessions", got)
 	}
 }
+
+func withAlerts(st ProjectState, alerts ...Alert) ProjectState {
+	st.Alerts = alerts
+	return st
+}
+
+func TestDiff_NewAlertNotifiesOnce(t *testing.T) {
+	prev := stateWith("/p/shop")
+	over := Alert{ID: "session_cost:s1", Scope: "project", Text: "Vedenie: cena relácie 12,40 $ prekročila prah 10 $.", TerminalID: "t1"}
+	next := withAlerts(stateWith("/p/shop"), over)
+
+	got := Diff(prev, next, false)
+	want := Notification{ID: "/p/shop|session_cost:s1", Root: "/p/shop", TerminalID: "t1", Title: "Stratus · shop", Body: over.Text}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("Diff with a new alert = %+v, want %+v", got, want)
+	}
+	if again := Diff(next, withAlerts(stateWith("/p/shop"), over), false); len(again) != 0 {
+		t.Errorf("Diff with the same alert again = %+v, want none", again)
+	}
+}
+
+func TestDiff_AccountAlertIDHasNoRoot(t *testing.T) {
+	five := Alert{ID: "five_hour:1766000000", Scope: "account", Text: "5-hodinové okno predplatného je na 82 % (prah 80 %)."}
+	got := Diff(stateWith("/p/shop"), withAlerts(stateWith("/p/shop"), five), false)
+	if len(got) != 1 || got[0].ID != "five_hour:1766000000" || got[0].Body != five.Text || got[0].Root != "/p/shop" {
+		t.Fatalf("Diff with an account alert = %+v, want one with the ID of the alert alone", got)
+	}
+}
+
+func TestDiff_FirstReadSendsNoAlert(t *testing.T) {
+	next := withAlerts(stateWith("/p/shop"), Alert{ID: "session_cost:s1", Scope: "project", Text: "x"})
+	if got := Diff(ProjectState{}, next, true); len(got) != 0 {
+		t.Errorf("Diff on the first read = %+v, want none", got)
+	}
+}
+
+func TestWatcher_AccountAlertNotifiesOnceAcrossProjects(t *testing.T) {
+	five := Alert{ID: "five_hour:1766000000", Scope: "account", Text: "5-hodinové okno predplatného je na 82 % (prah 80 %)."}
+	states := map[string]ProjectState{
+		"/p/shop": readState("/p/shop"),
+		"/p/blog": readState("/p/blog"),
+	}
+	var notes []Notification
+	w := &Watcher{
+		Fetch: func(_ context.Context, p projects.Project) ProjectState { return states[p.Root] },
+		Projects: func() []projects.Project {
+			return []projects.Project{{Root: "/p/shop", Name: "shop"}, {Root: "/p/blog", Name: "blog"}}
+		},
+		OnNotify: func(n Notification) { notes = append(notes, n) },
+	}
+	ctx := context.Background()
+	w.round(ctx) // first read of both
+
+	for root, st := range states {
+		states[root] = withAlerts(st, five)
+	}
+	w.round(ctx)
+	if len(notes) != 1 || notes[0].ID != five.ID {
+		t.Fatalf("notifications for an alert of the account in two projects = %+v, want one", notes)
+	}
+
+	// A project alert with the same text in both projects is per project; and the account alert
+	// is not sent again when it comes back after a gap.
+	project := Alert{ID: "session_cost:s1", Scope: "project", Text: "x"}
+	for root, st := range states {
+		states[root] = withAlerts(st, five, project)
+	}
+	w.round(ctx)
+	if len(notes) != 3 {
+		t.Fatalf("notifications after a project alert in both projects = %+v, want 3 in all", notes)
+	}
+	for root, st := range states {
+		states[root] = withAlerts(st)
+	}
+	w.round(ctx)
+	for root, st := range states {
+		states[root] = withAlerts(st, five)
+	}
+	w.round(ctx)
+	if len(notes) != 3 {
+		t.Errorf("notifications after the account alert came back = %+v, want no more", notes)
+	}
+}
+
+func TestFetchFrom_ReadsAlerts(t *testing.T) {
+	m, p := fakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"sessions":[],"alerts":[{"id":"session_cost:s1","kind":"session_cost","scope":"project","text":"x","session_id":"s1","terminal_id":"t1"}]}`))
+	})
+	got := FetchFrom(m, nil)(context.Background(), p)
+	if len(got.Alerts) != 1 || got.Alerts[0] != (Alert{ID: "session_cost:s1", Scope: "project", Text: "x", TerminalID: "t1"}) {
+		t.Errorf("alerts = %+v, want the one the server reported", got.Alerts)
+	}
+}

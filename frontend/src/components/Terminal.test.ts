@@ -44,7 +44,12 @@ const api = vi.hoisted(() => ({ uploadTerminalFile: vi.fn() }))
 vi.mock('$lib/api', async (importOriginal) => ({ ...(await importOriginal<object>()), uploadTerminalFile: api.uploadTerminalFile }))
 
 const clip = vi.hoisted(() => ({ readClipboard: vi.fn() }))
-vi.mock('$lib/embed', async (importOriginal) => ({ ...(await importOriginal<object>()), readClipboard: clip.readClipboard }))
+const embed = vi.hoisted(() => ({ channel: null as object | null }))
+vi.mock('$lib/embed', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readClipboard: clip.readClipboard,
+  appChannel: () => embed.channel,
+}))
 
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes'
 import Terminal from './Terminal.svelte'
@@ -80,6 +85,7 @@ beforeEach(() => {
 afterEach(() => {
   api.uploadTerminalFile.mockReset()
   clip.readClipboard.mockReset()
+  embed.channel = null
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -198,6 +204,25 @@ function dropFiles(target: HTMLElement, files: File[]) {
   return e
 }
 
+function dropUriList(target: HTMLElement, list: string, html = '') {
+  const e = new Event('drop', { bubbles: true, cancelable: true })
+  const dataTransfer = {
+    types: ['text/uri-list'],
+    files: [],
+    getData: (t: string) => (t === 'text/uri-list' ? list : t === 'text/html' ? html : ''),
+  }
+  Object.defineProperty(e, 'dataTransfer', { value: dataTransfer })
+  target.querySelector('.terminal-container')!.dispatchEvent(e)
+  return e
+}
+
+function dragOverUriList(target: HTMLElement) {
+  const e = new Event('dragover', { bubbles: true, cancelable: true })
+  Object.defineProperty(e, 'dataTransfer', { value: { types: ['text/uri-list', 'text/html'], files: [] } })
+  target.querySelector('.terminal-container')!.dispatchEvent(e)
+  return e
+}
+
 const settle = () => new Promise((r) => setTimeout(r, 0))
 
 it('should upload dropped files and type their quoted paths', async () => {
@@ -217,6 +242,104 @@ it('should upload dropped files and type their quoted paths', async () => {
     expect(target.textContent).toContain('Súbory: 2')
   } finally {
     await unmount(app as never)
+  }
+})
+
+it('should type quoted local paths when a uri-list is dropped in the app window', () => {
+  embed.channel = {}
+  const fetchSpy = vi.fn()
+  vi.stubGlobal('fetch', fetchSpy)
+  const { target, app, ws } = setup()
+  try {
+    const e = dropUriList(
+      target,
+      "file:///home/u/My%20Pictures/sn%C3%ADmka%20%231.png\r\nfile:///tmp/it's.txt",
+    )
+    expect(e.defaultPrevented).toBe(true)
+    expect(ws.sentOfType('input')).toEqual([
+      { type: 'input', data: { id: 't1', data: "'/home/u/My Pictures/snímka #1.png' '/tmp/it'\\''s.txt' " } },
+    ])
+    flushSync()
+    expect(target.textContent).toContain('Súbory: 2')
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(api.uploadTerminalFile).not.toHaveBeenCalled()
+  } finally {
+    unmount(app as never)
+  }
+})
+
+it('should name the file in the toast when one local file is dropped', () => {
+  embed.channel = {}
+  const { target, app, ws } = setup()
+  try {
+    dropUriList(target, 'file:///home/u/spec.pdf')
+    expect(ws.sentOfType('input')[0].data.data).toBe('/home/u/spec.pdf ')
+    flushSync()
+    expect(target.textContent).toContain('Súbor: spec.pdf')
+  } finally {
+    unmount(app as never)
+  }
+})
+
+it('should type the path from text/html when WebKit blanks the uri-list', () => {
+  embed.channel = {}
+  const { target, app, ws } = setup()
+  try {
+    const html = '<a style="caret-color: rgb(0, 0, 0);">file:///tmp/s/drop%20test%20%C4%BE%20%231.png</a>'
+    const e = dropUriList(target, '', html)
+    expect(e.defaultPrevented).toBe(true)
+    expect(ws.sentOfType('input')).toEqual([
+      { type: 'input', data: { id: 't1', data: "'/tmp/s/drop test ľ #1.png' " } },
+    ])
+    flushSync()
+    expect(target.textContent).toContain('Súbor: drop test ľ #1.png')
+  } finally {
+    unmount(app as never)
+  }
+})
+
+it('should type nothing when the text/html anchor is not a local file', () => {
+  embed.channel = {}
+  const { target, app, ws } = setup()
+  try {
+    dropUriList(target, '', '<a href="https://example.com/a.png">https://example.com/a.png</a>')
+    expect(ws.sentOfType('input')).toEqual([])
+    flushSync()
+    expect(target.textContent).not.toContain('Súbor')
+  } finally {
+    unmount(app as never)
+  }
+})
+
+it('should type nothing when the uri-list holds no local file', () => {
+  embed.channel = {}
+  const { target, app, ws } = setup()
+  try {
+    const e = dropUriList(target, 'https://example.com/a.png')
+    expect(e.defaultPrevented).toBe(true)
+    expect(ws.sentOfType('input')).toEqual([])
+    flushSync()
+    expect(target.textContent).not.toContain('Súbor')
+  } finally {
+    unmount(app as never)
+  }
+})
+
+it('should accept a uri-list drag only in the app window', () => {
+  const { target, app, ws } = setup()
+  try {
+    expect(dragOverUriList(target).defaultPrevented).toBe(false)
+    dropUriList(target, 'file:///home/u/a.txt')
+    expect(ws.sentOfType('input')).toEqual([])
+  } finally {
+    unmount(app as never)
+  }
+  embed.channel = {}
+  const second = setup()
+  try {
+    expect(dragOverUriList(second.target).defaultPrevented).toBe(true)
+  } finally {
+    unmount(second.app as never)
   }
 })
 

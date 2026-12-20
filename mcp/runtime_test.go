@@ -31,8 +31,8 @@ func TestCodexRuntime_RegistersOnlyCommsTools(t *testing.T) {
 	if _, ok := s.tools["message_send"]; !ok {
 		t.Error("codex runtime lacks message_send")
 	}
-	if s.instructions != commsInstructions {
-		t.Errorf("instructions = %q, want commsInstructions", s.instructions)
+	if got := s.instructionsText(); got != commsInstructions {
+		t.Errorf("instructions = %q, want commsInstructions", got)
 	}
 }
 

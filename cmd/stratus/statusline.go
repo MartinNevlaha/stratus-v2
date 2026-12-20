@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -54,6 +55,8 @@ type slInput struct {
 		TotalDurationMS float64 `json:"total_duration_ms"`
 	} `json:"cost"`
 	ContextWindow struct {
+		// TotalInputTokens is the size of the context now, not a running total.
+		TotalInputTokens  int     `json:"total_input_tokens"`
 		ContextWindowSize int     `json:"context_window_size"`
 		UsedPercentage    float64 `json:"used_percentage"`
 		CurrentUsage      struct {
@@ -111,9 +114,38 @@ func cmdStatusline() {
 	if err := recordPlanUsage(cfg.DataDir, in, time.Now()); err != nil {
 		fmt.Fprintln(os.Stderr, "statusline:", err)
 	}
-	state := fetchStratusState(fmt.Sprintf("http://127.0.0.1:%d", cfg.Port))
+	base := fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
+	state := fetchStratusState(base)
 
 	fmt.Print(formatStatusline(in, state))
+	postSessionMeter(base, in)
+}
+
+// meterTimeout bounds the meter post, so a slow server never holds the status line.
+const meterTimeout = 300 * time.Millisecond
+
+// postSessionMeter tells the server the session's context size and cost. It does nothing for
+// input without a session id and ignores every failure: the status line is already printed,
+// and a server that is down or does not know the session needs no report here.
+func postSessionMeter(base string, in slInput) {
+	if in.SessionID == "" {
+		return
+	}
+	body, err := json.Marshal(map[string]any{
+		"session_id":     in.SessionID,
+		"context_tokens": in.ContextWindow.TotalInputTokens,
+		"context_size":   in.ContextWindow.ContextWindowSize,
+		"cost_usd":       in.Cost.TotalCostUSD,
+	})
+	if err != nil {
+		return
+	}
+	client := &http.Client{Timeout: meterTimeout}
+	resp, err := client.Post(base+"/api/claude-sessions/meter", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	resp.Body.Close()
 }
 
 // recordPlanUsage folds the plan's limit windows from in into the saved ones for the dashboard

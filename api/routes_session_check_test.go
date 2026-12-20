@@ -33,8 +33,9 @@ type sessionCheckView struct {
 }
 
 type sessionCheckResponse struct {
-	Sessions     []sessionCheckView `json:"sessions"`
-	FastModeUser bool               `json:"fast_mode_user"`
+	Sessions        []sessionCheckView `json:"sessions"`
+	FastModeUser    bool               `json:"fast_mode_user"`
+	UsageUnreadable int                `json:"usage_unreadable"`
 }
 
 func getSessionCheck(t *testing.T, s *Server) sessionCheckResponse {
@@ -206,7 +207,7 @@ func TestSessionCheck_EmptyIsArray(t *testing.T) {
 	s, _ := newTerminalsServer(t, t.TempDir())
 	w := httptest.NewRecorder()
 	s.handleSessionCheck(w, httptest.NewRequest(http.MethodGet, "/api/sessions/check", nil))
-	if got := w.Body.String(); got != "{\"fast_mode_user\":false,\"sessions\":[]}\n" {
+	if got := w.Body.String(); got != "{\"fast_mode_user\":false,\"sessions\":[],\"usage_unreadable\":0}\n" {
 		t.Fatalf("body = %s", got)
 	}
 }
@@ -225,5 +226,25 @@ func TestModelMatchesAlias(t *testing.T) {
 		if got := modelMatches(c.model, c.alias); got != c.want {
 			t.Errorf("modelMatches(%q, %q) = %v, want %v", c.model, c.alias, got, c.want)
 		}
+	}
+}
+
+// A session whose transcript has assistant lines but yields no tokens is counted, as long as
+// the session is one the check lists.
+func TestSessionsCheck_ReportsUnreadableUsage(t *testing.T) {
+	s, _ := newTerminalsServer(t, t.TempDir())
+	s.userHome = t.TempDir()
+	if n := getSessionCheck(t, s).UsageUnreadable; n != 0 {
+		t.Fatalf("usage_unreadable = %d without sessions, want 0", n)
+	}
+	postSessionEvent(s, `{"event":"session_start","session_id":"s1"}`)
+	s.markUsageUnreadable("s1", true)
+	s.markUsageUnreadable("gone", true) // not in the session list: not counted
+	if n := getSessionCheck(t, s).UsageUnreadable; n != 1 {
+		t.Errorf("usage_unreadable = %d, want 1 (only the listed session)", n)
+	}
+	s.markUsageUnreadable("s1", false)
+	if n := getSessionCheck(t, s).UsageUnreadable; n != 0 {
+		t.Errorf("usage_unreadable = %d after clearing, want 0", n)
 	}
 }

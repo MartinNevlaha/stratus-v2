@@ -355,3 +355,110 @@ func TestMigrate_AddsClaudeSessionColumns(t *testing.T) {
 		t.Fatalf("session = %+v, want the reported effort stored in the old database", s)
 	}
 }
+
+func TestSetSessionMeter_UpdatesAKnownSession(t *testing.T) {
+	d := openTestDB(t)
+	mustApply(t, d, SessionEvent{Event: SessionEventPrompt, SessionID: "s1"}, sessionT0)
+	got, changed, err := d.SetSessionMeter(SessionMeter{SessionID: "s1", ContextTokens: 215000, ContextSize: 1000000, CostUSD: 12.4}, sessionT0)
+	if err != nil || !changed {
+		t.Fatalf("SetSessionMeter changed=%v err=%v, want a change", changed, err)
+	}
+	if got.ContextTokens != 215000 || got.ContextSize != 1000000 || got.CostUSD != 12.4 || got.State != "working" {
+		t.Errorf("returned session = %+v, want 215000 / 1000000 / 12.4 and the state kept", got)
+	}
+	if s := storedSession(t, d, "s1"); s.ContextTokens != 215000 || s.ContextSize != 1000000 || s.CostUSD != 12.4 {
+		t.Errorf("stored session = %+v, want the meter", s)
+	}
+	if _, changed, _ := d.SetSessionMeter(SessionMeter{SessionID: "s1", ContextTokens: 215000, ContextSize: 1000000, CostUSD: 12.4}, sessionT0); changed {
+		t.Error("the same meter reported twice should change nothing")
+	}
+}
+
+func TestSetSessionMeter_UnknownSessionChangesNothing(t *testing.T) {
+	d := openTestDB(t)
+	_, changed, err := d.SetSessionMeter(SessionMeter{SessionID: "nope", ContextTokens: 5, ContextSize: 200000, CostUSD: 1}, sessionT0)
+	if err != nil || changed {
+		t.Fatalf("SetSessionMeter changed=%v err=%v, want no change and no error", changed, err)
+	}
+	if _, ok, _ := d.GetClaudeSession("nope"); ok {
+		t.Error("a meter must not create a session row")
+	}
+}
+
+func TestSetSessionMeter_CostNeverDrops(t *testing.T) {
+	d := openTestDB(t)
+	mustApply(t, d, SessionEvent{Event: SessionEventPrompt, SessionID: "s1"}, sessionT0)
+	d.SetSessionMeter(SessionMeter{SessionID: "s1", ContextTokens: 10, ContextSize: 200000, CostUSD: 5.0}, sessionT0)
+	got, changed, err := d.SetSessionMeter(SessionMeter{SessionID: "s1", ContextTokens: 20, ContextSize: 200000, CostUSD: 0.4}, sessionT0)
+	if err != nil || !changed {
+		t.Fatalf("SetSessionMeter changed=%v err=%v, want the context change stored", changed, err)
+	}
+	if got.CostUSD != 5.0 || got.ContextTokens != 20 {
+		t.Errorf("session = %+v, want cost 5.0 kept and context 20", got)
+	}
+}
+
+func TestApplySessionEvent_KeepsTheMeter(t *testing.T) {
+	d := openTestDB(t)
+	mustApply(t, d, SessionEvent{Event: SessionEventPrompt, SessionID: "s1"}, sessionT0)
+	d.SetSessionMeter(SessionMeter{SessionID: "s1", ContextTokens: 10, ContextSize: 200000, CostUSD: 5.0}, sessionT0)
+	s, _ := mustApply(t, d, SessionEvent{Event: SessionEventStop, SessionID: "s1"}, sessionT0)
+	if s.ContextTokens != 10 || s.CostUSD != 5.0 {
+		t.Errorf("session after a stop = %+v, want the meter kept", s)
+	}
+	if st := storedSession(t, d, "s1"); st.ContextTokens != 10 || st.ContextSize != 200000 || st.CostUSD != 5.0 {
+		t.Errorf("stored = %+v, want the meter kept", st)
+	}
+}
+
+func TestSessionContextTokens_FallsBackToSessionUsage(t *testing.T) {
+	d := openTestDB(t)
+	if n, err := d.SessionContextTokens("none"); err != nil || n != 0 {
+		t.Fatalf("unknown session = %d, %v; want 0", n, err)
+	}
+	if err := d.UpsertSessionUsage(SessionUsageRow{SessionID: "s1", ContextTokens: 150000}, sessionT0); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d.SessionContextTokens("s1"); err != nil || n != 150000 {
+		t.Errorf("ended session = %d, %v; want 150000 from session_usage", n, err)
+	}
+	mustApply(t, d, SessionEvent{Event: SessionEventPrompt, SessionID: "s1"}, sessionT0)
+	d.SetSessionMeter(SessionMeter{SessionID: "s1", ContextTokens: 90000, ContextSize: 200000}, sessionT0)
+	if n, err := d.SessionContextTokens("s1"); err != nil || n != 90000 {
+		t.Errorf("live session = %d, %v; want 90000 from the live row", n, err)
+	}
+}
+
+// A database from before the meter columns gets them on open.
+func TestMigrate_AddsMeterColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`CREATE TABLE claude_sessions (
+		session_id TEXT PRIMARY KEY, terminal_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'idle',
+		waiting_type TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+		permission_mode TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+		model TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', overrides TEXT NOT NULL DEFAULT '',
+		tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, effort TEXT NOT NULL DEFAULT '');
+		INSERT INTO claude_sessions (session_id, terminal_id, started_at, updated_at) VALUES ('s1', 'lead-1', 'a', 'b');
+		CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, role TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+		flow_id TEXT NOT NULL DEFAULT '', tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);`); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("open the old database: %v", err)
+	}
+	defer d.Close()
+	s, changed, err := d.SetSessionMeter(SessionMeter{SessionID: "s1", ContextTokens: 7, ContextSize: 200000, CostUSD: 1.5}, sessionT0)
+	if err != nil || !changed || s.ContextTokens != 7 || s.CostUSD != 1.5 {
+		t.Fatalf("meter in the old database = %+v changed=%v err=%v", s, changed, err)
+	}
+	if err := d.UpsertSessionUsage(SessionUsageRow{SessionID: "s1", ContextTokens: 7, CostUSD: 1.5}, sessionT0); err != nil {
+		t.Fatalf("session_usage in the old database: %v", err)
+	}
+}

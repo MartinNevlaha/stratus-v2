@@ -7,6 +7,10 @@
     updateWikiConfig,
     getQuestionsConfig,
     updateQuestionsConfig,
+    getVerifyConfig,
+    getCostConfig,
+    updateCostConfig,
+    updateVerifyConfig,
     getVoiceConfig,
     updateVoiceConfig,
     getLanguage,
@@ -66,6 +70,31 @@
   let questionsSaveMsg = $state<string | null>(null)
   let questionsSaveError = $state<string | null>(null)
 
+  // Verification after the plan: the command the Stop hook runs once all plan tasks are done.
+  // Saving stays off until the stored settings were read: the empty fields would be saved as zeros.
+  let verifyLoaded = $state(false)
+  let costLoaded = $state(false)
+  let verifyCommand = $state('')
+  let verifyTimeout = $state<number | null>(null)
+  // An empty limit means the server's default of 300 s; otherwise it is a whole number from 10 to 1800.
+  let verifyValid = $derived(verifyTimeout === null || (Number.isInteger(verifyTimeout) && verifyTimeout >= 10 && verifyTimeout <= 1800))
+  let verifySaving = $state(false)
+  let verifySaveMsg = $state<string | null>(null)
+  let verifySaveError = $state<string | null>(null)
+
+  // Cost guard: thresholds of the alerts; 0 switches an alert off. An empty field binds to null.
+  let costSession = $state<number | null>(0)
+  let costFlow = $state<number | null>(0)
+  let costFiveHour = $state<number | null>(0)
+  const costAmountOk = (v: number | null) => v !== null && Number.isFinite(v) && v >= 0 && v <= 10000
+  let costValid = $derived(
+    costAmountOk(costSession) && costAmountOk(costFlow) &&
+    costFiveHour !== null && Number.isInteger(costFiveHour) && costFiveHour >= 0 && costFiveHour <= 100,
+  )
+  let costSaving = $state(false)
+  let costSaveMsg = $state<string | null>(null)
+  let costSaveError = $state<string | null>(null)
+
   // Voice settings. The server never sends a key back; a key typed here is sent once and the field is cleared.
   let voice = $state<VoiceConfig>({
     stt: { endpoint: '', model: '', language: '', has_key: false },
@@ -79,6 +108,8 @@
   let voiceSaveError = $state<string | null>(null)
 
   onMount(async () => {
+    void loadVerify() // on its own: the other cards need not wait for it
+    void loadCost()
     try {
       const [llmCfg, wCfg, langRes, qCfg, vCfg] = await Promise.all([
         getLLMConfig(),
@@ -98,6 +129,29 @@
       loading = false
     }
   })
+
+  async function loadVerify() {
+    try {
+      const v = await getVerifyConfig()
+      verifyCommand = v.command
+      verifyTimeout = v.timeout_seconds || null
+      verifyLoaded = true
+    } catch (e) {
+      verifySaveError = messageOf(e) || 'Nastavenie overenia sa nenačítalo'
+    }
+  }
+
+  async function loadCost() {
+    try {
+      const c = await getCostConfig()
+      costSession = c.session_usd
+      costFlow = c.flow_usd
+      costFiveHour = c.five_hour_percent
+      costLoaded = true
+    } catch (e) {
+      costSaveError = messageOf(e) || 'Nastavenie strážcu nákladov sa nenačítalo'
+    }
+  }
 
   async function saveLang() {
     langSaving = true
@@ -144,6 +198,42 @@
       questionsSaveError = messageOf(e) || 'Uloženie zlyhalo'
     } finally {
       questionsSaving = false
+    }
+  }
+
+  async function saveVerify() {
+    verifySaving = true
+    verifySaveMsg = null
+    verifySaveError = null
+    try {
+      const saved = await updateVerifyConfig({ command: verifyCommand, timeout_seconds: verifyTimeout ?? 0 })
+      verifyCommand = saved.command
+      verifyTimeout = saved.timeout_seconds || null
+      verifySaveMsg = 'Uložené'
+      setTimeout(() => { verifySaveMsg = null }, 3000)
+    } catch (e) {
+      verifySaveError = messageOf(e) || 'Uloženie zlyhalo'
+    } finally {
+      verifySaving = false
+    }
+  }
+
+  async function saveCost() {
+    if (costSession === null || costFlow === null || costFiveHour === null) return
+    costSaving = true
+    costSaveMsg = null
+    costSaveError = null
+    try {
+      const saved = await updateCostConfig({ session_usd: costSession, flow_usd: costFlow, five_hour_percent: costFiveHour })
+      costSession = saved.session_usd
+      costFlow = saved.flow_usd
+      costFiveHour = saved.five_hour_percent
+      costSaveMsg = 'Uložené'
+      setTimeout(() => { costSaveMsg = null }, 3000)
+    } catch (e) {
+      costSaveError = messageOf(e) || 'Uloženie zlyhalo'
+    } finally {
+      costSaving = false
     }
   }
 
@@ -265,6 +355,72 @@
         {/if}
         {#if questionsSaveError}
           <span class="err-msg">{questionsSaveError}</span>
+        {/if}
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Overenie po dokončení plánu</h3>
+      <p class="section-desc">
+        Príkaz, ktorý sa spustí, keď sú hotové všetky úlohy plánu (napríklad testy alebo build).
+        Kým zlyháva, Claude nemôže skončiť; najviac 3 zlyhania po sebe. Prázdny príkaz overenie vypne.
+      </p>
+
+      <div class="form-group">
+        <label for="verify-command">Príkaz</label>
+        <input id="verify-command" type="text" maxlength="300" placeholder="go test ./..." bind:value={verifyCommand} />
+      </div>
+      <div class="form-group">
+        <label for="verify-timeout">Limit (s)</label>
+        <input id="verify-timeout" type="number" min="10" max="1800" placeholder="300" bind:value={verifyTimeout} />
+        <span class="hint">10 až 1800; prázdne = 300.</span>
+      </div>
+
+      <div class="actions">
+        <button class="btn-primary" onclick={saveVerify} disabled={verifySaving || !verifyValid || !verifyLoaded}>
+          {verifySaving ? 'Ukladá sa…' : 'Uložiť'}
+        </button>
+        {#if verifySaveMsg}
+          <span class="ok-msg">{verifySaveMsg}</span>
+        {/if}
+        {#if verifySaveError}
+          <span class="err-msg">{verifySaveError}</span>
+        {/if}
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Strážca nákladov</h3>
+      <p class="section-desc">
+        Keď cena relácie, cena bežiaceho flowu alebo využitie 5-hodinového okna predplatného prekročí prah,
+        Stratus to ukáže v Agentoch a okno pošle upozornenie. 0 = vypnuté.
+      </p>
+
+      <div class="form-group">
+        <label for="cost-session">Relácia ($)</label>
+        <input id="cost-session" type="number" min="0" max="10000" step="any" bind:value={costSession} />
+        <span class="hint">0 až 10 000; 0 = vypnuté.</span>
+      </div>
+      <div class="form-group">
+        <label for="cost-flow">Flow ($)</label>
+        <input id="cost-flow" type="number" min="0" max="10000" step="any" bind:value={costFlow} />
+        <span class="hint">Súčet relácií bežiaceho flowu; 0 = vypnuté.</span>
+      </div>
+      <div class="form-group">
+        <label for="cost-five-hour">5-hodinové okno (%)</label>
+        <input id="cost-five-hour" type="number" min="0" max="100" step="1" bind:value={costFiveHour} />
+        <span class="hint">0 až 100; 0 = vypnuté.</span>
+      </div>
+
+      <div class="actions">
+        <button class="btn-primary" onclick={saveCost} disabled={costSaving || !costValid || !costLoaded}>
+          {costSaving ? 'Ukladá sa…' : 'Uložiť'}
+        </button>
+        {#if costSaveMsg}
+          <span class="ok-msg">{costSaveMsg}</span>
+        {/if}
+        {#if costSaveError}
+          <span class="err-msg">{costSaveError}</span>
         {/if}
       </div>
     </section>

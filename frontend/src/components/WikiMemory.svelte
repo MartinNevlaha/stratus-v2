@@ -3,6 +3,7 @@
   import { searchEvents, getTimeline } from '$lib/api'
   import type { Event } from '$lib/types'
   import SttButton from './SttButton.svelte'
+  import AutoMemory from './AutoMemory.svelte'
 
   let query = $state('')
   let results = $state<Event[]>([])
@@ -52,6 +53,8 @@
 </script>
 
 <div class="memory">
+  <AutoMemory />
+
   <div class="search-bar">
     <input
       type="text"

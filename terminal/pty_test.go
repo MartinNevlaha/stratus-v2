@@ -819,3 +819,10 @@ func TestSession_CloseWhileInputBlocked(t *testing.T) {
 	}
 	waitDone(t, s)
 }
+
+func TestManagerWrite_UnknownTerminalIsAnError(t *testing.T) {
+	m := newTestManager(t)
+	if err := m.Write("nope", []byte("x")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Write(nope) = %v, want ErrNotFound", err)
+	}
+}

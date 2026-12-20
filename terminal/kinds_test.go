@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -406,6 +407,28 @@ func TestSidecar_KeepsFlowID(t *testing.T) {
 	}
 }
 
+func TestSidecar_KeepsSessionName(t *testing.T) {
+	m1 := newTestManager(t)
+	const name = "Vedenie · shop · 20.12. 14:05"
+	// CreateWith builds the Info from the options and writes the sidecar.
+	if _, err := m1.CreateWith("lead-1", CreateOptions{Kind: KindLead, Label: "Vedenie", SessionName: name}); err != nil {
+		t.Fatal(err)
+	}
+	if list := m1.List(); len(list) != 1 || list[0].SessionName != name {
+		t.Fatalf("List() = %+v, want SessionName %q", list, name)
+	}
+	m1.Disconnect()
+
+	m2, err := NewManager(m1.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Disconnect()
+	if list := m2.List(); len(list) != 1 || list[0].SessionName != name {
+		t.Fatalf("after the restart List() = %+v, want SessionName %q", list, name)
+	}
+}
+
 func TestLiveForFlow(t *testing.T) {
 	m := newTestManager(t)
 	if _, ok := m.LiveForFlow("flow-7"); ok {
@@ -457,5 +480,49 @@ func TestSidecar_KeepsModelAndEffort(t *testing.T) {
 	list := m2.List()
 	if len(list) != 1 || list[0].Model != "opus" || list[0].Effort != "high" {
 		t.Fatalf("after the restart List() = %+v, want the lead with opus at high effort", list)
+	}
+}
+
+func TestSidecar_KeepsNoBypass(t *testing.T) {
+	m1 := newTestManager(t)
+	// CreateWith builds the Info from the options and writes the sidecar.
+	if _, err := m1.CreateWith("lead-1", CreateOptions{Kind: KindLead, Label: "Vedenie", NoBypass: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m1.CreateWith("lead-2", CreateOptions{Kind: KindLead, Label: "Vedenie 2"}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string, list []Info) {
+		t.Helper()
+		byID := map[string]Info{}
+		for _, in := range list {
+			byID[in.ID] = in
+		}
+		if !byID["lead-1"].NoBypass || byID["lead-2"].NoBypass {
+			t.Fatalf("%s List() = %+v, want NoBypass on lead-1 only", when, list)
+		}
+	}
+	check("before the restart", m1.List())
+	m1.Disconnect()
+
+	m2, err := NewManager(m1.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Disconnect()
+	check("after the restart", m2.List())
+}
+
+func TestInfo_NoBypassIsOmittedWhenFalse(t *testing.T) {
+	off, err := json.Marshal(Info{ID: "lead-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := json.Marshal(Info{ID: "lead-1", NoBypass: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(off), "no_bypass") || !strings.Contains(string(on), `"no_bypass":true`) {
+		t.Errorf("off = %s, on = %s", off, on)
 	}
 }

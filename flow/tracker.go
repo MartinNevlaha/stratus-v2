@@ -247,6 +247,92 @@ func (t *Tracker) Approve(id, summary string) (*Flow, error) {
 	return f, nil
 }
 
+// NoteLead records the tab and the transcript of the flow's lead session. Only non-empty
+// values that differ from the stored ones are written; without a change nothing is saved or
+// announced, and the history gets no entry. An ended flow is an error. Callers in api must
+// hold Server.leadMu.
+func (t *Tracker) NoteLead(flowID, terminalID, transcript string) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(flowID)
+	if err != nil {
+		return nil, fmt.Errorf("note lead: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, flowID)
+	}
+	changed := false
+	if terminalID != "" && f.LeadTerminal != terminalID {
+		f.LeadTerminal, changed = terminalID, true
+	}
+	if transcript != "" && f.LeadTranscript != transcript {
+		f.LeadTranscript, changed = transcript, true
+	}
+	if !changed {
+		return f, nil
+	}
+	if err := t.save(f, t.stamp()); err != nil {
+		return nil, fmt.Errorf("note lead: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// HandOverLead makes a new session in the lead's tab the lead of a running flow (see
+// Flow.HandOverLead): the session joins the flow and the plan approval stays. The same
+// session again changes nothing, so a repeated event is harmless. Callers in api must hold
+// Server.leadMu.
+func (t *Tracker) HandOverLead(flowID, sessionID, transcript string) (*Flow, error) {
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: hand over lead: session id is required", ErrInvalid)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(flowID)
+	if err != nil {
+		return nil, fmt.Errorf("hand over lead: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, flowID)
+	}
+	at := t.stamp()
+	if !f.HandOverLead(sessionID, transcript, at) {
+		return f, nil
+	}
+	if err := t.attach(f, sessionID); err != nil {
+		return nil, fmt.Errorf("hand over lead: %w", err)
+	}
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("hand over lead: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// RunningLedFrom returns the running flow whose lead runs in the tab, the most recently
+// updated one when several do, or nil.
+func (t *Tracker) RunningLedFrom(terminalID string) (*Flow, error) {
+	if terminalID == "" {
+		return nil, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rows, err := t.store.ListFlows("running", maxRunningFlows)
+	if err != nil {
+		return nil, fmt.Errorf("running flow led from %s: %w", terminalID, err)
+	}
+	for _, r := range rows {
+		f, err := decodeRow(r)
+		if err != nil {
+			return nil, fmt.Errorf("running flow led from %s: %w", terminalID, err)
+		}
+		if f.LeadTerminal == terminalID {
+			return f, nil
+		}
+	}
+	return nil, nil
+}
+
 // SetCoordinator records the Koordinátor of a running flow (see Flow.SetCoordinator).
 func (t *Tracker) SetCoordinator(id string, c CoordinatorInfo) (*Flow, error) {
 	t.mu.Lock()
@@ -295,25 +381,25 @@ func (t *Tracker) AttachCoordinatorSession(id, sessionID string) (*Flow, error) 
 	return f, nil
 }
 
-// Nudge decides whether the coordinator of the flow, which stops, gets a reminder (see
-// Flow.Nudge). A flow that has ended gets none.
-func (t *Tracker) Nudge(id string) (reason string, ok bool, err error) {
+// Remind decides whether the session of who (Vedeniu or Koordinátorovi) of the flow, which
+// stops, gets a reminder (see Flow.Remind). A flow that has ended gets none.
+func (t *Tracker) Remind(id, who string) (reason string, ok bool, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	f, err := t.Get(id)
 	if err != nil {
-		return "", false, fmt.Errorf("nudge coordinator: %w", err)
+		return "", false, fmt.Errorf("remind: %w", err)
 	}
 	if f.Status != "running" {
 		return "", false, nil
 	}
 	at := t.stamp()
 	// Ledger lines are often appended by a shell command no event reported; read the file
-	// again so a coordinator that has just finished is not reminded. A ledger that is gone
+	// again so a session that has just finished is not reminded. A ledger that is gone
 	// means the work is wrapped up: no reminder.
 	seen := f.LedgerMTime
 	if err := t.followLedger(f, at); err != nil {
-		return "", false, fmt.Errorf("nudge coordinator: %w", err)
+		return "", false, fmt.Errorf("remind: %w", err)
 	}
 	gone := false
 	if f.LedgerPath != "" {
@@ -321,16 +407,113 @@ func (t *Tracker) Nudge(id string) (reason string, ok bool, err error) {
 		gone = errors.Is(statErr, fs.ErrNotExist)
 	}
 	if !gone {
-		reason, ok = f.Nudge(at)
+		reason, ok = f.Remind(who, at)
 	}
 	if !ok && !gone && f.LedgerMTime == seen {
 		return "", false, nil
 	}
 	if err := t.save(f, at); err != nil {
-		return "", false, fmt.Errorf("nudge coordinator: %w", err)
+		return "", false, fmt.Errorf("remind: %w", err)
 	}
 	t.publish(f, false)
 	return reason, ok, nil
+}
+
+// SetRemindersOff switches the reminders at a stop of a running flow off or on.
+func (t *Tracker) SetRemindersOff(id string, off bool) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("set reminders: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrConflict, id)
+	}
+	at := t.stamp()
+	f.SetRemindersOff(off, at)
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("set reminders: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// SetSuggestion stores the lesson proposed for the flow, also for an ended one. A flow that has
+// a suggestion keeps it, whatever its status.
+func (t *Tracker) SetSuggestion(id string, s Suggestion) (*Flow, error) {
+	switch s.Kind {
+	case "claude_md", "rule", "hook":
+	default:
+		return nil, fmt.Errorf("%w: suggestion kind %q is not claude_md, rule or hook", ErrInvalid, s.Kind)
+	}
+	if s.Status != "open" {
+		return nil, fmt.Errorf("%w: a new suggestion is open, not %q", ErrInvalid, s.Status)
+	}
+	s.Text = strings.TrimSpace(s.Text)
+	if s.Text == "" {
+		return nil, fmt.Errorf("%w: suggestion text is empty", ErrInvalid)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("set suggestion: %w", err)
+	}
+	if f.Suggestion != nil {
+		return f, nil
+	}
+	at := t.stamp()
+	f.Suggestion = &s
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("set suggestion: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// ResolveSuggestion marks the open suggestion of the flow added or dismissed. A flow without an
+// open suggestion conflicts (ErrConflict).
+func (t *Tracker) ResolveSuggestion(id, status string) (*Flow, error) {
+	if status != "added" && status != "dismissed" {
+		return nil, fmt.Errorf("%w: a suggestion is resolved as added or dismissed, not %q", ErrInvalid, status)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("resolve suggestion: %w", err)
+	}
+	if f.Suggestion == nil || f.Suggestion.Status != "open" {
+		return nil, fmt.Errorf("%w: flow %s has no open suggestion", ErrConflict, id)
+	}
+	f.Suggestion.Status = status
+	if err := t.save(f, t.stamp()); err != nil {
+		return nil, fmt.Errorf("resolve suggestion: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// RecordVerify stores the result of a verify run of the running flow: ok, or the tail of the
+// output of a failing run.
+func (t *Tracker) RecordVerify(id string, ok bool, tail string) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("record verify: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrConflict, id)
+	}
+	at := t.stamp()
+	f.RecordVerify(ok, tail, at)
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("record verify: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
 }
 
 // CoordinatorExited forgets the coordinator tab of the running flow whose coordinator ran in

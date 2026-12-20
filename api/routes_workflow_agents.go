@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -286,22 +285,6 @@ func (s *Server) handleAgentTranscript(w http.ResponseWriter, r *http.Request) {
 	json200(w, map[string]any{"steps": steps, "usage": usage})
 }
 
-// handleSkipTask marks a task skipped so it stops blocking the next phase.
-func (s *Server) handleSkipTask(w http.ResponseWriter, r *http.Request) {
-	index, err := strconv.Atoi(r.PathValue("index"))
-	if err != nil {
-		jsonErr(w, http.StatusBadRequest, "invalid task index")
-		return
-	}
-	state, err := s.coordinator.SkipTask(r.PathValue("id"), index)
-	if err != nil {
-		jsonErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.hub.BroadcastJSON("workflow_updated", state)
-	json200(w, state)
-}
-
 // handleListAllAgents lists agents of active workflows (mission control), optionally
 // filtered by ?status=running|idle|done|failed, ?type=<agent type> and ?session_id=<id>.
 // A session sees the agents of its active workflow or running flow (a coordinator session
@@ -370,22 +353,6 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	json200(w, map[string]any{"agents": rows})
-}
-
-// handleResetTask reopens a task so the coordinator can retry it.
-func (s *Server) handleResetTask(w http.ResponseWriter, r *http.Request) {
-	index, err := strconv.Atoi(r.PathValue("index"))
-	if err != nil {
-		jsonErr(w, http.StatusBadRequest, "invalid task index")
-		return
-	}
-	state, err := s.coordinator.ResetTask(r.PathValue("id"), index)
-	if err != nil {
-		jsonErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.hub.BroadcastJSON("workflow_updated", state)
-	json200(w, state)
 }
 
 func (s *Server) handleListWorkflowAgents(w http.ResponseWriter, r *http.Request) {
@@ -499,10 +466,16 @@ var (
 	mustFixRe    = regexp.MustCompile(`(?m)^\s*(?:[-*]\s*)?\[must_fix\]`)
 	shouldFixRe  = regexp.MustCompile(`(?m)^\s*(?:[-*]\s*)?\[should_fix\]`)
 	suggestionRe = regexp.MustCompile(`(?m)^\s*(?:[-*]\s*)?\[suggestion\]`)
+	findingRe    = regexp.MustCompile(`(?m)^\s*(?:[-*]\s*)?(\[(?:must_fix|should_fix)\].*)$`)
+)
+
+const (
+	maxFindings      = 20
+	maxFindingLength = 300
 )
 
 // parseReviewVerdict extracts the PASS/FAIL verdict and issue counts that
-// the review agent reports (see .claude/rules/review-verdict-format.md).
+// the review agent reports (the format is defined in agents/kontrola.md).
 func parseReviewVerdict(msg string) db.ReviewVerdict {
 	var v db.ReviewVerdict
 	if m := verdictRe.FindAllStringSubmatch(msg, -1); len(m) > 0 {
@@ -511,5 +484,8 @@ func parseReviewVerdict(msg string) db.ReviewVerdict {
 	v.MustFix = len(mustFixRe.FindAllString(msg, -1))
 	v.ShouldFix = len(shouldFixRe.FindAllString(msg, -1))
 	v.Suggestion = len(suggestionRe.FindAllString(msg, -1))
+	for _, m := range findingRe.FindAllStringSubmatch(msg, maxFindings) {
+		v.Findings = append(v.Findings, truncateRunes(strings.TrimSpace(m[1]), maxFindingLength))
+	}
 	return v
 }
