@@ -204,12 +204,12 @@ function dropFiles(target: HTMLElement, files: File[]) {
   return e
 }
 
-function dropUriList(target: HTMLElement, list: string) {
+function dropUriList(target: HTMLElement, list: string, html = '') {
   const e = new Event('drop', { bubbles: true, cancelable: true })
   const dataTransfer = {
     types: ['text/uri-list'],
     files: [],
-    getData: (t: string) => (t === 'text/uri-list' ? list : ''),
+    getData: (t: string) => (t === 'text/uri-list' ? list : t === 'text/html' ? html : ''),
   }
   Object.defineProperty(e, 'dataTransfer', { value: dataTransfer })
   target.querySelector('.terminal-container')!.dispatchEvent(e)
@@ -276,6 +276,36 @@ it('should name the file in the toast when one local file is dropped', () => {
     expect(ws.sentOfType('input')[0].data.data).toBe('/home/u/spec.pdf ')
     flushSync()
     expect(target.textContent).toContain('Súbor: spec.pdf')
+  } finally {
+    unmount(app as never)
+  }
+})
+
+it('should type the path from text/html when WebKit blanks the uri-list', () => {
+  embed.channel = {}
+  const { target, app, ws } = setup()
+  try {
+    const html = '<a style="caret-color: rgb(0, 0, 0);">file:///tmp/s/drop%20test%20%C4%BE%20%231.png</a>'
+    const e = dropUriList(target, '', html)
+    expect(e.defaultPrevented).toBe(true)
+    expect(ws.sentOfType('input')).toEqual([
+      { type: 'input', data: { id: 't1', data: "'/tmp/s/drop test ľ #1.png' " } },
+    ])
+    flushSync()
+    expect(target.textContent).toContain('Súbor: drop test ľ #1.png')
+  } finally {
+    unmount(app as never)
+  }
+})
+
+it('should type nothing when the text/html anchor is not a local file', () => {
+  embed.channel = {}
+  const { target, app, ws } = setup()
+  try {
+    dropUriList(target, '', '<a href="https://example.com/a.png">https://example.com/a.png</a>')
+    expect(ws.sentOfType('input')).toEqual([])
+    flushSync()
+    expect(target.textContent).not.toContain('Súbor')
   } finally {
     unmount(app as never)
   }

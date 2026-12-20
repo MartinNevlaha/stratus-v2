@@ -7,7 +7,7 @@
   import SttButton from './SttButton.svelte'
   import ImageUploadToast from './ImageUploadToast.svelte'
   import { uploadTerminalFile } from '$lib/api'
-  import { shellQuote, hasUriList, localPathsFromUriList } from '$lib/fileDrop'
+  import { shellQuote, hasUriList, localPathsFromUriList, localPathsFromHtml } from '$lib/fileDrop'
   import { appState } from '$lib/store'
   import { sanitizeTerminalPayload } from '$lib/ui'
   import { readClipboard, writeClipboard, appChannel } from '$lib/embed'
@@ -396,7 +396,9 @@
         return
       }
       if (appChannel() === null || !hasUriList(e.dataTransfer)) return
-      const paths = localPathsFromUriList(e.dataTransfer!.getData('text/uri-list'))
+      let paths = localPathsFromUriList(e.dataTransfer!.getData('text/uri-list'))
+      // WebKitGTK blanks the list; the file URI is left in the text/html.
+      if (paths.length === 0) paths = localPathsFromHtml(e.dataTransfer!.getData('text/html'))
       if (paths.length === 0) return
       if (canSend()) {
         autoScroll = true

@@ -17,12 +17,30 @@ export function localPathsFromUriList(uriList: string): string[] {
     try {
       const url = new URL(line)
       if (url.protocol !== 'file:' || (url.hostname !== '' && url.hostname !== 'localhost')) continue
-      paths.push(decodeURIComponent(url.pathname))
+      const path = decodeURIComponent(url.pathname)
+      // A decoded control byte (%0D, %15, %1B …) would be typed raw into the
+      // PTY and defeat the quoting: skip such a path.
+      if (/[\x00-\x1f\x7f]/.test(path)) continue
+      paths.push(path)
     } catch {
       // not a URL, or a broken %-sequence: not a path we can type
     }
   }
   return paths
+}
+
+// WebKitGTK blanks text/uri-list on a drop from a GTK app but keeps the file
+// URI in text/html, as the text of an <a> (and its href when there is one).
+// Reads it with DOMParser, which runs no script and loads nothing. Same rules
+// as localPathsFromUriList; a path named twice is returned once.
+export function localPathsFromHtml(html: string): string[] {
+  if (!html) return []
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const lines: string[] = []
+  for (const a of Array.from(doc.querySelectorAll('a'))) {
+    lines.push((a.getAttribute('href') ?? '').trim(), (a.textContent ?? '').trim())
+  }
+  return Array.from(new Set(localPathsFromUriList(lines.join('\n'))))
 }
 
 export function hasUriList(dt: { types: readonly string[] } | null | undefined): boolean {

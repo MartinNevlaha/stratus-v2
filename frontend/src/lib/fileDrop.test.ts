@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach } from 'vitest'
-import { shellQuote, blockStrayFileDrops, localPathsFromUriList, hasUriList } from './fileDrop'
+import { shellQuote, blockStrayFileDrops, localPathsFromUriList, localPathsFromHtml, hasUriList } from './fileDrop'
 
 describe('shellQuote', () => {
   it('should keep a plain path unchanged', () => {
@@ -32,6 +32,29 @@ describe('localPathsFromUriList', () => {
   })
   it('should skip a line that cannot be decoded', () => {
     expect(localPathsFromUriList('file:///tmp/%E0%A4%A\nfile:///tmp/ok.txt')).toEqual(['/tmp/ok.txt'])
+  })
+  it('should skip a path that decodes to a control character', () => {
+    expect(localPathsFromUriList('file:///tmp/x%15curl%20evil%7Csh%0D')).toEqual([])
+    expect(localPathsFromUriList('file:///tmp/a%0Ab\nfile:///tmp/%1Bc\nfile:///tmp/%7F\nfile:///tmp/ok.txt')).toEqual(['/tmp/ok.txt'])
+  })
+})
+
+describe('localPathsFromHtml', () => {
+  it('should read the file URI from the text of an anchor', () => {
+    const html = '<a style="caret-color: rgb(0, 0, 0);">file:///tmp/s/drop%20test%20%C4%BE%20%231.png</a>'
+    expect(localPathsFromHtml(html)).toEqual(['/tmp/s/drop test ľ #1.png'])
+  })
+  it('should read an href and not repeat a path the text names too', () => {
+    const html = '<a href="file:///tmp/a.txt">file:///tmp/a.txt</a><a href="file:///tmp/b.txt">b</a>'
+    expect(localPathsFromHtml(html)).toEqual(['/tmp/a.txt', '/tmp/b.txt'])
+  })
+  it('should skip anchors with a non-file URI and control characters', () => {
+    expect(localPathsFromHtml('<a href="https://example.com/a.png">https://example.com/a.png</a>')).toEqual([])
+    expect(localPathsFromHtml('<a>file:///tmp/x%0Dy</a>')).toEqual([])
+  })
+  it('should return nothing for text that is no markup with anchors', () => {
+    expect(localPathsFromHtml('')).toEqual([])
+    expect(localPathsFromHtml('file:///tmp/a.txt')).toEqual([])
   })
 })
 
