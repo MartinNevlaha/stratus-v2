@@ -615,6 +615,12 @@ var hookHandlers = map[string]hooks.Handler{
 	"inbox":          hooks.Inbox,
 	"session_end":    hooks.SessionEnd,
 
+	// One process per event (hooks.json registers these); the names above stay for a project
+	// whose hooks.json `stratus refresh` has not rewritten yet.
+	"post_tool": hooks.PostTool,
+	"prompt":    hooks.Prompt,
+	"stop":      hooks.Stop,
+
 	"coordinator_stop": hooks.StopCheck,
 	"voice_prompt":     hooks.VoicePrompt,
 }

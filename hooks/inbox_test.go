@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -118,8 +119,10 @@ func TestSessionEnd_EndsPeerAndAllows(t *testing.T) {
 	if !d.Continue {
 		t.Fatalf("SessionEnd must allow, got %+v", d)
 	}
-	if got := api.seen(); len(got) != 1 || got[0] != "POST /api/peers/s1/end" {
-		t.Fatalf("requests = %v, want the end call", got)
+	// The end is also reported to the session list (AgentActivity), before the peer is ended.
+	want := []string{"POST /api/claude-sessions/events", "POST /api/peers/s1/end"}
+	if got := api.seen(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("requests = %v, want %v", got, want)
 	}
 }
 
