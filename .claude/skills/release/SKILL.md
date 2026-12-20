@@ -19,7 +19,10 @@ The version must be given as `x.y.z` (digits only, e.g. `1.2.3`; no `v` prefix).
 
 Run them in this order. If one fails, stop and tell the user which one and why.
 
-1. The work is on `origin/main`: `git fetch origin`, then `git rev-list --count origin/main..main` must be `0` (no local `main` commits that are not pushed) and `git rev-list --count main..origin/main` must be `0` (nothing missing locally). If the work is on another branch, `git merge-base --is-ancestor <work branch> origin/main` must succeed. If not, stop and ask: pushing `main` needs the user's approval, and a release made from `origin/main` would silently leave the unpushed work out.
+1. The work is on `origin/main`. Run `git fetch origin` first.
+   - Releasing from the main checkout (the checkout is clean): `git branch --show-current` must be `main` (otherwise `make release` would commit the bump on, tag and push whatever branch is checked out), `git rev-list --count origin/main..main` must be `0` (no local `main` commits that are not pushed) and `git rev-list --count main..origin/main` must be `0` (nothing missing locally).
+   - Releasing from a temporary worktree (step 3; the checked-out branch does not matter there): `git rev-list --count origin/main..main` must be `0` as well, and when the work lives on another branch, `git merge-base --is-ancestor <work branch> origin/main` must succeed — that is how to confirm the branch is already contained in `origin/main`.
+   - If a check fails, stop and ask. In the usual case (work merged into local `main` but not pushed) ask the user to approve `git push origin main`, push only after the yes, then run check 1 again. A release made from `origin/main` would silently leave unpushed work out.
 2. `git status` is clean. If it is not, show the user the `git status` output and ask which of the uncommitted changes are foreign work that must stay untouched (step 3). Do not decide that yourself.
 3. Changes under `frontend/src` are committed. `make release` stages only `cmd/stratus/static/` and `cmd/stratus/version.go`, so a source change left uncommitted would ship as a built bundle without its source (or, on the worktree path, be left out). If `git status` shows uncommitted `frontend/src` files, say so to the user and stop.
 4. `go test ./...`
@@ -36,7 +39,7 @@ git fetch origin
 git worktree add -b release-vX.Y.Z <temp dir> origin/main
 ```
 
-Dependencies: if `git diff --quiet HEAD origin/main -- frontend/package-lock.json` (run in the main checkout) exits 0, symlink the main checkout's modules; if it differs, run `npm ci` in `<temp dir>/frontend` instead.
+Dependencies: if `git diff --quiet origin/main -- frontend/package-lock.json` (run in the main checkout; it compares the working tree) exits 0, symlink the main checkout's modules; if it differs, run `npm ci` in `<temp dir>/frontend` instead.
 
 ```bash
 ln -s "$(pwd)/frontend/node_modules" <temp dir>/frontend/node_modules   # only when the lock file is unchanged
@@ -57,7 +60,7 @@ Run the `make release` line only after the user approved the release (step 4). I
 
 ## 4. Release
 
-Ask the user: „Vydať v1.2.3? Pushne commit a tag a vytvorí GitHub Release.“ (with the real version). On the main-checkout path add: „`git push` pushne aj všetky doteraz nepushnuté commity z lokálneho `main`.“ and name them (`git log origin/main..main --oneline`; after check 1 the list is empty, so this only matters if the state changed). Wait for a yes.
+Ask the user: „Vydať v1.2.3? Pushne commit a tag a vytvorí GitHub Release.“ (with the real version). Wait for a yes.
 
 Release only with:
 
@@ -81,7 +84,7 @@ It bumps `cmd/stratus/version.go`, builds the frontend, commits `cmd/stratus/sta
    git archive vx.y.z --prefix=stratus-src/ | tar -x -C <temp dir>
    cd <temp dir>/stratus-src && go build -o <temp dir>/stratus ./cmd/stratus
    ```
-4. Find the binary to replace: the one the servers run. Compare `command -v stratus` with `readlink /proc/<pid>/exe` of each server. If they all point to the same file, that is the one. If they differ, stop and ask the user which to replace (a restart re-execs the server's own binary, so replacing another file would change nothing). Copy it to `<binary>.bak-v<old version>`, then put the new one in place with `mv` (never `cp` over a running binary).
+4. Find the binary to replace: the one the servers run. Compare `readlink -f "$(command -v stratus)"` with `readlink /proc/<pid>/exe` of each server. If they all point to the same file, that is the one. If they differ, stop and ask the user which to replace (a restart re-execs the server's own binary, so replacing another file would change nothing). Copy it to `<binary>.bak-v<old version>`, then put the new one in place with `mv` (never `cp` over a running binary).
 5. Restart each approved server with `POST http://127.0.0.1:<port>/api/system/restart` (the server runs `stratus refresh` and re-execs the new binary, keeping its pid; terminals and sessions survive). Do it only while none of that server's sessions is busy (as mapped in item 1). If one works, leave that server for later and tell the user.
 6. After each restart, poll `GET /api/health` until `version` is `x.y.z`. If it does not arrive, stop and report; do not restart again or kill the process.
 7. Never start a server yourself from this session's environment: terminals inherit the server's environment, and one started from a Claude Code session would hand every terminal that session's `CLAUDE_*` variables (claude would then take itself for a nested session). If a server has to be started, ask the user to start it from their own terminal or the window.
@@ -89,4 +92,4 @@ It bumps `cmd/stratus/version.go`, builds the frontend, commits `cmd/stratus/sta
 
 ## 7. Final message
 
-Tell the user in Slovak: the version, the release commit (short SHA), the link to the GitHub Release, which servers were restarted (and which were left alone, with the reason), and what remains for them: closing and reopening the window, servers skipped because a session was busy or because their project had uncommitted work, a deploy they did not approve, and — if a temporary worktree was used — that it was removed. When `cmd/stratus-app` changed since the previous tag, list „binárka okna nebola nasadená“ as left for the user (this skill does not rebuild the window).
+Tell the user in Slovak: the version, the release commit (short SHA), the link to the GitHub Release, which servers were restarted (and which were left alone, with the reason), and what remains for them: closing and reopening the window, servers skipped because a session was busy or because their project had uncommitted work, a deploy they did not approve, and — if a temporary worktree was used — that it was removed. When `cmd/stratus-app` changed since the previous tag (the new tag exists now, so look it up as `git describe --tags --abbrev=0 vx.y.z^` and diff it against `vx.y.z`), list „binárka okna nebola nasadená“ as left for the user (this skill does not rebuild the window).
