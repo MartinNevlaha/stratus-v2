@@ -121,9 +121,8 @@ Report:
 Enumerate every `.md` file in `.claude/rules/` and `~/.claude/rules/` (global, if accessible).
 
 Expected rules (installed by `stratus init`):
-- `review-verdict-format`
-- `tdd-requirements`
-- `error-handling`
+- `karpathy-principles`
+- `go`, `python`, `typescript` (each loads only for matching files, through `paths:`)
 
 Detect:
 - **Missing expected rule**

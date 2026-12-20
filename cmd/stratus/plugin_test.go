@@ -80,23 +80,23 @@ func TestRefreshClaudeCode_UpdatesAnOlderInstallInPlace(t *testing.T) {
 // A file whose new content is already on disk is no customization to report.
 func TestWriteAssetsTo_FileAlreadyCurrentIsNotSkipped(t *testing.T) {
 	root := t.TempDir()
-	data, err := rulesFS.ReadFile("rules/error-handling.md")
+	data, err := rulesFS.ReadFile("rules/go.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "error-handling.md"), data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "go.md"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stored := map[string]string{"rules/error-handling.md": "hash-of-an-older-version"}
+	stored := map[string]string{"rules/go.md": "hash-of-an-older-version"}
 
 	res, err := writeAssetsTo(rulesFS, "rules", root, stored)
 	if err != nil {
 		t.Fatalf("writeAssetsTo: %v", err)
 	}
-	if slices.Contains(res.skipped, "rules/error-handling.md") {
+	if slices.Contains(res.skipped, "rules/go.md") {
 		t.Fatalf("a file already holding the new content was reported as customized")
 	}
-	if res.hashes["rules/error-handling.md"] != sha256hex(data) {
+	if res.hashes["rules/go.md"] != sha256hex(data) {
 		t.Fatalf("the current hash was not recorded")
 	}
 }

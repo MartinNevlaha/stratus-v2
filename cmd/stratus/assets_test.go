@@ -1,8 +1,10 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -192,6 +194,91 @@ func TestKoordinatorDefinition_Frontmatter(t *testing.T) {
 	for _, name := range []string{"subagent-driven-development", "implementacia", "kontrola", "navrh-a-plan", "diagnostika", "AskUserQuestion", "SendMessage"} {
 		if !strings.Contains(agent.Body, name) {
 			t.Errorf("body does not mention %s", name)
+		}
+	}
+}
+
+// shippedRules returns every embedded rule file by name.
+func shippedRules(t *testing.T) map[string]string {
+	t.Helper()
+	rules := map[string]string{}
+	err := fs.WalkDir(rulesFS, "rules", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := rulesFS.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rules[p] = string(data)
+		return nil
+	})
+	if err != nil || len(rules) == 0 {
+		t.Fatalf("no embedded rules found: %v", err)
+	}
+	return rules
+}
+
+// A rule with a paths: frontmatter loads only when the session touches matching files.
+func hasPaths(rule string) bool {
+	return strings.HasPrefix(rule, "---\npaths:\n")
+}
+
+// Rules without paths: ride along in every session, so they stay short.
+func TestRules_AlwaysLoadedBudget(t *testing.T) {
+	const limit = 2000
+	total := 0
+	for name, rule := range shippedRules(t) {
+		if !hasPaths(rule) {
+			total += len(rule)
+			t.Logf("always loaded: %s (%d B)", name, len(rule))
+		}
+	}
+	if total > limit {
+		t.Errorf("always-loaded rules take %d B, limit %d B", total, limit)
+	}
+}
+
+func TestRules_LanguageRulesAreScoped(t *testing.T) {
+	rules := shippedRules(t)
+	for _, name := range []string{"rules/go.md", "rules/python.md", "rules/typescript.md"} {
+		rule, ok := rules[name]
+		if !ok {
+			t.Errorf("%s is not embedded", name)
+			continue
+		}
+		if !hasPaths(rule) {
+			t.Errorf("%s does not start with a paths: frontmatter", name)
+		}
+	}
+}
+
+var shoutingRe = regexp.MustCompile(`\b(MUST|NEVER|ALWAYS)\b`)
+
+func TestRules_AreCalm(t *testing.T) {
+	for name, rule := range shippedRules(t) {
+		if m := shoutingRe.FindString(rule); m != "" {
+			t.Errorf("%s shouts %q", name, m)
+		}
+	}
+}
+
+// What a review reports is set by the kontrola agent alone.
+func TestRules_LeaveTheReviewToKontrola(t *testing.T) {
+	for name, rule := range shippedRules(t) {
+		for _, banned := range []string{"kontrola", "[must_fix]", "Verdict:"} {
+			if strings.Contains(strings.ToLower(rule), strings.ToLower(banned)) {
+				t.Errorf("%s mentions %q", name, banned)
+			}
+		}
+	}
+}
+
+func TestRules_RemovedFilesAreNotShipped(t *testing.T) {
+	shipped := shippedAssets()
+	for _, key := range []string{"rules/error-handling.md", "rules/review-verdict-format.md", "rules/tdd-requirements.md"} {
+		if shipped[key] {
+			t.Errorf("shippedAssets() still lists %s", key)
 		}
 	}
 }
