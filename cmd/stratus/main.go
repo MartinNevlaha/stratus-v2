@@ -604,7 +604,7 @@ func cmdHook() {
 }
 
 // hookHandlers answers `stratus hook <name>`; the stratus plugin's hooks/hooks.json
-// registers each of them with Claude Code.
+// registers each of them with Claude Code, except the legacy entries named below.
 var hookHandlers = map[string]hooks.Handler{
 	"phase_guard":    hooks.PhaseGuard,
 	"agent_guard":    hooks.AgentGuard,
@@ -615,8 +615,9 @@ var hookHandlers = map[string]hooks.Handler{
 	"inbox":          hooks.Inbox,
 	"session_end":    hooks.SessionEnd,
 
-	// One process per event (hooks.json registers these); the names above stay for a project
-	// whose hooks.json `stratus refresh` has not rewritten yet.
+	// One process per event: hooks.json registers these. The legacy entries watcher, inbox,
+	// coordinator_stop and voice_prompt stay handled for a project whose hooks.json
+	// `stratus refresh` has not rewritten yet.
 	"post_tool": hooks.PostTool,
 	"prompt":    hooks.Prompt,
 	"stop":      hooks.Stop,

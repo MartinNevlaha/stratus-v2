@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/voice"
 )
@@ -40,6 +41,7 @@ type compositeAPI struct {
 	requests []string
 	events   []string // body of every claude-sessions event
 	nudge    string
+	delays   map[string]time.Duration // request path → how long the fake API takes to answer
 }
 
 func (f *compositeAPI) seen() []string {
@@ -64,7 +66,12 @@ func startCompositeAPI(t *testing.T, inbox, nudge string) *compositeAPI {
 			body, _ := io.ReadAll(r.Body)
 			f.events = append(f.events, string(body))
 		}
+		delay := f.delays[r.URL.Path]
+		if strings.HasSuffix(r.URL.Path, "/inbox/claim") {
+			delay = f.delays["inbox"]
+		}
 		f.mu.Unlock()
+		time.Sleep(delay)
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/inbox/claim"):
 			_, _ = w.Write([]byte(inbox))
@@ -184,5 +191,44 @@ func TestSessionEnd_ReportsTheEnd(t *testing.T) {
 	}
 	if indexOf(api.seen(), "POST /api/peers/s1/end") < 0 {
 		t.Errorf("the peer was not ended (requests %v)", api.seen())
+	}
+}
+
+// Claude Code ran the replaced entries in parallel, so the composites do too: with every call
+// taking just under its client timeout, the prompt hook takes as long as the slowest call, not
+// the sum (which would be about 4.3 s, past the hook's 5 s limit once the process starts).
+func TestPrompt_RunsTheHandlersConcurrently(t *testing.T) {
+	api := startCompositeAPI(t, oneMessage, `{}`)
+	api.delays = map[string]time.Duration{
+		"inbox":                       600 * time.Millisecond,  // client timeout 700 ms
+		"/api/claude-sessions/events": 900 * time.Millisecond,  // 1 s
+		"/api/flows/observe":          900 * time.Millisecond,  // 1 s
+		"/api/voice/prompt":           1900 * time.Millisecond, // 2 s
+	}
+	start := time.Now()
+	d := Prompt(HookEvent{HookEventName: "UserPromptSubmit", SessionID: "s1", Cwd: "/p", Prompt: "/superpowers:brainstorming shop"})
+	elapsed := time.Since(start)
+	if elapsed > 2200*time.Millisecond {
+		t.Errorf("Prompt took %v, want about the slowest call (1.9 s), not the sum", elapsed)
+	}
+	if !d.Continue || !strings.Contains(d.Context, "ping from codex") || !strings.Contains(d.Context, voice.BriefInstruction) {
+		t.Errorf("decision = %+v, want the inbox text and the voice instruction", d)
+	}
+	if strings.Index(d.Context, "ping from codex") > strings.Index(d.Context, voice.BriefInstruction) {
+		t.Errorf("context = %q, want the inbox text first", d.Context)
+	}
+}
+
+func TestParallel_APanickingHandlerDoesNotStopTheOthers(t *testing.T) {
+	boom := func(HookEvent) Decision { panic("boom") }
+	ctx := func(text string) Handler {
+		return func(HookEvent) Decision { return Decision{Continue: true, Context: text} }
+	}
+	got := combine(parallel(HookEvent{}, ctx("A"), boom, ctx("B"))...)
+	if !got.Continue || got.Context != "A\n\nB" {
+		t.Errorf("decision = %+v, want allow with the contexts of the handlers that did not panic", got)
+	}
+	if got := combine(parallel(HookEvent{}, boom)...); !got.Continue || got.Context != "" || got.Reason != "" {
+		t.Errorf("decision of a lone panic = %+v, want a plain allow", got)
 	}
 }

@@ -15,10 +15,13 @@ func Inbox(event HookEvent) Decision {
 	return Decision{Continue: true, Context: FormatInbox(msgs)}
 }
 
-// SessionEnd reports the end to the server (AgentActivity), then marks the session's peer as
-// ended so others stop addressing it. Best-effort.
+// SessionEnd reports the end to the server (AgentActivity) and marks the session's peer as
+// ended so others stop addressing it, both at once. Best-effort.
 func SessionEnd(event HookEvent) Decision {
-	AgentActivity(event)
+	return combine(parallel(event, AgentActivity, endPeer)...)
+}
+
+func endPeer(event HookEvent) Decision {
 	if event.SessionID != "" {
 		_ = defaultCommsClient().EndPeer(event.SessionID)
 	}

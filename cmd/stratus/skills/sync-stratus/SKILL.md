@@ -27,7 +27,7 @@ Check for `.mcp.json`:
 
 Check the stratus plugin, which carries Stratus' hooks (Claude Code):
 - Is `.claude/skills/stratus/.claude-plugin/plugin.json` present? Claude Code loads `.claude/skills/stratus` as a skills-directory plugin once the project folder is trusted; `claude plugin list` (run in the project) shows `stratus@skills-dir` enabled.
-- Does `.claude/skills/stratus/hooks/hooks.json` register `stratus hook phase_guard` under `PreToolUse`, `stratus hook watcher` under `PostToolUse`, `stratus hook session_start` under `SessionStart`, `stratus hook inbox` under `UserPromptSubmit` and `PostToolUse`, `stratus hook session_end` under `SessionEnd`, and `stratus hook agent_activity` for the events the flow and the dashboard follow?
+- Does `.claude/skills/stratus/hooks/hooks.json` register `stratus hook phase_guard` under `PreToolUse`, `stratus hook post_tool` under `PostToolUse`, `stratus hook prompt` under `UserPromptSubmit`, `stratus hook stop` under `Stop`, `stratus hook session_start` under `SessionStart`, `stratus hook session_end` under `SessionEnd`, and `stratus hook agent_activity` for the other events the flow and the dashboard follow (permission, notification, failure, subagent and model switch)?
 - Flows follow Superpowers skills: is the Superpowers plugin installed (`claude plugin list`; Stratus is verified with 7.0.2 and 7.1.0)? Without it `flow_start` still works but nothing advances the steps.
 - Does `.claude/settings.json` still hold `stratus hook` entries from an older version? They run twice beside the plugin's; `stratus refresh` removes them.
 
