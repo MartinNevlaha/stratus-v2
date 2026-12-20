@@ -206,13 +206,15 @@ export interface FlowCoordinator {
 }
 
 // GET /flows/{id}/lead: the flow's Vedenie. `transcript` is `unknown` when the flow does not
-// know the path, `missing` when Claude Code has deleted the file.
+// know the path, `missing` when Claude Code has deleted the file. `context_tokens` is the context
+// size the session last reported, 0 when it never did.
 export interface FlowLead {
   session_id: string
   running: boolean
   terminal_id: string
   label: string
   transcript: 'ok' | 'missing' | 'unknown'
+  context_tokens: number
 }
 
 export interface Flow {

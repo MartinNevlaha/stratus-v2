@@ -370,11 +370,12 @@ func startResumableFlowTitled(t *testing.T, h http.Handler, title string) string
 }
 
 type leadReport struct {
-	SessionID  string `json:"session_id"`
-	Running    bool   `json:"running"`
-	TerminalID string `json:"terminal_id"`
-	Label      string `json:"label"`
-	Transcript string `json:"transcript"`
+	ContextTokens int    `json:"context_tokens"`
+	SessionID     string `json:"session_id"`
+	Running       bool   `json:"running"`
+	TerminalID    string `json:"terminal_id"`
+	Label         string `json:"label"`
+	Transcript    string `json:"transcript"`
 }
 
 func getLead(t *testing.T, h http.Handler, id string) leadReport {

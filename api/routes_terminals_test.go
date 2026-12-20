@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -31,6 +32,30 @@ type fakeTerminals struct {
 	created   []terminal.CreateOptions
 	createdID []string
 	closed    []string
+
+	// writeMu guards writes: a handler writes from its own goroutine. onWrite, when set, runs
+	// after each write with the number of writes so far and the data.
+	writeMu sync.Mutex
+	writes  []string
+	onWrite func(n int, data string)
+}
+
+func (f *fakeTerminals) Write(id string, data []byte) error {
+	f.writeMu.Lock()
+	f.writes = append(f.writes, string(data))
+	n, hook := len(f.writes), f.onWrite
+	f.writeMu.Unlock()
+	if hook != nil {
+		hook(n, string(data))
+	}
+	return nil
+}
+
+// written returns the data written to terminals so far, in order.
+func (f *fakeTerminals) written() []string {
+	f.writeMu.Lock()
+	defer f.writeMu.Unlock()
+	return slices.Clone(f.writes)
 }
 
 func (f *fakeTerminals) CreateWith(id string, opts terminal.CreateOptions) (*terminal.Session, error) {

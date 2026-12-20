@@ -75,6 +75,15 @@ type Server struct {
 	// api of Tracker.NoteLead and Tracker.HandOverLead holds it.
 	leadMu sync.Mutex
 
+	// freshing holds the flows whose lead is being cleared (handleFreshContext), so a second
+	// request for one is refused. It is not leadMu: the hand-over takes that while the request waits.
+	freshMu  sync.Mutex
+	freshing map[string]bool
+	// clearEnterDelay is the pause between typing /clear and pressing Enter, clearAdoptTimeout how
+	// long the request waits for the new session to take the flow over; 0 means 150 ms and 10 s
+	// (test seams).
+	clearEnterDelay, clearAdoptTimeout time.Duration
+
 	// usageReads are, by session id, when each session's transcript was last read for its usage.
 	usageReadsMu sync.Mutex
 	usageReads   map[string]usageReadState

@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { closeFlow, getFlowLead, resumeFlow, setTaskDifficulty, startCoordinator, startFlowLead } from '$lib/api'
+  import { closeFlow, freshContext, getFlowLead, resumeFlow, setTaskDifficulty, startCoordinator, startFlowLead } from '$lib/api'
   import { codeOf, messageOf } from '$lib/apiMessage'
   import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
+  import { CONTEXT_WARN_TOKENS } from '$lib/meter'
   import { terminalFocus } from '$lib/terminalFocus.svelte'
   import { listTerminals, type TerminalInfo } from '$lib/terminals'
   import { wsClient } from '$lib/ws'
@@ -16,6 +17,7 @@
   let starting = $state(false)
   let resuming = $state(false)
   let startingLead = $state(false)
+  let clearing = $state(false)
   let error = $state('')
   let resumeWarnings = $state<string[]>([])
 
@@ -41,7 +43,8 @@
   let running = $derived(flow.status === 'running')
 
   $effect(() => {
-    if (!running) return
+    // An ended flow's card needs the terminals only to offer clearing the Vedenie tab it left running.
+    if (!running && !open) return
     const load = () => {
       listTerminals()
         .then((ts) => { liveTerminals = ts })
@@ -73,6 +76,11 @@
       (t) => (!!flow.lead_session && t.session?.session_id === flow.lead_session) || (t.kind === 'lead' && t.flow_id === flow.id),
     ),
   )
+  // The lead's tab still runs the flow's own session: what the clear acts on, also for an ended flow.
+  let leadSessionLive = $derived(
+    !!flow.lead_session && !!liveTerminals?.some((t) => t.kind === 'lead' && t.session?.session_id === flow.lead_session),
+  )
+  let canClear = $derived(running ? approved && leadRunning : leadSessionLive)
   let canResume = $derived(flow.status === 'running' && !!flow.lead_session && liveTerminals !== null && !leadRunning)
 
   // Claude Code deletes old transcripts, so the lead session may no longer be resumable. The card
@@ -84,12 +92,18 @@
   let askedFor = ''
   let transcriptGone = $derived(goneFor !== '' && goneFor === flow.lead_session)
   let canStartLead = $derived(!!flow.plan_rel)
+  // The context size the lead session last reported: a large one makes a fresh Vedenie worth offering.
+  let lastContext = $state(0)
+  let largeContext = $derived(lastContext >= CONTEXT_WARN_TOKENS)
   $effect(() => {
     const session = flow.lead_session
     if (!canResume || askedFor === session) return
     askedFor = session
     getFlowLead(flow.id)
-      .then((l) => { if (l.transcript === 'missing') goneFor = session })
+      .then((l) => {
+        if (l.transcript === 'missing') goneFor = session
+        lastContext = l.context_tokens ?? 0
+      })
       .catch((e: unknown) => { console.warn('[flow-card] get lead failed', e) }) // the card keeps offering the resume
   })
 
@@ -169,6 +183,20 @@
       error = messageOf(e)
     } finally {
       startingLead = false
+    }
+  }
+
+  async function handleFreshContext() {
+    if (!window.confirm('Vymazať kontext relácie Vedenia? Flow a plán ostanú, relácia začne odznova.')) return
+    clearing = true
+    error = ''
+    try {
+      const r = await freshContext(flow.id)
+      terminalFocus.id = r.terminal_id
+    } catch (e) {
+      error = messageOf(e)
+    } finally {
+      clearing = false
     }
   }
 
@@ -270,8 +298,18 @@
           {/if}
         {:else}
           Vedenie tohto flowu nebeží.
+          {#if largeContext}Posledný kontext Vedenia: ≈ {Math.round(lastContext / 1000)} tis. tokenov.{/if}
           <button class="resume-flow" onclick={handleResume} disabled={resuming}>Pokračovať vo flowe</button>
+          {#if largeContext && canStartLead}
+            <button class="resume-flow" onclick={handleStartLead} disabled={startingLead}>Nové Vedenie s plánom</button>
+          {/if}
         {/if}
+      </div>
+    {/if}
+
+    {#if canClear}
+      <div>
+        <button class="resume-flow" onclick={handleFreshContext} disabled={clearing}>{running ? 'Čistý kontext a pokračuj v pláne' : 'Čistý kontext'}</button>
       </div>
     {/if}
 

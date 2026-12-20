@@ -79,8 +79,9 @@ func (s *Server) isLeadTerminal(id string) bool {
 // noPlanToContinueMsg is the refusal to start a fresh Vedenie for a flow without a plan.
 const noPlanToContinueMsg = "flow nemá plán, s ktorým sa dá pokračovať"
 
-// handleGetFlowLead reports the flow's Vedenie: its session, the tab it runs in and whether
-// its transcript is still there, which decides whether the flow can be resumed.
+// handleGetFlowLead reports the flow's Vedenie: its session, the tab it runs in, whether its
+// transcript is still there, which decides whether the flow can be resumed, and the context size
+// the session last reported.
 func (s *Server) handleGetFlowLead(w http.ResponseWriter, r *http.Request) {
 	f, err := s.flows.Get(r.PathValue("id"))
 	if err != nil {
@@ -97,8 +98,17 @@ func (s *Server) handleGetFlowLead(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, "get flow lead failed")
 		return
 	}
+	contextTokens := 0
+	if f.LeadSession != "" {
+		if contextTokens, err = s.db.SessionContextTokens(f.LeadSession); err != nil {
+			log.Printf("flow lead: %v", err)
+			jsonErr(w, http.StatusInternalServerError, "get flow lead failed")
+			return
+		}
+	}
 	json200(w, map[string]any{"session_id": f.LeadSession, "running": running,
-		"terminal_id": tab.ID, "label": tab.Label, "transcript": leadTranscriptState(f)})
+		"terminal_id": tab.ID, "label": tab.Label, "transcript": leadTranscriptState(f),
+		"context_tokens": contextTokens})
 }
 
 // handleStartFlowLead opens a fresh Vedenie for a running flow, told which plan to continue.

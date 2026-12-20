@@ -34,6 +34,7 @@ func (s *Server) registerFlowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/flows/{id}/coordinator", s.handleStartCoordinator)
 	mux.HandleFunc("GET /api/flows/{id}/lead", s.handleGetFlowLead)
 	mux.HandleFunc("POST /api/flows/{id}/lead", s.handleStartFlowLead)
+	mux.HandleFunc("POST /api/flows/{id}/fresh-context", s.handleFreshContext)
 	mux.HandleFunc("POST /api/flows/{id}/resume", s.handleResumeFlow)
 	mux.HandleFunc("POST /api/flows/{id}/coordinator/ready", s.handleCoordinatorReady)
 	mux.HandleFunc("POST /api/flows/{id}/nudge", s.handleNudgeCoordinator)

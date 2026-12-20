@@ -27,6 +27,7 @@ type terminalControl interface {
 	List() []terminal.Info
 	LiveForFlow(flowID string) (terminal.Info, bool)
 	Close(id string) error
+	Write(id string, data []byte) error
 }
 
 const (

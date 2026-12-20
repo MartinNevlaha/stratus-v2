@@ -435,6 +435,16 @@ func (m *Manager) Close(id string) error {
 	return s.Close()
 }
 
+// Write sends input to terminal id as Session.Write does. It returns ErrNotFound when no
+// terminal has the id.
+func (m *Manager) Write(id string, data []byte) error {
+	s, ok := m.Get(id)
+	if !ok {
+		return fmt.Errorf("write to terminal %s: %w", id, ErrNotFound)
+	}
+	return s.Write(data)
+}
+
 // OnExit makes fn run with the id of each terminal that ends: its holder
 // exited, by itself or after Close, or the connection to it was lost. fn runs
 // once per terminal, on the goroutine that read the terminal, after the

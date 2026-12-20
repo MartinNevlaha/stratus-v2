@@ -139,6 +139,8 @@ export const resumeFlow = (flowId: string, force = false) =>
 export const getFlowLead = (flowId: string) => get<FlowLead>(`/flows/${encodeURIComponent(flowId)}/lead`)
 export const startFlowLead = (flowId: string) =>
   post<{ terminal_id: string; label: string; warnings: string[] }>(`/flows/${encodeURIComponent(flowId)}/lead`)
+export const freshContext = (flowId: string) =>
+  post<{ terminal_id: string; label: string; continued: boolean }>(`/flows/${encodeURIComponent(flowId)}/fresh-context`)
 export const listWaits = () => get<{ waits: Wait[] }>('/waits')
 export const answerWait = (id: string, answers: Record<string, string>) =>
   post<unknown>(`/waits/${encodeURIComponent(id)}/answer`, { answers })

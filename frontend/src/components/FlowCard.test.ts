@@ -6,11 +6,11 @@ import { reactiveFlowProps } from './flowCardProps.svelte'
 import type { Flow } from '$lib/types'
 import { terminalFocus } from '$lib/terminalFocus.svelte'
 
-const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, listTerminals } = vi.hoisted(() => ({
+const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, listTerminals } = vi.hoisted(() => ({
   closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(), resumeFlow: vi.fn(),
-  getFlowLead: vi.fn(), startFlowLead: vi.fn(), listTerminals: vi.fn(),
+  getFlowLead: vi.fn(), startFlowLead: vi.fn(), freshContext: vi.fn(), listTerminals: vi.fn(),
 }))
-vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead }))
+vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext }))
 vi.mock('$lib/terminals', () => ({ listTerminals }))
 
 const flow = {
@@ -49,7 +49,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset(); startCoordinator.mockReset(); resumeFlow.mockReset()
-  getFlowLead.mockReset(); startFlowLead.mockReset(); listTerminals.mockReset()
+  getFlowLead.mockReset(); startFlowLead.mockReset(); freshContext.mockReset(); listTerminals.mockReset()
   terminalFocus.id = null
 })
 
@@ -570,4 +570,109 @@ it('should offer resuming again when a new lead session replaces the one whose t
     expect(buttonOf(target, FRESH)).toBeUndefined()
     expect(target.textContent).not.toContain(TRANSCRIPT_GONE)
   } finally { await unmount(app); target.remove() }
+})
+
+const CLEAR = 'Čistý kontext a pokračuj v pláne'
+const CLEAR_ASK = 'Vymazať kontext relácie Vedenia? Flow a plán ostanú, relácia začne odznova.'
+const leadWith = (context_tokens: number) => ({ session_id: 's1', running: false, terminal_id: '', label: '', transcript: 'ok', context_tokens })
+
+it('should offer the fresh-context button when the plan is approved and the lead runs', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  freshContext.mockResolvedValue({ terminal_id: 'lead-1', label: 'Vedenie', continued: true })
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, CLEAR)).toBeTruthy())
+    buttonOf(target, CLEAR)!.click()
+    await vi.waitFor(() => expect(freshContext).toHaveBeenCalledWith('f1'))
+    expect(confirm).toHaveBeenCalledWith(CLEAR_ASK)
+    await vi.waitFor(() => expect(terminalFocus.id).toBe('lead-1'))
+  } finally { await cleanup() }
+})
+
+it('should not clear the context when the user declines the question', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(false)
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, CLEAR)).toBeTruthy())
+    buttonOf(target, CLEAR)!.click()
+    await Promise.resolve()
+    expect(freshContext).not.toHaveBeenCalled()
+  } finally { await cleanup() }
+})
+
+it('should not offer the fresh-context button without an approved plan or a running lead', async () => {
+  listTerminals.mockResolvedValue([])
+  for (const f of [{ ...planned, approval: { ...approval, stale: true } }, planned, { ...planned, approval }]) {
+    const { target, cleanup } = await render(f as Flow)
+    try {
+      await vi.waitFor(() => expect(listTerminals).toHaveBeenCalled())
+      await Promise.resolve()
+      expect(buttonOf(target, CLEAR)).toBeUndefined()
+      expect(buttonOf(target, 'Čistý kontext')).toBeUndefined()
+    } finally { await cleanup() }
+    listTerminals.mockClear()
+  }
+})
+
+it('should offer only the clear for an ended flow whose tab still runs the same session', async () => {
+  const ended = { ...flow, status: 'done' } as Flow
+  const { target, cleanup } = await render(ended)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, 'Čistý kontext')).toBeTruthy())
+    expect(buttonOf(target, CLEAR)).toBeUndefined()
+  } finally { await cleanup() }
+  listTerminals.mockResolvedValue([{ id: 'lead-1', kind: 'lead', session: { session_id: 's9' } }])
+  const other = await render(ended)
+  try {
+    await vi.waitFor(() => expect(listTerminals).toHaveBeenCalledTimes(2))
+    await Promise.resolve()
+    expect(buttonOf(other.target, 'Čistý kontext')).toBeUndefined()
+  } finally { await other.cleanup() }
+})
+
+it('should show the server message when the lead is busy', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  freshContext.mockRejectedValue(new Error('409 {"error":"Vedenie práve pracuje alebo čaká na tvoju odpoveď. Skús to, keď dokončí ťah."}\n'))
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    await vi.waitFor(() => expect(buttonOf(target, CLEAR)).toBeTruthy())
+    buttonOf(target, CLEAR)!.click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Vedenie práve pracuje alebo čaká na tvoju odpoveď. Skús to, keď dokončí ťah.'))
+    expect(target.textContent).not.toContain('409')
+    expect(terminalFocus.id).toBeNull()
+  } finally { await cleanup() }
+})
+
+it('should offer both ways back when the last context is large', async () => {
+  listTerminals.mockResolvedValue([])
+  getFlowLead.mockResolvedValue(leadWith(412000))
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('Posledný kontext Vedenia: ≈ 412 tis. tokenov.'))
+    expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy()
+    expect(buttonOf(target, FRESH)).toBeTruthy()
+  } finally { await cleanup() }
+})
+
+it('should offer only resume when the last context is small', async () => {
+  listTerminals.mockResolvedValue([])
+  getFlowLead.mockResolvedValue(leadWith(90000))
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(getFlowLead).toHaveBeenCalled())
+    await vi.waitFor(() => expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy())
+    expect(target.textContent).not.toContain('Posledný kontext Vedenia')
+    expect(buttonOf(target, FRESH)).toBeUndefined()
+  } finally { await cleanup() }
+})
+
+it('should not offer a fresh lead for a large context when the flow has no plan', async () => {
+  listTerminals.mockResolvedValue([])
+  getFlowLead.mockResolvedValue(leadWith(412000))
+  const { target, cleanup } = await render({ ...flow, plan_rel: undefined } as Flow)
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain('≈ 412 tis. tokenov'))
+    expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy()
+    expect(buttonOf(target, FRESH)).toBeUndefined()
+  } finally { await cleanup() }
 })
