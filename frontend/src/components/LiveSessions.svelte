@@ -6,7 +6,7 @@
   import { contextLabel, contextLevel, usd } from '$lib/meter'
   import { formatTokens } from '$lib/ui'
   import { wsClient } from '$lib/ws'
-  import type { ClaudeSession } from '$lib/types'
+  import type { ClaudeSession, SessionAlert } from '$lib/types'
 
   const STATE_LABELS: Record<ClaudeSession['state'], string> = {
     working: 'pracuje',
@@ -17,11 +17,14 @@
   }
 
   let sessions = $state<ClaudeSession[]>([])
+  let alerts = $state<SessionAlert[]>([])
   let failed = $state(false)
 
   async function load() {
     try {
-      sessions = (await listClaudeSessions()).sessions
+      const res = await listClaudeSessions()
+      sessions = res.sessions
+      alerts = res.alerts ?? [] // a server older than the cost alerts sends none
       failed = false
     } catch (e) {
       console.error('[live-sessions] load failed', e)
@@ -45,6 +48,9 @@
 
 <div class="live">
   <div class="title">Relácie</div>
+  {#each alerts as a (a.id)}
+    <div class="cost-alert" role="alert">{a.text}</div>
+  {/each}
   {#if failed}
     <div class="muted">Relácie sa nepodarilo načítať.</div>
   {:else if sessions.length === 0}
@@ -82,6 +88,7 @@
   .ctx { color: #8b949e; }
   .ctx-warn { color: #d29922; font-weight: 600; }
   .cost { color: #8b949e; }
+  .cost-alert { font-size: 12px; color: #d29922; background: #2d2208; border: 1px solid #5a4410; border-radius: 6px; padding: 4px 8px; margin-bottom: 6px; }
   .tokens { margin-left: auto; color: #8b949e; }
   .muted { color: #8b949e; font-size: 12px; }
 </style>

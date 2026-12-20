@@ -8,6 +8,8 @@
     getQuestionsConfig,
     updateQuestionsConfig,
     getVerifyConfig,
+    getCostConfig,
+    updateCostConfig,
     updateVerifyConfig,
     getVoiceConfig,
     updateVoiceConfig,
@@ -77,6 +79,19 @@
   let verifySaveMsg = $state<string | null>(null)
   let verifySaveError = $state<string | null>(null)
 
+  // Cost guard: thresholds of the alerts; 0 switches an alert off. An empty field binds to null.
+  let costSession = $state<number | null>(0)
+  let costFlow = $state<number | null>(0)
+  let costFiveHour = $state<number | null>(0)
+  const costAmountOk = (v: number | null) => v !== null && Number.isFinite(v) && v >= 0 && v <= 10000
+  let costValid = $derived(
+    costAmountOk(costSession) && costAmountOk(costFlow) &&
+    costFiveHour !== null && Number.isInteger(costFiveHour) && costFiveHour >= 0 && costFiveHour <= 100,
+  )
+  let costSaving = $state(false)
+  let costSaveMsg = $state<string | null>(null)
+  let costSaveError = $state<string | null>(null)
+
   // Voice settings. The server never sends a key back; a key typed here is sent once and the field is cleared.
   let voice = $state<VoiceConfig>({
     stt: { endpoint: '', model: '', language: '', has_key: false },
@@ -91,6 +106,7 @@
 
   onMount(async () => {
     void loadVerify() // on its own: the other cards need not wait for it
+    void loadCost()
     try {
       const [llmCfg, wCfg, langRes, qCfg, vCfg] = await Promise.all([
         getLLMConfig(),
@@ -118,6 +134,17 @@
       verifyTimeout = v.timeout_seconds || null
     } catch (e) {
       verifySaveError = messageOf(e) || 'Nastavenie overenia sa nenačítalo'
+    }
+  }
+
+  async function loadCost() {
+    try {
+      const c = await getCostConfig()
+      costSession = c.session_usd
+      costFlow = c.flow_usd
+      costFiveHour = c.five_hour_percent
+    } catch (e) {
+      costSaveError = messageOf(e) || 'Nastavenie strážcu nákladov sa nenačítalo'
     }
   }
 
@@ -183,6 +210,25 @@
       verifySaveError = messageOf(e) || 'Uloženie zlyhalo'
     } finally {
       verifySaving = false
+    }
+  }
+
+  async function saveCost() {
+    if (costSession === null || costFlow === null || costFiveHour === null) return
+    costSaving = true
+    costSaveMsg = null
+    costSaveError = null
+    try {
+      const saved = await updateCostConfig({ session_usd: costSession, flow_usd: costFlow, five_hour_percent: costFiveHour })
+      costSession = saved.session_usd
+      costFlow = saved.flow_usd
+      costFiveHour = saved.five_hour_percent
+      costSaveMsg = 'Uložené'
+      setTimeout(() => { costSaveMsg = null }, 3000)
+    } catch (e) {
+      costSaveError = messageOf(e) || 'Uloženie zlyhalo'
+    } finally {
+      costSaving = false
     }
   }
 
@@ -334,6 +380,42 @@
         {/if}
         {#if verifySaveError}
           <span class="err-msg">{verifySaveError}</span>
+        {/if}
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Strážca nákladov</h3>
+      <p class="section-desc">
+        Keď cena relácie, cena bežiaceho flowu alebo využitie 5-hodinového okna predplatného prekročí prah,
+        Stratus to ukáže v Agentoch a okno pošle upozornenie. 0 = vypnuté.
+      </p>
+
+      <div class="form-group">
+        <label for="cost-session">Relácia ($)</label>
+        <input id="cost-session" type="number" min="0" max="10000" step="any" bind:value={costSession} />
+        <span class="hint">0 až 10 000; 0 = vypnuté.</span>
+      </div>
+      <div class="form-group">
+        <label for="cost-flow">Flow ($)</label>
+        <input id="cost-flow" type="number" min="0" max="10000" step="any" bind:value={costFlow} />
+        <span class="hint">Súčet relácií bežiaceho flowu; 0 = vypnuté.</span>
+      </div>
+      <div class="form-group">
+        <label for="cost-five-hour">5-hodinové okno (%)</label>
+        <input id="cost-five-hour" type="number" min="0" max="100" step="1" bind:value={costFiveHour} />
+        <span class="hint">0 až 100; 0 = vypnuté.</span>
+      </div>
+
+      <div class="actions">
+        <button class="btn-primary" onclick={saveCost} disabled={costSaving || !costValid}>
+          {costSaving ? 'Ukladá sa…' : 'Uložiť'}
+        </button>
+        {#if costSaveMsg}
+          <span class="ok-msg">{costSaveMsg}</span>
+        {/if}
+        {#if costSaveError}
+          <span class="err-msg">{costSaveError}</span>
         {/if}
       </div>
     </section>

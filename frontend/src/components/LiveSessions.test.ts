@@ -2,7 +2,7 @@
 import { it, expect, vi, afterEach } from 'vitest'
 import { mount, unmount, flushSync } from 'svelte'
 import LiveSessions from './LiveSessions.svelte'
-import type { ClaudeSession } from '$lib/types'
+import type { ClaudeSession, SessionAlert } from '$lib/types'
 
 function makeSession(over: Partial<ClaudeSession> = {}): ClaudeSession {
   return {
@@ -11,10 +11,10 @@ function makeSession(over: Partial<ClaudeSession> = {}): ClaudeSession {
   }
 }
 
-function stubFetch(res: ClaudeSession[] | number) {
+function stubFetch(res: ClaudeSession[] | number, alerts: SessionAlert[] = []) {
   vi.stubGlobal('fetch', vi.fn(async () => typeof res === 'number'
     ? new Response(JSON.stringify({ error: 'list sessions failed' }), { status: res })
-    : new Response(JSON.stringify({ sessions: res }))))
+    : new Response(JSON.stringify({ sessions: res, alerts }))))
 }
 
 async function settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); flushSync() }
@@ -74,4 +74,37 @@ it('should show the context meter with the warn class when the session is large'
     expect(small?.classList.contains('ctx-warn')).toBe(false)
     expect(target.querySelector('[data-session="s2"] .cost')).toBeNull()
   } finally { await cleanup() }
+})
+
+it('should show each cost alert above the sessions in a cost-alert line', async () => {
+  stubFetch([makeSession({ cost_usd: 12.4 })], [
+    { id: 'session_cost:s1', kind: 'session_cost', scope: 'project', text: 'Vedenie 1: cena relácie 12,40 $ prekročila prah 10 $.', session_id: 's1' },
+    { id: 'five_hour:1', kind: 'five_hour', scope: 'account', text: '5-hodinové okno predplatného je na 82 % (prah 80 %).' },
+  ])
+  const { target, cleanup } = await render()
+  try {
+    const alerts = [...target.querySelectorAll('.cost-alert')].map(e => e.textContent?.trim())
+    expect(alerts).toEqual([
+      'Vedenie 1: cena relácie 12,40 $ prekročila prah 10 $.',
+      '5-hodinové okno predplatného je na 82 % (prah 80 %).',
+    ])
+    const live = target.querySelector('.live')!
+    expect(live.querySelector('.cost-alert')!.compareDocumentPosition(live.querySelector('[data-session="s1"]')!)
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  } finally { await cleanup() }
+})
+
+it('should show an account alert even when no session runs and none when the server reports none', async () => {
+  stubFetch([], [{ id: 'five_hour:1', kind: 'five_hour', scope: 'account', text: '5-hodinové okno predplatného je na 82 % (prah 80 %).' }])
+  const first = await render()
+  try {
+    expect(first.target.querySelectorAll('.cost-alert')).toHaveLength(1)
+    expect(first.target.querySelector('.muted')?.textContent?.trim()).toBe('Žiadna relácia nebeží.')
+  } finally { await first.cleanup() }
+
+  stubFetch([makeSession()])
+  const second = await render()
+  try {
+    expect(second.target.querySelectorAll('.cost-alert')).toHaveLength(0)
+  } finally { await second.cleanup() }
 })

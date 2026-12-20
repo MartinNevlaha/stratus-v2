@@ -443,6 +443,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/config/worktree", s.handlePutWorktreeConfig)
 	mux.HandleFunc("GET /api/config/verify", s.handleGetVerifyConfig)
 	mux.HandleFunc("PUT /api/config/verify", s.handlePutVerifyConfig)
+	mux.HandleFunc("GET /api/config/cost", s.handleGetCostConfig)
+	mux.HandleFunc("PUT /api/config/cost", s.handlePutCostConfig)
 	mux.HandleFunc("GET /api/config/voice", s.handleGetVoiceConfig)
 	mux.HandleFunc("PUT /api/config/voice", s.handlePutVoiceConfig)
 

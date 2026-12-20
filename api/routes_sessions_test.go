@@ -124,7 +124,7 @@ func TestHandleListClaudeSessions_EmptyIsArray(t *testing.T) {
 	s := newSessionsServer(t)
 	w := httptest.NewRecorder()
 	s.handleListClaudeSessions(w, httptest.NewRequest(http.MethodGet, "/api/claude-sessions", nil))
-	if got := strings.TrimSpace(w.Body.String()); got != `{"sessions":[]}` {
+	if got := strings.TrimSpace(w.Body.String()); got != `{"sessions":[],"alerts":[]}` {
 		t.Fatalf("body = %s", got)
 	}
 }

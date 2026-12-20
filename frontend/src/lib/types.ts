@@ -619,6 +619,25 @@ export interface ClaudeSession {
   cost_usd: number
 }
 
+// GET /api/claude-sessions: a cost warning. `scope` is `account` for the subscription's window,
+// which is the same in every project.
+export interface SessionAlert {
+  id: string
+  kind: 'session_cost' | 'flow_cost' | 'five_hour'
+  scope: 'project' | 'account'
+  text: string
+  session_id?: string
+  terminal_id?: string
+  flow_id?: string
+}
+
+// GET/PUT /config/cost: the thresholds of the cost alerts; 0 switches an alert off.
+export interface CostConfig {
+  session_usd: number
+  flow_usd: number
+  five_hour_percent: number
+}
+
 // GET /api/sessions/check: a session compared with the roles table
 export interface SessionCheck {
   session_id: string

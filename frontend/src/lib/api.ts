@@ -43,6 +43,8 @@ import type {
   UsageResponse,
   PlanUsage,
   VerifyConfig,
+  CostConfig,
+  SessionAlert,
   VoiceConfig,
   VoiceConfigUpdate,
   Wait,
@@ -153,13 +155,16 @@ export const updateQuestionsConfig = (c: { wait_seconds: number }) =>
   put<{ wait_seconds: number }>('/config/questions', c)
 export const getVerifyConfig = () => get<VerifyConfig>('/config/verify')
 export const updateVerifyConfig = (c: VerifyConfig) => put<VerifyConfig>('/config/verify', c)
+export const getCostConfig = () => get<CostConfig>('/config/cost')
+export const updateCostConfig = (c: CostConfig) => put<CostConfig>('/config/cost', c)
 export const getVoiceConfig = () => get<VoiceConfig>('/config/voice')
 export const updateVoiceConfig = (body: VoiceConfigUpdate) => put<VoiceConfig>('/config/voice', body)
 export const getRoles = () => get<RolesResponse>('/roles')
 export const saveRoles = (scope: 'global' | 'project', table: RolesTable) =>
   put<RolesResponse>(`/roles?scope=${scope}`, table)
 export const getRoleBlocks = () => get<RoleBlocks>('/roles/blocks')
-export const listClaudeSessions = () => get<{ sessions: ClaudeSession[] }>('/claude-sessions')
+export const listClaudeSessions = () =>
+  get<{ sessions: ClaudeSession[]; alerts: SessionAlert[] }>('/claude-sessions')
 export const getSessionsCheck = () => get<SessionsCheckResponse>('/sessions/check')
 export const getUsage = (days = 30) => get<UsageResponse>('/usage', { days: String(days) })
 export const getPlanUsage = () => get<PlanUsage>('/plan-usage')

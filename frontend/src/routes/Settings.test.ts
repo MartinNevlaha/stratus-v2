@@ -27,6 +27,7 @@ let voicePut: (body: unknown) => Response = () => new Response('{}', { status: 5
 const voicePuts: unknown[] = []
 
 const verifyPuts: unknown[] = []
+const costPuts: unknown[] = []
 
 // The voice and verify cards talk to the server through fetch; the other cards load their own data and never get an answer.
 function stubFetch() {
@@ -39,6 +40,14 @@ function stubFetch() {
         return new Response(JSON.stringify(body))
       }
       return new Response(JSON.stringify({ command: 'make check', timeout_seconds: 120 }))
+    }
+    if (path === '/api/config/cost') {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body))
+        costPuts.push(body)
+        return new Response(JSON.stringify(body))
+      }
+      return new Response(JSON.stringify({ session_usd: 10, flow_usd: 0, five_hour_percent: 80 }))
     }
     if (path !== '/api/config/voice') return new Promise(() => {})
     if (init?.method === 'PUT') {
@@ -70,7 +79,7 @@ function saveButton(target: Element): HTMLButtonElement {
   return [...section.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Uložiť')!
 }
 
-afterEach(() => { updateQuestionsConfig.mockReset(); updateLLMConfig.mockReset(); voicePuts.length = 0; verifyPuts.length = 0; vi.unstubAllGlobals() })
+afterEach(() => { updateQuestionsConfig.mockReset(); updateLLMConfig.mockReset(); voicePuts.length = 0; verifyPuts.length = 0; costPuts.length = 0; vi.unstubAllGlobals() })
 
 it('should disable Uložiť when the question wait field is empty or not a whole number', async () => {
   const { target, cleanup } = await render()
@@ -247,6 +256,39 @@ it('should disable Uložiť for the verify limit when it is outside 10 to 1800 o
     for (const good of ['10', '1800', '']) {
       type(limit, good)
       expect(verifySave(target).disabled, good).toBe(false)
+    }
+  } finally { await cleanup() }
+})
+
+function costSave(target: Element): HTMLButtonElement {
+  const section = [...target.querySelectorAll('section')].find(s => s.querySelector('h3')?.textContent === 'Strážca nákladov')!
+  return [...section.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Uložiť')!
+}
+
+it('should load the cost thresholds and send the edited ones', async () => {
+  const { target, cleanup } = await render()
+  try {
+    const session = target.querySelector<HTMLInputElement>('#cost-session')!
+    const flow = target.querySelector<HTMLInputElement>('#cost-flow')!
+    const percent = target.querySelector<HTMLInputElement>('#cost-five-hour')!
+    expect([session.value, flow.value, percent.value]).toEqual(['10', '0', '80'])
+    type(flow, '30.5')
+    costSave(target).click()
+    await settle()
+    expect(costPuts).toEqual([{ session_usd: 10, flow_usd: 30.5, five_hour_percent: 80 }])
+  } finally { await cleanup() }
+})
+
+it('should disable Uložiť for the cost thresholds when one is out of range or an empty field', async () => {
+  const { target, cleanup } = await render()
+  try {
+    const session = target.querySelector<HTMLInputElement>('#cost-session')!
+    const percent = target.querySelector<HTMLInputElement>('#cost-five-hour')!
+    for (const [input, bad, good] of [[session, '-1', '10'], [session, '10001', '10'], [session, '', '10'], [percent, '101', '80'], [percent, '82.5', '80']] as const) {
+      type(input, bad)
+      expect(costSave(target).disabled, bad).toBe(true)
+      type(input, good)
+      expect(costSave(target).disabled, good).toBe(false)
     }
   } finally { await cleanup() }
 })

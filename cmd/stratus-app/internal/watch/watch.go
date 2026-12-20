@@ -35,6 +35,18 @@ type Session struct {
 	PermissionMode string `json:"permission_mode"`
 }
 
+// Alert is one cost alert as GET /api/claude-sessions reports it. An alert of Scope "account"
+// (the subscription's window) is the same in every project, so it is notified once.
+type Alert struct {
+	ID         string `json:"id"`
+	Scope      string `json:"scope"` // project | account
+	Text       string `json:"text"`
+	TerminalID string `json:"terminal_id"`
+}
+
+// alertScopeAccount is the Scope of an alert that belongs to the account, not to a project.
+const alertScopeAccount = "account"
+
 // ProjectState is what the window knows about one project.
 type ProjectState struct {
 	Root     string    `json:"root"`
@@ -48,6 +60,7 @@ type ProjectState struct {
 	Waiting  int       `json:"waiting"`
 	Failed   int       `json:"failed"`
 	Sessions []Session `json:"sessions"`
+	Alerts   []Alert   `json:"alerts,omitempty"`
 
 	// sessionsRead is set by FetchFrom when /api/claude-sessions answered with
 	// readable JSON, so that Sessions (and the counts) are the server's word
@@ -83,11 +96,11 @@ func FetchFrom(m *servers.Manager, client *http.Client) Fetch {
 		}
 		st.Running, st.Port, st.Version = true, port, health.Version
 
-		sessions, err := fetchSessions(ctx, client, port)
+		sessions, alerts, err := fetchSessions(ctx, client, port)
 		if err != nil {
 			return st // the project runs; its sessions stay unread
 		}
-		st.Sessions, st.sessionsRead = sessions, true
+		st.Sessions, st.Alerts, st.sessionsRead = sessions, alerts, true
 		for _, s := range sessions {
 			switch s.State {
 			case "working":
@@ -102,31 +115,35 @@ func FetchFrom(m *servers.Manager, client *http.Client) Fetch {
 	}
 }
 
-func fetchSessions(ctx context.Context, client *http.Client, port int) ([]Session, error) {
+func fetchSessions(ctx context.Context, client *http.Client, port int) ([]Session, []Alert, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/claude-sessions", port), nil)
 	if err != nil {
-		return nil, fmt.Errorf("build the sessions request: %w", err)
+		return nil, nil, fmt.Errorf("build the sessions request: %w", err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("get the sessions: %w", err)
+		return nil, nil, fmt.Errorf("get the sessions: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("get the sessions: unexpected status %s", resp.Status)
+		return nil, nil, fmt.Errorf("get the sessions: unexpected status %s", resp.Status)
 	}
 	var body struct {
 		Sessions []Session `json:"sessions"`
+		Alerts   []Alert   `json:"alerts"` // absent from a server older than the cost alerts
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("decode the sessions: %w", err)
+		return nil, nil, fmt.Errorf("decode the sessions: %w", err)
 	}
-	return body.Sessions, nil
+	return body.Sessions, body.Alerts, nil
 }
 
 // Diff returns a notification for each session of next, in its order, that
-// became waiting or failed since prev; a session absent from prev counts as
-// different. The first read of a project (first) notifies nothing.
+// became waiting or failed since prev, then one for each alert of next that prev
+// did not have; a session absent from prev counts as different. The ID of an
+// alert's notification is the project's root and the alert's ID, or the alert's
+// ID alone for an account alert. The first read of a project (first) notifies
+// nothing.
 func Diff(prev, next ProjectState, first bool) []Notification {
 	if first {
 		return nil
@@ -158,6 +175,21 @@ func Diff(prev, next ProjectState, first bool) []Notification {
 			Title:      "Stratus · " + next.Name,
 			Body:       label + ": " + text,
 		})
+	}
+
+	had := make(map[string]bool, len(prev.Alerts))
+	for _, a := range prev.Alerts {
+		had[a.ID] = true
+	}
+	for _, a := range next.Alerts {
+		if had[a.ID] {
+			continue
+		}
+		id := next.Root + "|" + a.ID
+		if a.Scope == alertScopeAccount {
+			id = a.ID
+		}
+		out = append(out, Notification{ID: id, Root: next.Root, TerminalID: a.TerminalID, Title: "Stratus · " + next.Name, Body: a.Text})
 	}
 	return out
 }
@@ -228,6 +260,7 @@ type Watcher struct {
 	baseline map[string]ProjectState // by root: the last state that was running with its sessions read
 	starting map[string]bool
 	errors   map[string]string
+	notified map[string]bool // IDs of the account notifications already sent
 
 	pubMu     sync.Mutex // serializes publications; guards the fields below
 	published []ProjectState
@@ -289,7 +322,7 @@ func (w *Watcher) round(ctx context.Context) {
 			delete(w.errors, p.Root)
 		}
 		if st.Running && st.sessionsRead {
-			notes = append(notes, Diff(prev, st, !had)...)
+			notes = append(notes, w.dropSentAccountNotes(Diff(prev, st, !had), st.Alerts)...)
 			baseline[p.Root] = st
 		}
 	}
@@ -302,6 +335,32 @@ func (w *Watcher) round(ctx context.Context) {
 			w.OnNotify(n)
 		}
 	}
+}
+
+// dropSentAccountNotes keeps the notifications of one project except those of account alerts
+// already sent for another project (or an earlier round), and records the ones it keeps. The
+// caller holds w.mu.
+func (w *Watcher) dropSentAccountNotes(notes []Notification, alerts []Alert) []Notification {
+	account := make(map[string]bool)
+	for _, a := range alerts {
+		if a.Scope == alertScopeAccount {
+			account[a.ID] = true
+		}
+	}
+	kept := notes[:0]
+	for _, n := range notes {
+		if account[n.ID] {
+			if w.notified[n.ID] {
+				continue
+			}
+			if w.notified == nil {
+				w.notified = make(map[string]bool)
+			}
+			w.notified[n.ID] = true
+		}
+		kept = append(kept, n)
+	}
+	return kept
 }
 
 // Snapshot returns the state of every listed project, in the order of
@@ -318,6 +377,7 @@ func (w *Watcher) Snapshot() []ProjectState {
 		st.Starting = w.starting[p.Root]
 		st.Error = w.errors[p.Root]
 		st.Sessions = append([]Session{}, st.Sessions...)
+		st.Alerts = append([]Alert(nil), st.Alerts...)
 		out = append(out, st)
 	}
 	return out

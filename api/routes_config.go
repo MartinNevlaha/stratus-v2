@@ -177,3 +177,65 @@ func (s *Server) handlePutVerifyConfig(w http.ResponseWriter, r *http.Request) {
 
 	json200(w, body)
 }
+
+// GET /api/config/cost — returns the thresholds of the cost alerts.
+func (s *Server) handleGetCostConfig(w http.ResponseWriter, r *http.Request) {
+	json200(w, s.costConfig())
+}
+
+// costConfig reads the cost thresholds while no config save is running.
+func (s *Server) costConfig() config.CostConfig {
+	var out config.CostConfig
+	_ = config.WithWriteLock(func() error {
+		out = s.cfg.Cost
+		return nil
+	})
+	return out
+}
+
+// PUT /api/config/cost — replaces the thresholds of the cost alerts.
+// Body: {"session_usd":10,"flow_usd":30,"five_hour_percent":80} — all three are required;
+// amounts 0-10000 dollars, the percentage a whole number 0-100; 0 switches an alert off.
+func (s *Server) handlePutCostConfig(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SessionUSD      *float64 `json:"session_usd"` // a pointer tells a missing or null value from 0
+		FlowUSD         *float64 `json:"flow_usd"`
+		FiveHourPercent *int     `json:"five_hour_percent"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	switch {
+	case in.SessionUSD == nil:
+		jsonErr(w, http.StatusBadRequest, "session_usd is required (0 switches the alert off)")
+		return
+	case in.FlowUSD == nil:
+		jsonErr(w, http.StatusBadRequest, "flow_usd is required (0 switches the alert off)")
+		return
+	case in.FiveHourPercent == nil:
+		jsonErr(w, http.StatusBadRequest, "five_hour_percent is required (0 switches the alert off)")
+		return
+	}
+	body := config.CostConfig{SessionUSD: *in.SessionUSD, FlowUSD: *in.FlowUSD, FiveHourPercent: *in.FiveHourPercent}
+	if err := config.ValidateCostConfig(body); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	err := config.WithWriteLock(func() error {
+		prev := s.cfg.Cost
+		s.cfg.Cost = body
+		if err := s.cfg.SaveLocked(filepath.Join(s.projectRoot, ".stratus.json")); err != nil {
+			s.cfg.Cost = prev
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "save config: "+err.Error())
+		return
+	}
+
+	json200(w, body)
+}

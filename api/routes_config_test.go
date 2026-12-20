@@ -229,3 +229,64 @@ func TestVerifyConfig_PutValidatesAndSaves(t *testing.T) {
 		t.Errorf("clear = %d %s, in memory %+v", w.Code, w.Body.String(), s.cfg.Verify)
 	}
 }
+
+func putCostConfig(s *Server, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.handlePutCostConfig(w, httptest.NewRequest(http.MethodPut, "/api/config/cost", strings.NewReader(body)))
+	return w
+}
+
+func getCostConfig(s *Server) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.handleGetCostConfig(w, httptest.NewRequest(http.MethodGet, "/api/config/cost", nil))
+	return w
+}
+
+func TestCostConfig_PutRejectsOutOfRange(t *testing.T) {
+	s := newConfigTestServer(t)
+	const off = `{"session_usd":0,"flow_usd":0,"five_hour_percent":0}`
+	if w := getCostConfig(s); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != off {
+		t.Fatalf("get default = %d %s", w.Code, w.Body.String())
+	}
+	for name, c := range map[string]struct{ body, msg string }{
+		"session -1":       {`{"session_usd":-1,"flow_usd":0,"five_hour_percent":0}`, "session_usd"},
+		"session 10001":    {`{"session_usd":10001,"flow_usd":0,"five_hour_percent":0}`, "session_usd"},
+		"flow -0.5":        {`{"session_usd":0,"flow_usd":-0.5,"five_hour_percent":0}`, "flow_usd"},
+		"flow 10000.01":    {`{"session_usd":0,"flow_usd":10000.01,"five_hour_percent":0}`, "flow_usd"},
+		"percent -1":       {`{"session_usd":0,"flow_usd":0,"five_hour_percent":-1}`, "five_hour_percent"},
+		"percent 101":      {`{"session_usd":0,"flow_usd":0,"five_hour_percent":101}`, "five_hour_percent"},
+		"percent 82.5":     {`{"session_usd":0,"flow_usd":0,"five_hour_percent":82.5}`, "invalid body"},
+		"session absent":   {`{"flow_usd":0,"five_hour_percent":0}`, "session_usd is required"},
+		"flow null":        {`{"session_usd":0,"flow_usd":null,"five_hour_percent":0}`, "flow_usd is required"},
+		"percent absent":   {`{"session_usd":0,"flow_usd":0}`, "five_hour_percent is required"},
+		"invalid json":     {`{`, "invalid body"},
+		"session a string": {`{"session_usd":"10","flow_usd":0,"five_hour_percent":0}`, "invalid body"},
+	} {
+		w := putCostConfig(s, c.body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), c.msg) {
+			t.Errorf("%s = %d %s, want 400 containing %q", name, w.Code, w.Body.String(), c.msg)
+		}
+		if s.cfg.Cost != (config.CostConfig{}) {
+			t.Fatalf("%s changed the cost config to %+v", name, s.cfg.Cost)
+		}
+	}
+
+	const body = `{"session_usd":7.5,"flow_usd":30,"five_hour_percent":80}`
+	if w := putCostConfig(s, body); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != body {
+		t.Fatalf("put = %d %s", w.Code, w.Body.String())
+	}
+	if got := getCostConfig(s); strings.TrimSpace(got.Body.String()) != body {
+		t.Errorf("get after put = %s", got.Body.String())
+	}
+	saved, err := os.ReadFile(filepath.Join(s.projectRoot, ".stratus.json"))
+	if err != nil {
+		t.Fatalf("read saved config: %v", err)
+	}
+	var onDisk config.Config
+	if err := json.Unmarshal(saved, &onDisk); err != nil || onDisk.Cost != (config.CostConfig{SessionUSD: 7.5, FlowUSD: 30, FiveHourPercent: 80}) {
+		t.Errorf("saved cost = %+v (%v)", onDisk.Cost, err)
+	}
+	if w := putCostConfig(s, off); w.Code != http.StatusOK || s.cfg.Cost != (config.CostConfig{}) {
+		t.Errorf("switch off = %d %s, in memory %+v", w.Code, w.Body.String(), s.cfg.Cost)
+	}
+}

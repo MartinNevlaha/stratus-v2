@@ -285,7 +285,8 @@ func (s *Server) sessionTranscriptAllowed(path string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
-// handleListClaudeSessions returns the sessions bound to a terminal and recently active unbound ones.
+// handleListClaudeSessions returns the sessions bound to a terminal and recently active unbound
+// ones, and the cost alerts that apply now.
 func (s *Server) handleListClaudeSessions(w http.ResponseWriter, r *http.Request) {
 	sessions, err := s.db.ListClaudeSessions(time.Now().Add(-sessionListWindow))
 	if err != nil {
@@ -304,5 +305,8 @@ func (s *Server) handleListClaudeSessions(w http.ResponseWriter, r *http.Request
 			sessions[i].TerminalLabel = labels[sessions[i].TerminalID]
 		}
 	}
-	json200(w, map[string]any{"sessions": sessions})
+	json200(w, struct {
+		Sessions []db.ClaudeSession `json:"sessions"`
+		Alerts   []sessionAlert     `json:"alerts"`
+	}{sessions, s.costAlerts(sessions)})
 }

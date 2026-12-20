@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -62,6 +63,44 @@ func (d *DB) ListSessionUsage(since time.Time) ([]SessionUsageRow, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list session usage: %w", err)
+	}
+	return out, nil
+}
+
+// SessionCosts returns for each of ids the larger of its cost in claude_sessions (live, as the
+// status line last reported it) and in session_usage (kept after the session ended). A
+// session in neither table is left out of the map.
+func (d *DB) SessionCosts(ids []string) (map[string]float64, error) {
+	out := make(map[string]float64, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, 2*len(ids))
+	for range 2 {
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	rows, err := d.sql.Query(`SELECT session_id, MAX(cost_usd) FROM (
+		SELECT session_id, cost_usd FROM claude_sessions WHERE session_id IN (`+marks+`)
+		UNION ALL
+		SELECT session_id, cost_usd FROM session_usage WHERE session_id IN (`+marks+`)
+	) GROUP BY session_id`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read session costs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var cost float64
+		if err := rows.Scan(&id, &cost); err != nil {
+			return nil, fmt.Errorf("scan session cost: %w", err)
+		}
+		out[id] = cost
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read session costs: %w", err)
 	}
 	return out, nil
 }
