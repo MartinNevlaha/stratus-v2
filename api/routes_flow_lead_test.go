@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/roles"
@@ -596,5 +597,18 @@ func TestStartFlowLead_StoredBypassWithoutAllowStartsInDefault(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "Vedenie beží v režime default.") {
 		t.Errorf("body = %s, want the fallback warning", w.Body.String())
+	}
+}
+
+func TestContinuePrompt_ControlCharactersOfTheTitleBecomeSpaces(t *testing.T) {
+	f := &flow.Flow{ID: "f1", Title: "Ko\x1b[31mšík\x03\x15 a\u0085b\r\nc", PlanRel: "p.md"}
+	got := continuePrompt(f, "/p")
+	for _, r := range got {
+		if unicode.IsControl(r) {
+			t.Fatalf("prompt %q holds the control character %U, which the terminal would take as a key", got, r)
+		}
+	}
+	if !strings.Contains(got, "Ko [31mšík   a b  c") {
+		t.Errorf("prompt = %q, want the title with each control character as one space", got)
 	}
 }

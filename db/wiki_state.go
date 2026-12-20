@@ -45,6 +45,25 @@ func (d *DB) migrateGuardianBaselines() error {
 	if count == 0 {
 		return nil
 	}
+	beforeBaselinesMove()
+	err := d.moveGuardianBaselines()
+	if err == nil {
+		return nil
+	}
+	// Another process (serve and refresh open the file together) may have moved the rows between
+	// the look-up and the copy: with the old table gone there is nothing left to do.
+	if cerr := d.sql.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='guardian_baselines'`).Scan(&count); cerr == nil && count == 0 {
+		return nil
+	}
+	return err
+}
+
+// beforeBaselinesMove runs between the look-up of the old table and the move; a test uses it to
+// let another process win.
+var beforeBaselinesMove = func() {}
+
+// moveGuardianBaselines copies the old table's rows and drops it in one transaction.
+func (d *DB) moveGuardianBaselines() error {
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)

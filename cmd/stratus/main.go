@@ -1224,13 +1224,20 @@ func writeHooks(projectRoot string) error {
 
 	settingsPath := filepath.Join(claudeDir, "settings.json")
 
-	// Read existing settings (best-effort; start with empty map on miss).
-	var settings map[string]any
-	if data, err := os.ReadFile(settingsPath); err == nil {
-		_ = json.Unmarshal(data, &settings)
-	}
-	if settings == nil {
-		settings = map[string]any{}
+	// Read existing settings; a missing file starts empty, one that cannot be read or parsed is
+	// left untouched (writing {} over it would lose the user's settings).
+	settings := map[string]any{}
+	switch data, err := os.ReadFile(settingsPath); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("read %s: %w", settingsPath, err)
+	default:
+		if err := json.Unmarshal(data, &settings); err != nil {
+			return fmt.Errorf("parse %s: %w", settingsPath, err)
+		}
+		if settings == nil { // the file holds null
+			return fmt.Errorf("parse %s: it is not a JSON object", settingsPath)
+		}
 	}
 
 	// The stratus plugin registers the hooks now; once its hooks.json is in place, drop

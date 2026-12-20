@@ -590,3 +590,20 @@ func TestHooksJSON_StopTimeoutCoversVerify(t *testing.T) {
 		t.Error("Stop does not run stratus hook stop")
 	}
 }
+
+func TestWriteHooks_UnparsableSettingsAreLeftUntouched(t *testing.T) {
+	for name, content := range map[string]string{"broken json": "{\"env\": {", "null": "null", "array": "[1]"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeSettings(t, root, content)
+			path := filepath.Join(root, ".claude", "settings.json")
+			err := writeHooks(root)
+			if err == nil || !strings.Contains(err.Error(), path) {
+				t.Errorf("writeHooks = %v, want an error naming %s", err, path)
+			}
+			if data, _ := os.ReadFile(path); string(data) != content {
+				t.Errorf("settings.json = %q, want it untouched", data)
+			}
+		})
+	}
+}

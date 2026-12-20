@@ -152,3 +152,36 @@ func TestWikiState_SetThenGet(t *testing.T) {
 		t.Errorf("k = %q, want v2", got)
 	}
 }
+
+// Two processes (serve and refresh) can open the same old database together: the one that loses
+// the race finds the table already moved and must not fail.
+func TestMigrate_TableMovedByAnotherProcessIsNoError(t *testing.T) {
+	d := openTestDB(t)
+	if _, err := d.sql.Exec(oldBaselinesDDL); err != nil {
+		t.Fatalf("create old table: %v", err)
+	}
+	// The other process finishes between this one's look-up and its copy.
+	beforeBaselinesMove = func() {
+		if _, err := d.sql.Exec(`DROP TABLE guardian_baselines`); err != nil {
+			t.Errorf("drop old table: %v", err)
+		}
+	}
+	t.Cleanup(func() { beforeBaselinesMove = func() {} })
+
+	if err := d.migrateGuardianBaselines(); err != nil {
+		t.Errorf("migrateGuardianBaselines = %v, want nil: the table is gone because it was moved", err)
+	}
+}
+
+func TestMigrate_CopyErrorWithTheTableStillThereIsReported(t *testing.T) {
+	d := openTestDB(t)
+	if _, err := d.sql.Exec(oldBaselinesDDL); err != nil {
+		t.Fatalf("create old table: %v", err)
+	}
+	if _, err := d.sql.Exec(`DROP TABLE wiki_state`); err != nil {
+		t.Fatalf("drop wiki_state: %v", err)
+	}
+	if err := d.migrateGuardianBaselines(); err == nil {
+		t.Error("migrateGuardianBaselines = nil, want the copy error: the old table still exists")
+	}
+}

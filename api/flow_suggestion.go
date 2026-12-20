@@ -190,7 +190,8 @@ func truncateRunes(s string, n int) string {
 // appendLesson adds "- <text>" to the lessons section of <root>/CLAUDE.md. The text is cut to one
 // line of at most 300 characters, so it cannot start a heading or a second line. The section is
 // created at the end when it is missing and the file when it does not exist; the rest of the file
-// and its mode stay as they are.
+// and its mode stay as they are. The file is replaced through a temp file in the same directory, so
+// a crash leaves the old one whole; a CLAUDE.md that is a symlink is written at its target.
 func appendLesson(root, text string) error {
 	if root == "" {
 		return fmt.Errorf("append lesson: the project root is unknown")
@@ -201,12 +202,46 @@ func appendLesson(root, text string) error {
 	}
 	bullet := "- " + text
 	path := filepath.Join(root, "CLAUDE.md")
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("append lesson: read CLAUDE.md: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(withLesson(string(raw), bullet)), 0o644); err != nil {
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	if err := writeFileAtomic(path, []byte(withLesson(string(raw), bullet)), mode); err != nil {
 		return fmt.Errorf("append lesson: write CLAUDE.md: %w", err)
+	}
+	return nil
+}
+
+// writeFileAtomic writes data to a temp file next to path and renames it over path.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return fmt.Errorf("create temp file: %w", err)
+	}
+	name := tmp.Name()
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(name, path)
+	}
+	if err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	return nil
 }

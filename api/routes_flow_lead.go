@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/flow"
@@ -177,9 +178,17 @@ func (s *Server) handleStartFlowLead(w http.ResponseWriter, r *http.Request) {
 // continuePrompt is the one-line task of a fresh Vedenie: continue the flow's plan, from its SDD
 // ledger when there is one.
 func continuePrompt(f *flow.Flow, root string) string {
-	oneLine := strings.NewReplacer("\r", " ", "\n", " ")
+	// A control character of the title (ESC, Ctrl-C) would act as a key in the terminal.
+	oneLine := func(text string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, text)
+	}
 	var b strings.Builder
-	b.WriteString("Pokračuj vo flowe „" + oneLine.Replace(f.Title) + "“ (id " + f.ID + "). Plán: " + f.PlanRel + ".")
+	b.WriteString("Pokračuj vo flowe „" + oneLine(f.Title) + "“ (id " + f.ID + "). Plán: " + f.PlanRel + ".")
 	if f.LedgerPath != "" {
 		ledger := f.LedgerPath
 		if rel, err := filepath.Rel(root, ledger); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

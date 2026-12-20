@@ -152,3 +152,36 @@ func TestWritePreToolUse_PermissionDecisionReason(t *testing.T) {
 		t.Errorf("empty reason must be omitted: %s", got)
 	}
 }
+
+// A panic in a handler must not end the hook as a Go trace with exit 2 (which blocks a Stop):
+// a rule hook blocks with a reason, every other hook allows.
+func TestRun_PanickingHandler(t *testing.T) {
+	if name := os.Getenv("STRATUS_HOOKS_RUN_PANIC"); name != "" {
+		boom := func(HookEvent) Decision { panic("boom") }
+		Run(name, map[string]Handler{"phase_guard": boom, "stop_check": boom})
+		return
+	}
+	run := func(name string) (code int, stdout, stderr string) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRun_PanickingHandler$")
+		cmd.Env = append(os.Environ(), "STRATUS_HOOKS_RUN_PANIC="+name)
+		cmd.Stdin = strings.NewReader(`{"hook_event_name":"Stop","session_id":"s1"}`)
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			code = exitErr.ExitCode()
+		} else if err != nil {
+			t.Fatalf("run %s: %v", name, err)
+		}
+		return code, strings.TrimSpace(out.String()), strings.TrimSpace(errb.String())
+	}
+
+	code, stdout, stderr := run("stop_check")
+	if code != 0 || stdout != `{"continue":true}` {
+		t.Errorf("stop_check: exit %d, stdout %q, stderr %q; want an allow", code, stdout, stderr)
+	}
+	code, _, stderr = run("phase_guard")
+	if code != 2 || !strings.Contains(stderr, "phase_guard") || strings.Contains(stderr, "goroutine") {
+		t.Errorf("phase_guard: exit %d, stderr %q; want a block that names the hook and has no trace", code, stderr)
+	}
+}

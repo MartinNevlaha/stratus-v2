@@ -146,7 +146,18 @@ var strictHooks = map[string]bool{"phase_guard": true, "agent_guard": true}
 
 // Run is the main hook dispatch function.
 // name must match the hook name passed as the first CLI arg (e.g., "phase_guard").
+// A panic of a handler ends like any other failure: a rule hook blocks, every other hook allows
+// (an uncaught panic would exit 2 with a Go trace, which blocks even a Stop).
 func Run(name string, handlers map[string]Handler) {
+	defer func() {
+		if r := recover(); r != nil {
+			if strictHooks[name] {
+				Block(fmt.Sprintf("Stratus: hook %s zlyhal (%v), akcia sa preto zablokovala.", name, r))
+				return
+			}
+			Allow()
+		}
+	}()
 	event, err := ReadEvent()
 	if err != nil {
 		if strictHooks[name] {

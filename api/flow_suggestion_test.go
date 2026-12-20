@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -427,5 +428,57 @@ func TestAppendLesson_FindsAHeadingWithTrailingSpacesOrCRLF(t *testing.T) {
 		if !strings.Contains(string(b), "- old\n- new") {
 			t.Errorf("%s: CLAUDE.md = %q, want the bullet under the existing heading", name, b)
 		}
+	}
+}
+
+func TestAppendLesson_ReplacesTheFileAtomicallyAndKeepsItsMode(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "CLAUDE.md")
+	const original = "# Project\n\nrules\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.Open(path) // the old file stays whole for a reader that holds it, as after a crash
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+
+	if err := appendLesson(root, "lesson"); err != nil {
+		t.Fatalf("appendLesson: %v", err)
+	}
+	if kept, _ := io.ReadAll(old); string(kept) != original {
+		t.Errorf("the old file now reads %q: the write went into it instead of a temp file", kept)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v (%v), want 0600 kept", info, err)
+	}
+	if b, _ := os.ReadFile(path); !strings.HasSuffix(string(b), "- lesson\n") {
+		t.Errorf("CLAUDE.md = %q, want the lesson", b)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 1 {
+		t.Errorf("directory holds %d entries, want only CLAUDE.md (no temp file left)", len(entries))
+	}
+}
+
+func TestAppendLesson_WritesThroughASymlinkedClaudeMD(t *testing.T) {
+	root := t.TempDir()
+	shared := t.TempDir()
+	target := filepath.Join(shared, "RULES.md")
+	if err := os.WriteFile(target, []byte("# Shared\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "CLAUDE.md")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := appendLesson(root, "lesson"); err != nil {
+		t.Fatalf("appendLesson: %v", err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("CLAUDE.md is no longer a symlink: %v %v", info, err)
+	}
+	if b, _ := os.ReadFile(target); !strings.Contains(string(b), "- lesson") || !strings.HasPrefix(string(b), "# Shared") {
+		t.Errorf("target = %q, want the lesson appended to the file the link points at", b)
 	}
 }
