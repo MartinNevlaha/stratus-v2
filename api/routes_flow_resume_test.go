@@ -348,7 +348,7 @@ func (c *sessionOnCreate) CreateWith(id string, opts terminal.CreateOptions) (*t
 }
 
 func TestResumeFlow_ForkedSessionStartingAtOnceTakesTheFlowOver(t *testing.T) {
-	s, fake, h := coordinatorTestServer(t)
+	s, fake, h := coordinatorTestServerFileDB(t)
 	hook := &sessionOnCreate{fakeTerminals: fake, s: s, session: "s9", source: "fork", code: make(chan int, 1)}
 	s.terminals = hook
 	id := startResumableFlow(t, h, resumeLeadSession)

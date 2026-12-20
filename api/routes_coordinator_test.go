@@ -26,7 +26,22 @@ import (
 // claude and a fake stratus binary.
 func coordinatorTestServer(t *testing.T) (*Server, *fakeTerminals, http.Handler) {
 	t.Helper()
+	return newCoordinatorTestServer(t, false)
+}
+
+// coordinatorTestServerFileDB is coordinatorTestServer on a file-backed database, for tests
+// that send concurrent requests.
+func coordinatorTestServerFileDB(t *testing.T) (*Server, *fakeTerminals, http.Handler) {
+	t.Helper()
+	return newCoordinatorTestServer(t, true)
+}
+
+func newCoordinatorTestServer(t *testing.T, fileDB bool) (*Server, *fakeTerminals, http.Handler) {
+	t.Helper()
 	s, fake := newTerminalsServer(t, t.TempDir())
+	if fileDB {
+		s.db = setupFileTestDB(t)
+	}
 	s.coordinator = orchestration.NewCoordinator(s.db)
 	s.vexor = vexor.New("__nonexistent_vexor_binary__", "", 1, 1)
 	s.executable = func() (string, error) { return "/opt/stratus/stratus", nil }

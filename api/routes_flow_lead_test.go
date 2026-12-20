@@ -18,7 +18,21 @@ import (
 // and sh, a shell. home holds the transcripts the server may read.
 func leadServer(t *testing.T) (s *Server, flowID, home string) {
 	t.Helper()
+	return newLeadServer(t, false)
+}
+
+// leadServerFileDB is leadServer on a file-backed database, for tests that send concurrent requests.
+func leadServerFileDB(t *testing.T) (s *Server, flowID, home string) {
+	t.Helper()
+	return newLeadServer(t, true)
+}
+
+func newLeadServer(t *testing.T, fileDB bool) (s *Server, flowID, home string) {
+	t.Helper()
 	s, fake := newTerminalsServer(t, t.TempDir())
+	if fileDB {
+		s.db = setupFileTestDB(t)
+	}
 	s.initFlows()
 	s.userHome = t.TempDir()
 	fake.infos = []terminal.Info{{ID: "t1", Kind: terminal.KindLead, Label: "Vedenie"}, {ID: "sh", Kind: terminal.KindShell, Label: "Terminál"}}
@@ -292,21 +306,20 @@ func TestSessionEvent_AfterHandoverImplementSkillStaysInTheFlow(t *testing.T) {
 // first, the new session leads with its own transcript and the old one's stop writes nothing.
 func TestSessionEvent_StopAndStartRaceEndWithTheNewLead(t *testing.T) {
 	for i := 0; i < 20; i++ {
-		s, id, home := leadServer(t)
+		s, id, home := leadServerFileDB(t)
 		mustPostEvent(t, s, sessionEventBody("session_start", "s1", "t1", "resume", ""))
 		oldPath, newPath := leadTranscript(t, home, "s1"), leadTranscript(t, home, "s2")
 
-		done := make(chan struct{}, 2)
+		codes := make(chan int, 2)
+		go func() { codes <- postSessionEvent(s, sessionEventBody("stop", "s1", "t1", "", oldPath)).Code }()
 		go func() {
-			postSessionEvent(s, sessionEventBody("stop", "s1", "t1", "", oldPath))
-			done <- struct{}{}
+			codes <- postSessionEvent(s, sessionEventBody("session_start", "s2", "t1", "clear", newPath)).Code
 		}()
-		go func() {
-			postSessionEvent(s, sessionEventBody("session_start", "s2", "t1", "clear", newPath))
-			done <- struct{}{}
-		}()
-		<-done
-		<-done
+		for j := 0; j < 2; j++ {
+			if code := <-codes; code != http.StatusOK {
+				t.Fatalf("round %d: session event = %d, want 200", i, code)
+			}
+		}
 
 		f := leadFlow(t, s, id)
 		if f.LeadSession != "s2" || f.LeadTerminal != "t1" || f.LeadTranscript != newPath || handOvers(f) != 1 {
@@ -550,7 +563,7 @@ func TestStartFlowLead_NewSessionBecomesTheLead(t *testing.T) {
 }
 
 func TestStartFlowLead_SessionStartingAtOnceTakesTheFlowOver(t *testing.T) {
-	s, fake, h := coordinatorTestServer(t)
+	s, fake, h := coordinatorTestServerFileDB(t)
 	f := planFlow(t, s, h, true)
 	hook := &sessionOnCreate{fakeTerminals: fake, s: s, session: "s9", source: "startup", code: make(chan int, 1)}
 	s.terminals = hook

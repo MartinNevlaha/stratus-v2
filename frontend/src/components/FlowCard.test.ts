@@ -536,3 +536,14 @@ it('should show the server message when starting a fresh lead fails', async () =
     expect(terminalFocus.id).toBeNull()
   } finally { await cleanup() }
 })
+
+it('should not offer a fresh lead when the flow has no plan', async () => {
+  listTerminals.mockResolvedValue([])
+  getFlowLead.mockResolvedValue({ session_id: 's1', running: false, terminal_id: '', label: '', transcript: 'missing' })
+  const { target, cleanup } = await render({ ...flow, plan_rel: undefined } as Flow)
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain(TRANSCRIPT_GONE))
+    expect(buttonOf(target, FRESH)).toBeUndefined()
+    expect(buttonOf(target, 'Pokračovať vo flowe')).toBeUndefined()
+  } finally { await cleanup() }
+})
