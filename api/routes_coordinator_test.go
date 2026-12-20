@@ -1175,3 +1175,25 @@ func TestLaunchCoordinator_BypassModeWithoutAllowStartsInDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestApproveFlow_BypassModeWithoutAllowCarriesTheWarning(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	saveCoordinatorCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "medium", Mode: "bypassPermissions"})
+	f := startFlowWithPlan(t, h)
+
+	out := approve(t, h, f.ID)
+
+	want := "Režim bez povolení nie je v tabuľke rolí povolený, Koordinátor beží v režime default."
+	if !out.Coordinator.Started || out.Coordinator.Warning != want {
+		t.Errorf("coordinator outcome = %+v, want it started with the warning %q", out.Coordinator, want)
+	}
+	if o := fake.created[0]; o.PermissionMode != "default" {
+		t.Errorf("permission mode = %q, want default", o.PermissionMode)
+	}
+	// An allowed or plain start carries no warning.
+	s2, _, h2 := coordinatorTestServer(t)
+	saveCoordinatorCell(t, s2.projectRoot, roles.Setting{Model: "opus", Effort: "medium", Mode: "auto"})
+	if out := approve(t, h2, startFlowWithPlan(t, h2).ID); out.Coordinator.Warning != "" {
+		t.Errorf("warning = %q, want none", out.Coordinator.Warning)
+	}
+}

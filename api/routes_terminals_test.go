@@ -238,6 +238,27 @@ func TestLeadOptions_StoredBypassWithoutAllowFallsBack(t *testing.T) {
 	}
 }
 
+func TestLeadOptions_InheritedBypassModeWithoutOwnAllowFallsBack(t *testing.T) {
+	root := t.TempDir()
+	s, _ := newTerminalsServer(t, root)
+	global := roles.Table{Lead: &roles.Setting{Model: "sonnet", Effort: "low", Mode: "bypassPermissions", AllowBypass: true}}
+	if err := roles.SaveGlobal(roles.GlobalPath(), global); err != nil {
+		t.Fatal(err)
+	}
+	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high"})
+
+	opts, warnings, err := s.leadOptions("/fake/claude", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Režim bez povolení nie je v tabuľke rolí povolený, Vedenie beží v režime default."
+	if opts.PermissionMode != "default" || !opts.NoBypass || !slices.Contains(warnings, want) ||
+		slices.Contains(opts.Command, "--allow-dangerously-skip-permissions") {
+		t.Errorf("mode = %q, NoBypass = %v, warnings = %q, command = %q, want default with the warning and no allow flag",
+			opts.PermissionMode, opts.NoBypass, warnings, opts.Command)
+	}
+}
+
 func TestLeadOptions_StoredBypassWithAllowKeepsTheMode(t *testing.T) {
 	root := t.TempDir()
 	s, _ := newTerminalsServer(t, root)

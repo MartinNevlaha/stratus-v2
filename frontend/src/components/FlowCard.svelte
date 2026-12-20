@@ -19,7 +19,7 @@
   let startingLead = $state(false)
   let clearing = $state(false)
   let error = $state('')
-  let resumeWarnings = $state<string[]>([])
+  let startWarnings = $state<string[]>([])
   let resolving = $state(false)
   // The suggestion as the server last answered a click; it wins over the flow's own once set; the status only moves forward, so a stale flow cannot bring a resolved suggestion back.
   let resolved = $state<FlowSuggestion | undefined>()
@@ -142,9 +142,9 @@
   async function handleStartCoordinator() {
     starting = true
     error = ''
-    resumeWarnings = []
+    startWarnings = []
     try {
-      resumeWarnings = (await startCoordinator(flow.id)).warnings ?? []
+      startWarnings = (await startCoordinator(flow.id)).warnings ?? []
     } catch (e) {
       error = messageOf(e)
     } finally {
@@ -166,7 +166,7 @@
   async function handleResume() {
     resuming = true
     error = ''
-    resumeWarnings = []
+    startWarnings = []
     try {
       let r
       try {
@@ -177,7 +177,7 @@
         if (!window.confirm(`${messageOf(e)} Pokračovať?`)) return
         r = await resumeFlow(flow.id, true)
       }
-      resumeWarnings = r.warnings ?? []
+      startWarnings = r.warnings ?? []
       terminalFocus.id = r.terminal_id
     } catch (e) {
       if (codeOf(e) === 'no_transcript') goneFor = flow.lead_session
@@ -190,10 +190,10 @@
   async function handleStartLead() {
     startingLead = true
     error = ''
-    resumeWarnings = []
+    startWarnings = []
     try {
       const r = await startFlowLead(flow.id)
-      resumeWarnings = r.warnings ?? []
+      startWarnings = r.warnings ?? []
       terminalFocus.id = r.terminal_id
     } catch (e) {
       error = messageOf(e)
@@ -261,9 +261,9 @@
         {#each flow.warnings as w}<div>⚠ {w}</div>{/each}
       </div>
     {/if}
-    {#if resumeWarnings.length}
+    {#if startWarnings.length}
       <div class="warnings" role="alert">
-        {#each resumeWarnings as w}<div>⚠ {w}</div>{/each}
+        {#each startWarnings as w}<div>⚠ {w}</div>{/each}
       </div>
     {/if}
     {#if error}<div class="warnings" role="alert">{error}</div>{/if}

@@ -355,3 +355,14 @@ func TestLoadGlobal_BypassModeWithoutAllowStillLoads(t *testing.T) {
 		t.Errorf("lead = %+v", got.Lead)
 	}
 }
+
+// A project cell that sets only the model inherits the global mode but not the global
+// allow_bypass: the winning cell decides, so the inherited bypass mode is not allowed.
+func TestEffective_InheritedBypassModeDoesNotInheritAllowBypass(t *testing.T) {
+	global := Table{Lead: &Setting{Model: "sonnet", Effort: "low", Mode: "bypassPermissions", AllowBypass: true}}
+	project := Table{Lead: &Setting{Model: "opus", Effort: "high"}}
+	eff, _ := Effective(global, project)
+	if eff.Lead.Mode != "bypassPermissions" || eff.Lead.AllowBypass {
+		t.Errorf("lead = %+v, want the inherited bypass mode with AllowBypass false", eff.Lead)
+	}
+}

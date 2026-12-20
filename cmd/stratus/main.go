@@ -644,29 +644,18 @@ func parseInitFlags() (force bool, target string) {
 	return
 }
 
-func cmdInit() {
-	force, target := parseInitFlags()
-	if err := checkTarget(target); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
-	}
-	if target == "codex" {
-		root, _ := os.Getwd()
-		if err := installCodex(root, false); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
-	wd, _ := os.Getwd()
+// initProject writes the project's .stratus.json, its Claude Code files and the sync state, and
+// with askPush the git push rule. It returns false when the project is already initialised and
+// force is off; the rule is still added then, since it does not need the rest of init.
+func initProject(wd string, force, askPush bool) bool {
 	cfgPath := filepath.Join(wd, ".stratus.json")
 
-	askPush := hasFlag(os.Args[2:], "--ask-git-push")
 	if _, err := os.Stat(cfgPath); err == nil && !force {
 		fmt.Println("stratus already initialized (.stratus.json exists) — use --force to re-run")
 		if askPush {
 			askGitPush(wd) // the rule does not need the rest of init
 		}
-		return
+		return false
 	}
 
 	cfgContent := `{
@@ -703,6 +692,26 @@ func cmdInit() {
 	}); err != nil {
 		log.Printf("warning: could not save sync state: %v", err)
 	}
+	return true
+}
+
+func cmdInit() {
+	force, target := parseInitFlags()
+	if err := checkTarget(target); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	if target == "codex" {
+		root, _ := os.Getwd()
+		if err := installCodex(root, false); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	wd, _ := os.Getwd()
+	if !initProject(wd, force, slices.Contains(os.Args[2:], "--ask-git-push")) {
+		return
+	}
 
 	// Pull STT Docker image (best-effort — skip if docker not installed)
 	sttPullImage()
@@ -724,11 +733,6 @@ func cmdInit() {
 		fmt.Println()
 		fmt.Println(note)
 	}
-}
-
-// hasFlag reports whether args holds the flag name.
-func hasFlag(args []string, name string) bool {
-	return slices.Contains(args, name)
 }
 
 // askGitPushRule is the permission rule that makes Claude Code ask before every git push.

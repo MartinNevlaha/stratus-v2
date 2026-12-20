@@ -205,6 +205,8 @@ type coordinatorOutcome struct {
 	Started   bool   `json:"started"`
 	Label     string `json:"label"`
 	Reason    string `json:"reason"`
+	// Warning is for the user, for example that the roles table's bypass mode was not used.
+	Warning string `json:"warning,omitempty"`
 }
 
 // handleApproveFlow records the approval. Vedenie carries out the plan, unless the approval
@@ -230,7 +232,7 @@ func (s *Server) handleApproveFlow(w http.ResponseWriter, r *http.Request) {
 	if in.Coordinator {
 		var info startedCoordinator
 		f, info, err = s.launchCoordinator(f)
-		out = coordinatorOutcome{Requested: true, Started: err == nil, Label: info.Label}
+		out = coordinatorOutcome{Requested: true, Started: err == nil, Label: info.Label, Warning: strings.Join(info.Warnings, " ")}
 		var running errCoordinatorRunning
 		switch {
 		case errors.As(err, &running):

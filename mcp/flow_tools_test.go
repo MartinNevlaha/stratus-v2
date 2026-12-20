@@ -311,6 +311,9 @@ func TestFlowApproveTool_Texts(t *testing.T) {
 	cases := []struct{ name, body, want string }{
 		{"started", `{"id":"flow-1","coordinator":{"started":true,"label":"Koordinátor 2","reason":""}}`,
 			"Plán je schválený. Realizáciu robí Koordinátor v záložke „Koordinátor 2“. Výsledok ti pošle správou; plán zatiaľ nerealizuj."},
+		{"started with a warning", `{"id":"flow-1","coordinator":{"started":true,"label":"Koordinátor","warning":"Režim bez povolení nie je v tabuľke rolí povolený, Koordinátor beží v režime default."}}`,
+			"Plán je schválený. Realizáciu robí Koordinátor v záložke „Koordinátor“. Výsledok ti pošle správou; plán zatiaľ nerealizuj. " +
+				"Upozornenie pre používateľa: Režim bez povolení nie je v tabuľke rolí povolený, Koordinátor beží v režime default. Povedz mu to."},
 		{"not requested", `{"id":"flow-1","coordinator":{"requested":false,"started":false,"label":"","reason":""}}`,
 			"Plán je schválený. Realizuj ho sám skillom superpowers:subagent-driven-development."},
 		{"not requested, one runs", `{"id":"flow-1","coordinator":{"requested":false,"started":true,"label":"Koordinátor","reason":""}}`,

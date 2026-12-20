@@ -427,7 +427,39 @@ func TestInit_WithoutTheFlagWritesNoAskRule(t *testing.T) {
 	if ask := askRules(readSettings(t, root)); len(ask) != 0 {
 		t.Errorf("permissions.ask = %v, want none without --ask-git-push", ask)
 	}
-	if hasFlag([]string{"stratus", "init", "--force"}, "--ask-git-push") || !hasFlag([]string{"stratus", "init", "--ask-git-push"}, "--ask-git-push") {
-		t.Error("hasFlag does not tell --ask-git-push from its absence")
+}
+
+// initProject is what `stratus init` runs before its best-effort tail: the first run initialises
+// the project, the second takes the already-initialised path; either one adds the rule once.
+func TestInitProject_AskGitPushTwiceLeavesOneRule(t *testing.T) {
+	root := t.TempDir()
+	if !initProject(root, false, true) {
+		t.Fatal("the first run reported an initialised project")
+	}
+	if got, want := askRules(readSettings(t, root)), []any{askGitPushRule}; !slices.Equal(got, want) {
+		t.Fatalf("after the first run permissions.ask = %v, want %v", got, want)
+	}
+	if initProject(root, false, true) {
+		t.Fatal("the second run initialised the project again")
+	}
+	if got, want := askRules(readSettings(t, root)), []any{askGitPushRule}; !slices.Equal(got, want) {
+		t.Errorf("after the second run permissions.ask = %v, want %v", got, want)
+	}
+}
+
+// The already-initialised path adds the rule by itself.
+func TestInitProject_AskGitPushOnAnInitialisedProject(t *testing.T) {
+	root := t.TempDir()
+	if !initProject(root, false, false) {
+		t.Fatal("the first run reported an initialised project")
+	}
+	if ask := askRules(readSettings(t, root)); len(ask) != 0 {
+		t.Fatalf("permissions.ask = %v after init without the flag", ask)
+	}
+	if initProject(root, false, true) {
+		t.Fatal("the second run initialised the project again")
+	}
+	if got := askRules(readSettings(t, root)); !slices.Equal(got, []any{askGitPushRule}) {
+		t.Errorf("permissions.ask = %v, want the rule added on the already-initialised path", got)
 	}
 }

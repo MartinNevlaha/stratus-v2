@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 )
 
@@ -27,9 +28,6 @@ const outsideSessionMsg = "Relácia Vedenia mohla bežať mimo Stratusu. Ak ešt
 
 // noTranscriptMsg is the refusal when Claude Code has already deleted the lead's transcript.
 const noTranscriptMsg = "Prepis relácie Vedenia už neexistuje (Claude Code ho po čase maže). Začni nové Vedenie s plánom."
-
-// bypassMode is the one permission mode that Claude Code does not restore on resume.
-const bypassMode = "bypassPermissions"
 
 // handleResumeFlow opens a lead terminal that resumes the Vedenie session of a running flow
 // (`claude --resume`), for a Vedenie whose terminal or window has died. Claude Code keeps the
@@ -132,7 +130,7 @@ func runningLeadMsg(label string) string {
 // session keeps the mode it had.
 func resumeCommand(cmd []string, mode, session string, fork bool) []string {
 	out := slices.Clone(cmd)
-	if mode != bypassMode {
+	if mode != roles.BypassMode {
 		if i := slices.Index(out, "--permission-mode"); i >= 0 && i+1 < len(out) {
 			out = slices.Delete(out, i, i+2)
 		}
