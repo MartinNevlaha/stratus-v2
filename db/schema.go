@@ -131,9 +131,8 @@ DROP TABLE IF EXISTS shared_tasks;
 -- The removed Guardian monitor stored its alerts here.
 DROP TABLE IF EXISTS guardian_alerts;
 
--- Key/value baselines (e.g. the wiki's wiki_last_head_sha). The table
--- keeps the name the removed Guardian gave it so existing databases keep their rows.
-CREATE TABLE IF NOT EXISTS guardian_baselines (
+-- Key/value state of the wiki (e.g. wiki_last_head_sha).
+CREATE TABLE IF NOT EXISTS wiki_state (
     key        TEXT PRIMARY KEY,
     value      TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))

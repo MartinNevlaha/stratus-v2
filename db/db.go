@@ -56,6 +56,10 @@ func (d *DB) migrate() error {
 	if _, err := d.sql.Exec(schema); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
+	// The schema created wiki_state; move the rows of the old table into it.
+	if err := d.migrateGuardianBaselines(); err != nil {
+		return fmt.Errorf("migrate guardian_baselines: %w", err)
+	}
 	// Add columns that may be missing on existing databases.
 	// SQLite doesn't support ADD COLUMN IF NOT EXISTS, so we ignore
 	// "duplicate column" errors from ALTER TABLE.

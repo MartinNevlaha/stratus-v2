@@ -171,8 +171,8 @@ func TestHost_StartStop_WithoutLLM_RunsOnlyTheStalenessCheck(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for stored == "" && time.Now().Before(deadline) {
 		var err error
-		if stored, err = database.GetBaseline("wiki_last_head_sha"); err != nil {
-			t.Fatalf("GetBaseline: %v", err)
+		if stored, err = database.GetWikiState("wiki_last_head_sha"); err != nil {
+			t.Fatalf("GetWikiState: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
