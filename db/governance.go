@@ -24,38 +24,78 @@ type Doc struct {
 	Score      float64 `json:"score,omitempty"`
 }
 
-// docGlobs maps glob patterns to doc types.
+// docGlobs maps glob patterns to doc types. Claude Code loads rules, skills,
+// agents and CLAUDE.md into the session itself, so they are not indexed again.
 var docGlobs = []struct {
 	pattern string
 	docType string
 }{
-	{".claude/rules/*.md", "rule"},
 	{"docs/decisions/*.md", "adr"},
 	{".claude/templates/*.md", "template"},
-	{".claude/skills/**/*.md", "skill"},
-	{".claude/agents/*.md", "agent"},
+	{"docs/architecture.md", "architecture"},
 	{"docs/architecture/*.md", "architecture"},
-	{"**/CLAUDE.md", "project"},
 	{"README.md", "project"},
 }
 
 // IndexGovernance indexes governance docs from the given project root.
+// Rows of this project whose path no longer matches any pattern (for example
+// rules, which earlier versions indexed) are removed.
 func (d *DB) IndexGovernance(projectRoot string) error {
+	matched := make(map[string]bool)
+	globsOK := true
 	for _, g := range docGlobs {
 		matches, err := findFiles(projectRoot, g.pattern)
 		if err != nil {
+			globsOK = false
 			continue
 		}
 		for _, path := range matches {
+			matched[path] = true
 			if err := d.indexFile(path, g.docType, projectRoot); err != nil {
 				// Best-effort: log and continue
 				_ = err
 			}
 		}
 	}
+	if globsOK {
+		if err := d.deleteUnmatchedDocs(projectRoot, matched); err != nil {
+			return fmt.Errorf("drop unmatched governance docs: %w", err)
+		}
+	}
 	// Remove stale entries using SQLite datetime arithmetic (avoids format mismatch).
 	_, _ = d.sql.Exec(`DELETE FROM docs WHERE project = ? AND indexed_at < datetime('now', '-24 hours')`,
 		projectRoot)
+	return nil
+}
+
+// deleteUnmatchedDocs deletes the project's docs rows whose file is not in keep.
+// docs_fts follows through the docs_ad trigger.
+func (d *DB) deleteUnmatchedDocs(project string, keep map[string]bool) error {
+	rows, err := d.sql.Query(`SELECT DISTINCT file_path FROM docs WHERE project = ?`, project)
+	if err != nil {
+		return fmt.Errorf("list indexed paths: %w", err)
+	}
+	var drop []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan indexed path: %w", err)
+		}
+		if !keep[path] {
+			drop = append(drop, path)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return fmt.Errorf("list indexed paths: %w", err)
+	}
+	for _, path := range drop {
+		if _, err := d.sql.Exec(`DELETE FROM docs WHERE project = ? AND file_path = ?`, project, path); err != nil {
+			return fmt.Errorf("delete docs of %s: %w", path, err)
+		}
+	}
 	return nil
 }
 

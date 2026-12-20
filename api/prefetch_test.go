@@ -188,17 +188,17 @@ func TestPrefetcher_SavesEventWithGovernance(t *testing.T) {
 	database := setupTestDB(t)
 	defer database.Close()
 
-	// Seed a governance doc by writing a rules markdown file into a temp project
+	// Seed a governance doc by writing an ADR markdown file into a temp project
 	// root and running the real IndexGovernance scanner (the only public path
 	// into the docs table).
 	projectRoot := t.TempDir()
-	rulesDir := filepath.Join(projectRoot, ".claude", "rules")
-	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
-		t.Fatalf("mkdir rules: %v", err)
+	adrDir := filepath.Join(projectRoot, "docs", "decisions")
+	if err := os.MkdirAll(adrDir, 0o755); err != nil {
+		t.Fatalf("mkdir decisions: %v", err)
 	}
-	ruleContent := "# Testing Guidelines\n\nunit tests must cover happy path and error cases\n"
-	if err := os.WriteFile(filepath.Join(rulesDir, "testing.md"), []byte(ruleContent), 0o644); err != nil {
-		t.Fatalf("write rule: %v", err)
+	adrContent := "# Testing Guidelines\n\nunit tests must cover happy path and error cases\n"
+	if err := os.WriteFile(filepath.Join(adrDir, "testing.md"), []byte(adrContent), 0o644); err != nil {
+		t.Fatalf("write adr: %v", err)
 	}
 	if err := database.IndexGovernance(projectRoot); err != nil {
 		t.Fatalf("IndexGovernance: %v", err)

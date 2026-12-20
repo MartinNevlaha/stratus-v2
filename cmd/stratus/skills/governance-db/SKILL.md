@@ -1,6 +1,6 @@
 ---
 name: governance-db
-description: "Query project governance docs (rules, ADRs, architecture standards) via the stratus MCP `retrieve` tool. Use before making plan/review/gate decisions."
+description: "Query project ADRs and architecture documents via the stratus MCP `retrieve` tool. Use before making plan/review/gate decisions that depend on a recorded decision."
 context: fork
 ---
 
@@ -8,8 +8,10 @@ context: fork
 
 Query project governance context through the stratus MCP `retrieve` tool.
 
-Use this when your task depends on project rules, architecture decisions, standards, or
-quality criteria that may be documented outside the current file.
+Use this when your task depends on an architecture decision, a design standard, or a
+quality criterion that may be documented outside the current file. Claude Code already
+loads `.claude/rules/`, skills, agents and `CLAUDE.md` into the session, so they are not
+in GovernanceDb; read them from the context you have.
 
 ## Goal
 
@@ -23,10 +25,10 @@ Use GovernanceDb to avoid:
 ## What Is in GovernanceDb
 
 Depending on project indexing, GovernanceDb includes:
-- `.claude/rules/*.md`
-- `CLAUDE.md` files (all levels)
-- ADRs / design docs / architecture notes
-- Quality gate criteria and process docs
+- ADRs in `docs/decisions/`
+- Architecture documents: `docs/architecture.md` and `docs/architecture/*.md`
+- Templates in `.claude/templates/`
+- `README.md`
 
 ## Usage
 
@@ -57,6 +59,5 @@ Do not issue FAIL without tying it to a concrete project requirement.
 
 ## Fallback (If `retrieve` Is Unavailable)
 
-- Read `CLAUDE.md` and `.claude/rules/*.md` directly with `Read`/`Glob`
 - Search `docs/architecture/`, `docs/decisions/`, `docs/adr/` with `Glob`/`Grep`
 - State that GovernanceDb retrieval is unavailable and direct reads were used instead
