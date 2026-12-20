@@ -41,6 +41,9 @@
   let menuMode = $state<PermissionMode>('default')
   // Whether the user pressed a mode chip since the menu opened; until then the lead's mode of the roles table is preselected.
   let modePicked = false
+  // Whether the lead cell of the roles table allows bypass; the server refuses a launch in that mode otherwise, so the chip is left out.
+  let leadAllowsBypass = $state(false)
+  const launchModes = $derived(CHIP_MODES.filter((m) => m !== 'bypassPermissions' || leadAllowsBypass))
   let preflight = $state<{ warnings: string[]; next_lead_name: string }>({ warnings: [], next_lead_name: '' })
   let launching = $state(false)
   let error = $state<string | null>(null)
@@ -180,8 +183,9 @@
 
   async function preselectLeadMode() {
     try {
-      const mode = (await getRoles()).table?.lead?.mode
-      const known = CHIP_MODES.find((m) => m === mode)
+      const lead = (await getRoles()).table?.lead
+      leadAllowsBypass = lead?.allow_bypass === true
+      const known = launchModes.find((m) => m === lead?.mode)
       if (known && !modePicked) menuMode = known
     } catch (e) {
       console.error('roles load failed:', e)
@@ -193,6 +197,7 @@
     if (!menuOpen) return
     menuMode = 'default'
     modePicked = false
+    leadAllowsBypass = false
     preselectLeadMode()
     error = null
     preflightError = null
@@ -318,7 +323,7 @@
           {/if}
           <div class="menu-label" id="mode-label">Režim</div>
           <div class="chips" role="group" aria-labelledby="mode-label">
-            {#each CHIP_MODES as m}
+            {#each launchModes as m}
               <button
                 class="chip"
                 class:bypass={m === 'bypassPermissions'}

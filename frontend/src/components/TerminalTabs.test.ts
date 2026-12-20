@@ -20,6 +20,7 @@ interface StubOptions {
   postStatus?: number
   postBody?: unknown
   rolesLeadMode?: string
+  rolesAllowBypass?: boolean
   rolesDelayMs?: number
 }
 
@@ -32,7 +33,7 @@ function stubFetch(terminals: TerminalInfo[], opts: StubOptions = {}) {
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
     if (url.endsWith('/api/roles')) {
       if (opts.rolesDelayMs) await new Promise((r) => setTimeout(r, opts.rolesDelayMs))
-      return json({ table: { lead: { model: 'opus', effort: 'high', mode: opts.rolesLeadMode ?? 'default' } } })
+      return json({ table: { lead: { model: 'opus', effort: 'high', mode: opts.rolesLeadMode ?? 'default', allow_bypass: opts.rolesAllowBypass } } })
     }
     if (url.endsWith('/api/terminals/preflight')) {
       if (opts.preflightStatus) return json({ error: 'preflight exploded' }, opts.preflightStatus)
@@ -254,8 +255,37 @@ it('should show a failed pre-start check in the menu instead of an empty Remote 
   }
 })
 
+it('should not offer the bez povolení chip when the lead cell does not allow bypass', async () => {
+  stubFetch([lead()], { rolesLeadMode: 'bypassPermissions' })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(calls.some((c) => c.url.endsWith('/api/roles'))).toBe(true))
+    const menu = target.querySelector('.menu') as HTMLElement
+    await vi.waitFor(() => expect(button(menu, 'predvolený')).toBeTruthy())
+    expect(menu.textContent).not.toContain('bez povolení')
+    // The stored bypass mode of the table is not preselected when it cannot be launched.
+    expect(button(menu, 'predvolený').getAttribute('aria-pressed')).toBe('true')
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should offer the bez povolení chip when the lead cell allows bypass', async () => {
+  stubFetch([lead()], { rolesAllowBypass: true })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')?.textContent).toContain('bez povolení'))
+  } finally {
+    await unmount(app)
+  }
+})
+
 it('should press the default mode chip again each time the menu opens', async () => {
-  stubFetch([lead()])
+  stubFetch([lead()], { rolesAllowBypass: true })
   const { target, app } = await render()
   try {
     await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())

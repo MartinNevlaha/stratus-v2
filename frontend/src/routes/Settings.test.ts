@@ -28,11 +28,16 @@ const voicePuts: unknown[] = []
 
 const verifyPuts: unknown[] = []
 const costPuts: unknown[] = []
+// When set, loading the verify and cost settings fails with a 500.
+let configLoadFails = false
 
 // The voice and verify cards talk to the server through fetch; the other cards load their own data and never get an answer.
 function stubFetch() {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input), 'http://localhost').pathname
+    if (configLoadFails && (path === '/api/config/verify' || path === '/api/config/cost') && init?.method !== 'PUT') {
+      return new Response(JSON.stringify({ error: 'boom' }), { status: 500 })
+    }
     if (path === '/api/config/verify') {
       if (init?.method === 'PUT') {
         const body = JSON.parse(String(init.body))
@@ -79,7 +84,7 @@ function saveButton(target: Element): HTMLButtonElement {
   return [...section.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Uložiť')!
 }
 
-afterEach(() => { updateQuestionsConfig.mockReset(); updateLLMConfig.mockReset(); voicePuts.length = 0; verifyPuts.length = 0; costPuts.length = 0; vi.unstubAllGlobals() })
+afterEach(() => { updateQuestionsConfig.mockReset(); updateLLMConfig.mockReset(); voicePuts.length = 0; verifyPuts.length = 0; costPuts.length = 0; configLoadFails = false; vi.unstubAllGlobals() })
 
 it('should disable Uložiť when the question wait field is empty or not a whole number', async () => {
   const { target, cleanup } = await render()
@@ -290,5 +295,17 @@ it('should disable Uložiť for the cost thresholds when one is out of range or 
       type(input, good)
       expect(costSave(target).disabled, good).toBe(false)
     }
+  } finally { await cleanup() }
+})
+
+it('should keep Uložiť disabled for the verify and cost settings when they could not be loaded', async () => {
+  configLoadFails = true
+  const { target, cleanup } = await render()
+  try {
+    // The empty fields would otherwise be saved as zeros and switch the cost alerts off.
+    expect(verifySave(target).disabled).toBe(true)
+    expect(costSave(target).disabled).toBe(true)
+    expect(verifyPuts).toEqual([])
+    expect(costPuts).toEqual([])
   } finally { await cleanup() }
 })

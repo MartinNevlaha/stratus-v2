@@ -71,6 +71,9 @@
   let questionsSaveError = $state<string | null>(null)
 
   // Verification after the plan: the command the Stop hook runs once all plan tasks are done.
+  // Saving stays off until the stored settings were read: the empty fields would be saved as zeros.
+  let verifyLoaded = $state(false)
+  let costLoaded = $state(false)
   let verifyCommand = $state('')
   let verifyTimeout = $state<number | null>(null)
   // An empty limit means the server's default of 300 s; otherwise it is a whole number from 10 to 1800.
@@ -132,6 +135,7 @@
       const v = await getVerifyConfig()
       verifyCommand = v.command
       verifyTimeout = v.timeout_seconds || null
+      verifyLoaded = true
     } catch (e) {
       verifySaveError = messageOf(e) || 'Nastavenie overenia sa nenačítalo'
     }
@@ -143,6 +147,7 @@
       costSession = c.session_usd
       costFlow = c.flow_usd
       costFiveHour = c.five_hour_percent
+      costLoaded = true
     } catch (e) {
       costSaveError = messageOf(e) || 'Nastavenie strážcu nákladov sa nenačítalo'
     }
@@ -372,7 +377,7 @@
       </div>
 
       <div class="actions">
-        <button class="btn-primary" onclick={saveVerify} disabled={verifySaving || !verifyValid}>
+        <button class="btn-primary" onclick={saveVerify} disabled={verifySaving || !verifyValid || !verifyLoaded}>
           {verifySaving ? 'Ukladá sa…' : 'Uložiť'}
         </button>
         {#if verifySaveMsg}
@@ -408,7 +413,7 @@
       </div>
 
       <div class="actions">
-        <button class="btn-primary" onclick={saveCost} disabled={costSaving || !costValid}>
+        <button class="btn-primary" onclick={saveCost} disabled={costSaving || !costValid || !costLoaded}>
           {costSaving ? 'Ukladá sa…' : 'Uložiť'}
         </button>
         {#if costSaveMsg}
