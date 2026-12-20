@@ -294,6 +294,7 @@ func TestShippedAssets_CoversDotDirectoriesOfMods(t *testing.T) {
 var removedAssetPrefixes = []string{
 	"skills/learn/", "skills/team/", "skills/swarm/", "skills/e2e/",
 	"skills/spec/", "skills/spec-complex/", "skills/bug/", "skills/resume/", "skills/summarize-workflow/",
+	"skills/skill-creator/", "skills/frontend-design/", "skills/system-reminder/",
 	"rules/workflow-governance.md",
 	"agents-opencode/", "commands-opencode/", "plugins-opencode/", "prompts-opencode/",
 	"codex-assets/",
@@ -306,6 +307,35 @@ func TestShippedAssets_ExcludesRemovedTrees(t *testing.T) {
 				t.Errorf("shippedAssets() still lists %s (removed tree %s)", key, prefix)
 			}
 		}
+	}
+}
+
+// A removed skill that the user changed stays (and is reported); an unchanged one goes.
+func TestPruneRemovedAssets_RemovedSkill_KeepsTheUsersCopy(t *testing.T) {
+	root := t.TempDir()
+	writeInstalled(t, root, ".claude/skills/frontend-design/SKILL.md", "my own design rules")
+	origHash := sha256hex([]byte("the shipped frontend-design"))
+	pristineHash := writeInstalled(t, root, ".claude/skills/system-reminder/SKILL.md", "the shipped system-reminder")
+	stored := map[string]string{
+		"skills/frontend-design/SKILL.md": origHash,
+		"skills/system-reminder/SKILL.md": pristineHash,
+	}
+
+	res, err := pruneRemovedAssets(root, stored, shippedAssets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists(root, ".claude/skills/frontend-design/SKILL.md") {
+		t.Fatal("the user's changed copy was deleted")
+	}
+	if !slices.Contains(res.Kept, ".claude/skills/frontend-design/SKILL.md") {
+		t.Fatalf("Kept = %v", res.Kept)
+	}
+	if exists(root, ".claude/skills/system-reminder/SKILL.md") {
+		t.Fatal("the unchanged copy was kept")
+	}
+	if !slices.Contains(res.Removed, ".claude/skills/system-reminder/SKILL.md") {
+		t.Fatalf("Removed = %v", res.Removed)
 	}
 }
 

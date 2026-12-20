@@ -751,9 +751,7 @@ func printInitSummary() {
   /code-review                 — structured code review (PASS/FAIL)
   /find-bugs                   — systematic bug diagnosis (read-only)
   /security-review             — security audit (OWASP, secrets, injection)
-  /frontend-design             — distinctive UI design guidance
   /react-native-best-practices — React Native / Expo performance patterns
-  /system-reminder             — read-only reminder for planning and review agents
 
 Larger changes run as a flow with the Superpowers plugin (flow_start, flow_steps).
 Install Superpowers 7.0.2 or 7.1.0 next to Stratus; small changes need no flow.`

@@ -2,6 +2,7 @@
 name: sync-stratus
 description: "Stratus health check + integration. Audits agents, skills, rules, hooks, config, discovers custom skills, detects tech stack, mines conventions — then offers to apply integration patches."
 context: fork
+disable-model-invocation: true
 ---
 
 # /sync-stratus — Health Check & Integration
@@ -51,7 +52,7 @@ For each user-added skill:
 ### Step 2.5: Custom Skills Discovery
 
 **Stratus-owned skills** (baseline — these are installed by `stratus init`):
-`sync-stratus`, `vexor-cli`, `governance-db`, `run-tests`, `code-review`, `find-bugs`, `security-review`, `create-architecture`, `explain-architecture`, `frontend-design`, `react-native-best-practices`, `system-reminder`, `create-agent`, `skill-creator`
+`sync-stratus`, `vexor-cli`, `governance-db`, `run-tests`, `code-review`, `find-bugs`, `security-review`, `create-architecture`, `explain-architecture`, `react-native-best-practices`, `create-agent`
 
 For each skill in `.claude/skills/` that is NOT in the above list:
 1. Read its `SKILL.md` — record `name`, `description`, `context` field
@@ -81,11 +82,12 @@ Expected role agents (installed by `stratus init`):
 - `diagnostika`
 - `implementacia`
 - `kontrola`
+- `koordinator` (session agent of the Koordinátor)
 - `Explore` (read-only search on Haiku)
 
 Detect:
-- **Missing expected agent** — one of the 5 is absent; `stratus init` may not have been run
-- **Leftover delivery agent** — a `delivery-*.md` file from an older Stratus; `stratus refresh` removes unchanged copies, a customized one stays and can be deleted by hand
+- **Missing expected agent** — one of the 6 is absent; `stratus init` may not have been run
+- **Leftover agent of the earlier delivery team** — an agent file whose name starts with `delivery` (from an older Stratus); `stratus refresh` removes unchanged copies, a customized one stays and can be deleted by hand
 - **Naming conflict** — two agents with the same `name` in frontmatter
 - **Responsibility overlap** — two agents claiming the same domain (implementation, QA, review, etc.)
 - **Reviewer with write tools** — `kontrola` must NOT have Edit/Write; flag any reviewer agent with write access
@@ -163,6 +165,17 @@ Examples of convention signals to look for:
 
 ---
 
+### Step 5.5: Prompt Audit (recommend to the user)
+
+You cannot run `/doctor` yourself, so end the report with a recommendation: run `/doctor prompt-audit` (Claude Code 2.1.283 or newer; `/doctor prompt-audit <path>` audits one file or folder). It reads CLAUDE.md, rules, skills, commands and subagents and looks for:
+- instructions written for older models (shouting, repeated emphasis, workarounds a current model no longer needs),
+- references to files that do not exist,
+- contradictions between files.
+
+It proposes edits and changes nothing until the user asks. Put the recommendation under Integration Recommendations in the report; it is not an issue to count.
+
+---
+
 ### Step 6: Conflict Classification
 
 Classify each issue:
@@ -209,6 +222,8 @@ Assemble the complete report (do not show it yet — show it at the start of Pha
 [  `skill-name` (utility/coordinator-compatible) → suggested agent(s)]
 [  Action: add to <agent>.md > Skills section]
 [  Suggested line: "Use the `skill-name` skill for <inferred purpose>."]
+
+[Prompt audit: run `/doctor prompt-audit` — older-model instructions, references to missing files, contradictions]
 
 [For each convention gap, show:]
 [  CLAUDE.md:<line> — "<quoted text>"]

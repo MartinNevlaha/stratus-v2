@@ -282,3 +282,47 @@ func TestRules_RemovedFilesAreNotShipped(t *testing.T) {
 		}
 	}
 }
+
+// Skills only the user starts: the model does not load them on its own.
+func TestSkills_UserOnlySkillsDisableModelInvocation(t *testing.T) {
+	for _, skill := range []string{"sync-stratus", "react-native-best-practices"} {
+		data, err := skillsFS.ReadFile("skills/" + skill + "/SKILL.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := frontmatterLine(t, string(data), "disable-model-invocation"); v != "true" {
+			t.Errorf("%s: disable-model-invocation = %q, want true", skill, v)
+		}
+		if _, has := frontmatterLine(t, string(data), "paths"); has && skill == "react-native-best-practices" {
+			t.Errorf("%s still has paths:", skill)
+		}
+	}
+}
+
+// No embedded skill or agent names the delivery agents, the removed /spec and /bug commands
+// or the removed review rule.
+func TestAssets_NoStaleNames(t *testing.T) {
+	for _, tree := range []struct {
+		fsys fs.FS
+		root string
+	}{{skillsFS, "skills"}, {agentsFS, "agents"}} {
+		err := fs.WalkDir(tree.fsys, tree.root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+				return err
+			}
+			data, err := fs.ReadFile(tree.fsys, p)
+			if err != nil {
+				return err
+			}
+			for _, banned := range []string{"delivery-", "/spec", "/bug", "review-verdict-format"} {
+				if strings.Contains(string(data), banned) {
+					t.Errorf("%s mentions %q", p, banned)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
