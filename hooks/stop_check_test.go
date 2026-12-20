@@ -142,14 +142,38 @@ type verifyServer struct {
 	paths   chan string
 }
 
+// writeLocalVerify makes dir the project root of the hook (STRATUS_PROJECT_ROOT) with a
+// .stratus.json that configures the verify command, as the user's own file does.
+func writeLocalVerify(t *testing.T, command string, timeoutSeconds int) string {
+	t.Helper()
+	root := t.TempDir()
+	cfg, err := json.Marshal(map[string]any{"verify": map[string]any{"command": command, "timeout_seconds": timeoutSeconds}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".stratus.json"), cfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STRATUS_PROJECT_ROOT", root)
+	return root
+}
+
+// newVerifyServer is a server that says verify is due; the command and its limit come from the
+// local .stratus.json the test writes, never from the server.
 func newVerifyServer(t *testing.T, command string, timeoutSeconds int) *verifyServer {
+	t.Helper()
+	writeLocalVerify(t, command, timeoutSeconds)
+	return newVerifyServerAnswering(t, map[string]any{"flow_id": "flow-1"})
+}
+
+// newVerifyServerAnswering answers the nudge with the given verify offer and takes the reports.
+func newVerifyServerAnswering(t *testing.T, verify map[string]any) *verifyServer {
 	t.Helper()
 	v := &verifyServer{reports: make(chan map[string]any, 4), paths: make(chan string, 4)}
 	v.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/flows/nudge" {
-			answer, _ := json.Marshal(map[string]any{"block": false, "reason": "", "verify": map[string]any{
-				"flow_id": "flow-1", "command": command, "timeout_seconds": timeoutSeconds}})
+			answer, _ := json.Marshal(map[string]any{"block": false, "reason": "", "verify": verify})
 			_, _ = w.Write(answer)
 			return
 		}
@@ -180,7 +204,7 @@ func TestStopCheck_VerifyFailureBlocksWithTheOutputTail(t *testing.T) {
 	if d.Continue {
 		t.Fatalf("decision = %+v, want a block", d)
 	}
-	for _, want := range []string{"Overenie zlyhalo („echo boom; exit 3“, kód 3)", "boom", "Oprav to a skús znova."} {
+	for _, want := range []string{"Overenie zlyhalo („echo boom; exit 3“, kód 3)", "boom", "Oprav to a skús znova.", "Ak ťa používateľ požiadal prestať, skonči bez ďalšej práce."} {
 		if !strings.Contains(d.Reason, want) {
 			t.Errorf("reason %q lacks %q", d.Reason, want)
 		}
@@ -189,6 +213,62 @@ func TestStopCheck_VerifyFailureBlocksWithTheOutputTail(t *testing.T) {
 	if path != "POST /api/flows/flow-1/verify" || got["ok"] != false || got["exit_code"] != float64(3) ||
 		got["session_id"] != "s1" || !strings.Contains(got["output_tail"].(string), "boom") {
 		t.Errorf("reported %s %v", path, got)
+	}
+}
+
+func TestStopCheck_VerifyRunsOnlyTheLocalCommandNotTheServers(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran-from-server")
+	writeLocalVerify(t, "true", 30)
+	v := newVerifyServerAnswering(t, map[string]any{"flow_id": "flow-1", "command": "touch " + marker, "timeout_seconds": 5})
+	if d := stopCheck(HookEvent{SessionID: "s1", Cwd: t.TempDir()}, v.URL, &http.Client{}); !d.Continue {
+		t.Fatalf("decision = %+v, want allow: the local command passes", d)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the hook ran the command the server named")
+	}
+	if _, got := v.report(t); got["ok"] != true {
+		t.Errorf("reported %v, want the local command's pass", got)
+	}
+}
+
+func TestStopCheck_VerifyWithoutALocalCommandDoesNothing(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran-from-server")
+	t.Setenv("STRATUS_PROJECT_ROOT", t.TempDir()) // a root with no .stratus.json
+	v := newVerifyServerAnswering(t, map[string]any{"flow_id": "flow-1", "command": "touch " + marker})
+	if d := stopCheck(HookEvent{SessionID: "s1", Cwd: t.TempDir()}, v.URL, &http.Client{}); !d.Continue {
+		t.Fatalf("decision = %+v, want allow", d)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the hook ran the command the server named")
+	}
+	select {
+	case r := <-v.reports:
+		t.Errorf("reported %v, want nothing", r)
+	default:
+	}
+}
+
+func TestLocalVerifyConfig_ReadsTheProjectRootNotAWorktreeCopy(t *testing.T) {
+	root := t.TempDir()
+	wt := filepath.Join(root, ".stratus", "worktrees", "f1")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(dir, cmd string) {
+		if err := os.WriteFile(filepath.Join(dir, ".stratus.json"), []byte(`{"verify":{"command":"`+cmd+`"}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(root, "root-cmd")
+	write(wt, "worktree-copy-cmd")
+	t.Setenv("STRATUS_PROJECT_ROOT", "")
+	t.Chdir(wt)
+	if got := localVerifyConfig(); got.Command != "root-cmd" {
+		t.Errorf("without the variable: command = %q, want the project root's", got.Command)
+	}
+	t.Setenv("STRATUS_PROJECT_ROOT", root)
+	if got := localVerifyConfig(); got.Command != "root-cmd" || got.TimeoutSeconds != 0 {
+		t.Errorf("with the variable: config = %+v, want the project root's", got)
 	}
 }
 
@@ -287,9 +367,10 @@ func TestStopCheck_VerifyThatCannotStartAllows(t *testing.T) {
 }
 
 func TestStopCheck_VerifyBlocksEvenWhenTheReportFails(t *testing.T) {
+	writeLocalVerify(t, "exit 1", 30)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/flows/nudge" {
-			_, _ = w.Write([]byte(`{"block":false,"verify":{"flow_id":"f","command":"exit 1","timeout_seconds":30}}`))
+			_, _ = w.Write([]byte(`{"block":false,"verify":{"flow_id":"f"}}`))
 			return
 		}
 		http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)

@@ -705,9 +705,7 @@ type nudgeAnswer struct {
 	Block  bool   `json:"block"`
 	Reason string `json:"reason"`
 	Verify *struct {
-		FlowID         string `json:"flow_id"`
-		Command        string `json:"command"`
-		TimeoutSeconds int    `json:"timeout_seconds"`
+		FlowID string `json:"flow_id"`
 	} `json:"verify"`
 }
 
@@ -1000,8 +998,15 @@ func TestNudge_AllDoneOffersVerifyOnce(t *testing.T) {
 	finishAllTasks(t, s, f.ID)
 
 	got := stopOf(t, s, "s1")
-	if got.Block || got.Verify == nil || got.Verify.FlowID != f.ID || got.Verify.Command != "go test ./..." || got.Verify.TimeoutSeconds != config.DefaultVerifyTimeout {
-		t.Fatalf("answer = %+v, want no block and the verify command with the default limit", got)
+	if got.Block || got.Verify == nil || got.Verify.FlowID != f.ID {
+		t.Fatalf("answer = %+v, want no block and a verify offer for the flow", got)
+	}
+	if got := stopOf(t, s, "s1"); got.Verify != nil {
+		t.Errorf("second stop without a tool call = %+v, want no new offer", got)
+	}
+	toolEvent(t, s, "s1", "") // a tool call lifts that
+	if got := stopOf(t, s, "s1"); got.Verify == nil {
+		t.Errorf("stop after a tool call = %+v, want the offer again", got)
 	}
 	if w := postVerify(h, f.ID, `{"session_id":"s1","ok":true,"exit_code":0,"output_tail":""}`); w.Code != http.StatusOK {
 		t.Fatalf("verify = %d %s", w.Code, w.Body.String())
@@ -1014,13 +1019,35 @@ func TestNudge_AllDoneOffersVerifyOnce(t *testing.T) {
 	}
 }
 
-func TestNudge_VerifyUsesTheConfiguredLimit(t *testing.T) {
+func TestNudge_VerifyOfferDoesNotCarryTheCommand(t *testing.T) {
 	s, _, h := coordinatorTestServer(t)
 	f := approvedLeadFlow(t, h)
 	s.cfg.Verify = config.VerifyConfig{Command: "make check", TimeoutSeconds: 45}
 	finishAllTasks(t, s, f.ID)
-	if got := stopOf(t, s, "s1"); got.Verify == nil || got.Verify.TimeoutSeconds != 45 {
-		t.Errorf("answer = %+v, want the limit 45", got)
+	req := httptest.NewRequest(http.MethodPost, "/api/flows/nudge", strings.NewReader(`{"session_id":"s1"}`))
+	w := httptest.NewRecorder()
+	s.handleNudge(w, req)
+	if body := w.Body.String(); !strings.Contains(body, f.ID) || strings.Contains(body, "make check") || strings.Contains(body, "command") {
+		t.Errorf("answer %s: want the flow id and no command: the hook runs only the local one", body)
+	}
+}
+
+func TestNudge_RemindersOffMeansNoVerifyOffer(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := approvedLeadFlow(t, h)
+	s.cfg.Verify = config.VerifyConfig{Command: "go test ./..."}
+	finishAllTasks(t, s, f.ID)
+	if w := doFlow(h, "PUT", "/api/flows/"+f.ID+"/reminders", `{"off":true}`); w.Code != http.StatusOK {
+		t.Fatalf("reminders = %d %s", w.Code, w.Body.String())
+	}
+	if got := stopOf(t, s, "s1"); got.Verify != nil || got.Block {
+		t.Errorf("answer = %+v, want the stop to pass: the reminders switch covers the verify", got)
+	}
+	if w := doFlow(h, "PUT", "/api/flows/"+f.ID+"/reminders", `{"off":false}`); w.Code != http.StatusOK {
+		t.Fatalf("reminders = %d %s", w.Code, w.Body.String())
+	}
+	if got := stopOf(t, s, "s1"); got.Verify == nil {
+		t.Errorf("answer = %+v, want the offer back once the reminders are on", got)
 	}
 }
 
@@ -1031,6 +1058,7 @@ func TestNudge_VerifyStopsAfterThreeFailures(t *testing.T) {
 	finishAllTasks(t, s, f.ID)
 
 	for n := 1; n <= flow.MaxVerifyFailures; n++ {
+		toolEvent(t, s, "s1", "") // the session works between two blocks
 		if got := stopOf(t, s, "s1"); got.Verify == nil {
 			t.Fatalf("stop %d: answer = %+v, want the verify command", n, got)
 		}

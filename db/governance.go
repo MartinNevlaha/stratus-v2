@@ -62,9 +62,6 @@ func (d *DB) IndexGovernance(projectRoot string) error {
 			return fmt.Errorf("drop unmatched governance docs: %w", err)
 		}
 	}
-	// Remove stale entries using SQLite datetime arithmetic (avoids format mismatch).
-	_, _ = d.sql.Exec(`DELETE FROM docs WHERE project = ? AND indexed_at < datetime('now', '-24 hours')`,
-		projectRoot)
 	return nil
 }
 

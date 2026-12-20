@@ -356,27 +356,28 @@ func (s *Server) handleNudge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reason, ok, err := s.flows.Remind(f.ID, who)
-	if err != nil || !ok {
-		s.clearReminded(in.SessionID)
-	}
 	if err != nil {
+		s.clearReminded(in.SessionID)
 		flowError(w, "remind", err)
 		return
 	}
 	answer := map[string]any{"block": ok, "reason": reason}
 	if !ok {
 		if v := s.verifyOffer(f.ID); v != nil {
-			answer["verify"] = v
+			answer["verify"] = v // the session stays marked: no second offer before its next tool call
+		} else {
+			s.clearReminded(in.SessionID)
 		}
 	}
 	json200(w, answer)
 }
 
-// verifyOffer is what the stop hook runs before it lets the session stop once all plan tasks
-// are done: the flow's id and the configured verify command with its limit in seconds. It is nil
-// when no command is set, the plan has tasks left, or the verification passed or has failed
-// flow.MaxVerifyFailures times in a row. A failing run blocks the stop but does not mark the
-// session as reminded: the failure count of the flow, not the reminder rule, bounds the reruns.
+// verifyOffer tells the stop hook that a verification is due once all plan tasks are done: only
+// the flow's id. The command stays out of the answer, the hook runs the one in the project's own
+// .stratus.json. It is nil when no command is set, the reminders of the flow are off, the plan
+// has tasks left, or the verification passed or has failed flow.MaxVerifyFailures times in a
+// row. The session stays marked as reminded, so a stop right after a failed run passes, as for a
+// reminder; the failure count of the flow bounds the reruns.
 func (s *Server) verifyOffer(flowID string) map[string]any {
 	var cfg config.VerifyConfig
 	_ = config.WithWriteLock(func() error { // read while no config save is running
@@ -391,10 +392,10 @@ func (s *Server) verifyOffer(flowID string) map[string]any {
 		log.Printf("verify: read flow %s: %v", flowID, err)
 		return nil
 	}
-	if f.Status != "running" || !f.VerifyDue() {
+	if f.Status != "running" || (f.Reminders != nil && f.Reminders.Off) || !f.VerifyDue() {
 		return nil
 	}
-	return map[string]any{"flow_id": f.ID, "command": cfg.Command, "timeout_seconds": cfg.EffectiveTimeout()}
+	return map[string]any{"flow_id": f.ID}
 }
 
 // handleRecordVerify stores the result of a verify run the stop hook made for the flow's Vedenie

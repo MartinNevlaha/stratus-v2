@@ -118,3 +118,23 @@ func TestIndexGovernance_DropsRowsOfRemovedGlobs(t *testing.T) {
 		t.Errorf("ADR rows found = %d, want 1", len(docs))
 	}
 }
+
+func TestIndexGovernance_KeepsUnchangedDocsOlderThanADay(t *testing.T) {
+	d := openTestDB(t)
+	root := t.TempDir()
+	writeProjectFile(t, root, "docs/architecture.md", "# Arch\n\nkept pangolin design\n")
+
+	if err := d.IndexGovernance(root); err != nil {
+		t.Fatalf("IndexGovernance: %v", err)
+	}
+	if _, err := d.sql.Exec(`UPDATE docs SET indexed_at = datetime('now', '-3 days') WHERE project = ?`, root); err != nil {
+		t.Fatalf("age rows: %v", err)
+	}
+	if err := d.IndexGovernance(root); err != nil {
+		t.Fatalf("second IndexGovernance: %v", err)
+	}
+
+	if docs, err := d.SearchDocs("pangolin", "", root, 10); err != nil || len(docs) != 1 {
+		t.Errorf("rows after the second run = %d (%v), want 1: an unchanged file stays indexed", len(docs), err)
+	}
+}
