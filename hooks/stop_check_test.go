@@ -299,3 +299,88 @@ func TestStopCheck_VerifyBlocksEvenWhenTheReportFails(t *testing.T) {
 		t.Errorf("decision = %+v, want the failed run to block though the server did not take the report", d)
 	}
 }
+
+// pidFromFile waits for the command to write its pid to path, as proof it has started.
+func pidFromFile(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(path); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+				return pid
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the command wrote no pid to %s", path)
+	return 0
+}
+
+// waitGone fails the test when the process still runs after a short wait, and kills it then.
+func waitGone(t *testing.T, pid int, what string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for processAlive(pid) {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("%s (pid %d) survived", what, pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestStopCheck_VerifyEndsWithTheHookAndReportsNothing(t *testing.T) {
+	dir := t.TempDir()
+	shellPid, childPid := filepath.Join(dir, "shell.pid"), filepath.Join(dir, "child.pid")
+	v := newVerifyServer(t, "echo $$ > "+shellPid+"; sleep 60 & echo $! > "+childPid+"; sleep 60", 300)
+	done := make(chan Decision, 1)
+	go func() { done <- stopCheck(HookEvent{SessionID: "s1", Cwd: dir}, v.URL, &http.Client{}) }()
+	pid := pidFromFile(t, shellPid)
+	child := pidFromFile(t, childPid)
+
+	// Claude Code ends the hook: the signal reaches the hook process itself.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case d := <-done:
+		if !d.Continue {
+			t.Errorf("decision = %+v, want allow: an interrupted run is no failed verification", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hook kept running after SIGTERM")
+	}
+	waitGone(t, pid, "the shell")
+	waitGone(t, child, "the background sleep")
+	select {
+	case r := <-v.reports:
+		t.Errorf("reported %v, want nothing for an interrupted run", r)
+	default:
+	}
+}
+
+func TestStopCheck_VerifyLeftoverBackgroundProcessDoesNotOutliveTheRun(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	v := newVerifyServer(t, "sleep 30 & echo $! > "+pidFile+"; true", 300)
+	start := time.Now()
+	d := stopCheck(HookEvent{SessionID: "s1", Cwd: t.TempDir()}, v.URL, &http.Client{})
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the hook took %v, want it to return promptly", took)
+	}
+	if !d.Continue {
+		t.Errorf("decision = %+v, want allow: the command passed", d)
+	}
+	if _, got := v.report(t); got["ok"] != true {
+		t.Errorf("reported %v, want ok true", got)
+	}
+	waitGone(t, pidFromFile(t, pidFile), "the leftover background sleep")
+}
+
+func TestRunVerify_PassingNearTheLimitIsNotATimeout(t *testing.T) {
+	// The shell exits at 0.5 s; the leftover holds the output pipe until the 1 s wait delay ends
+	// at about 1.5 s, past the 1 s limit. The run still passed.
+	res, started := runVerify("sleep 30 & sleep 0.5; true", t.TempDir(), time.Second)
+	if !started || !res.OK || res.TimedOut {
+		t.Errorf("result = %+v started %v, want a pass that did not time out", res, started)
+	}
+}

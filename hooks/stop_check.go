@@ -63,7 +63,7 @@ func verifyStop(event HookEvent, base string, client *http.Client, flowID, comma
 		timeoutSeconds = 300
 	}
 	res, started := runVerify(command, event.Cwd, time.Duration(timeoutSeconds)*time.Second)
-	if !started {
+	if !started || res.Interrupted { // no result: the command did not run, or the hook was told to end
 		return Decision{Continue: true}
 	}
 	if report, err := json.Marshal(map[string]any{

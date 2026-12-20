@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -21,7 +23,10 @@ type verifyResult struct {
 	OK       bool
 	ExitCode int
 	TimedOut bool
-	Tail     string
+	// Interrupted is true when the hook was told to end (SIGTERM, SIGINT, SIGHUP) while the
+	// command ran: the group was killed and the run is neither a pass nor a failure.
+	Interrupted bool
+	Tail        string
 }
 
 // tailWriter keeps the last max bytes written to it.
@@ -47,23 +52,47 @@ func (w *tailWriter) String() string {
 }
 
 // runVerify runs command with sh -c in dir, its own process group, and kills the whole group
-// when limit passes. Standard output and error are joined; only their end is kept. started is
-// false when the shell could not be started (the command did not run).
+// when limit passes, when the hook is told to end, and once the shell has exited (a process it
+// left in the background does not outlive the run). Standard output and error are joined; only
+// their end is kept. started is false when the shell could not be started (the command did not
+// run).
 func runVerify(command, dir string, limit time.Duration) (res verifyResult, started bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer stopSignals()
+	ctx, cancel := context.WithTimeout(sigCtx, limit)
 	defer cancel()
 	out := &tailWriter{max: verifyTailBytes}
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	// Cancel runs only while the shell still runs, so what it saw is why the run was cut short.
+	var cut atomic.Int32
+	const (
+		cutTimeout = iota + 1
+		cutSignal
+	)
+	cmd.Cancel = func() error {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			cut.Store(cutTimeout)
+		} else {
+			cut.Store(cutSignal)
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	cmd.WaitDelay = verifyWaitDelay
 
 	err := cmd.Run()
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // leftovers of the shell; ESRCH when none
+	}
 	res.Tail = out.String()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	switch cut.Load() {
+	case cutTimeout:
 		res.TimedOut, res.ExitCode = true, -1
+		return res, true
+	case cutSignal:
+		res.Interrupted, res.ExitCode = true, -1
 		return res, true
 	}
 	var exit *exec.ExitError
