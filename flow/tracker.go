@@ -381,25 +381,25 @@ func (t *Tracker) AttachCoordinatorSession(id, sessionID string) (*Flow, error) 
 	return f, nil
 }
 
-// Nudge decides whether the coordinator of the flow, which stops, gets a reminder (see
-// Flow.Nudge). A flow that has ended gets none.
-func (t *Tracker) Nudge(id string) (reason string, ok bool, err error) {
+// Remind decides whether the session of who (Vedeniu or Koordinátorovi) of the flow, which
+// stops, gets a reminder (see Flow.Remind). A flow that has ended gets none.
+func (t *Tracker) Remind(id, who string) (reason string, ok bool, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	f, err := t.Get(id)
 	if err != nil {
-		return "", false, fmt.Errorf("nudge coordinator: %w", err)
+		return "", false, fmt.Errorf("remind: %w", err)
 	}
 	if f.Status != "running" {
 		return "", false, nil
 	}
 	at := t.stamp()
 	// Ledger lines are often appended by a shell command no event reported; read the file
-	// again so a coordinator that has just finished is not reminded. A ledger that is gone
+	// again so a session that has just finished is not reminded. A ledger that is gone
 	// means the work is wrapped up: no reminder.
 	seen := f.LedgerMTime
 	if err := t.followLedger(f, at); err != nil {
-		return "", false, fmt.Errorf("nudge coordinator: %w", err)
+		return "", false, fmt.Errorf("remind: %w", err)
 	}
 	gone := false
 	if f.LedgerPath != "" {
@@ -407,16 +407,36 @@ func (t *Tracker) Nudge(id string) (reason string, ok bool, err error) {
 		gone = errors.Is(statErr, fs.ErrNotExist)
 	}
 	if !gone {
-		reason, ok = f.Nudge(at)
+		reason, ok = f.Remind(who, at)
 	}
 	if !ok && !gone && f.LedgerMTime == seen {
 		return "", false, nil
 	}
 	if err := t.save(f, at); err != nil {
-		return "", false, fmt.Errorf("nudge coordinator: %w", err)
+		return "", false, fmt.Errorf("remind: %w", err)
 	}
 	t.publish(f, false)
 	return reason, ok, nil
+}
+
+// SetRemindersOff switches the reminders at a stop of a running flow off or on.
+func (t *Tracker) SetRemindersOff(id string, off bool) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("set reminders: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrConflict, id)
+	}
+	at := t.stamp()
+	f.SetRemindersOff(off, at)
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("set reminders: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
 }
 
 // CoordinatorExited forgets the coordinator tab of the running flow whose coordinator ran in

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { closeFlow, freshContext, getFlowLead, resumeFlow, setTaskDifficulty, startCoordinator, startFlowLead } from '$lib/api'
+  import { closeFlow, freshContext, getFlowLead, resumeFlow, setFlowReminders, setTaskDifficulty, startCoordinator, startFlowLead } from '$lib/api'
   import { codeOf, messageOf } from '$lib/apiMessage'
   import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
   import { CONTEXT_WARN_TOKENS } from '$lib/meter'
@@ -147,6 +147,17 @@
     }
   }
 
+  async function handleReminders(e: Event & { currentTarget: HTMLInputElement }) {
+    const box = e.currentTarget
+    error = ''
+    try {
+      await setFlowReminders(flow.id, !box.checked)
+    } catch (err) {
+      error = messageOf(err)
+      box.checked = !flow.reminders?.off
+    }
+  }
+
   async function handleResume() {
     resuming = true
     error = ''
@@ -282,6 +293,12 @@
         <button class="link" onclick={() => { terminalFocus.id = flow.coordinator?.terminal_id ?? null }}>Otvoriť terminál</button>
       </div>
     {/if}
+    {#if running && approved}
+      <div class="reminders">
+        <label><input type="checkbox" checked={!flow.reminders?.off} onchange={handleReminders} /> Pripomienky pri zastavení</label>
+        {#if flow.reminders?.count}<span>Pripomienky: {flow.reminders.count}/3</span>{/if}
+      </div>
+    {/if}
     {#if flow.coordinator?.error}
       <div class="coordinator failed">Koordinátor sa nespustil: {flow.coordinator.error}</div>
     {/if}
@@ -377,6 +394,9 @@
   .approval.waiting { color: #d29922; }
   .coordinator { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #c9d1d9; }
   .coordinator.failed { color: #d29922; }
+  .reminders { display: flex; align-items: center; gap: 12px; font-size: 12px; color: #c9d1d9; }
+  .reminders label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .reminders span { color: #8b949e; }
   .link { background: none; border: none; color: #58a6ff; cursor: pointer; font-size: 12px; padding: 0; }
   .link:hover { text-decoration: underline; }
   .resume { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #d29922; }

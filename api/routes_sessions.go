@@ -170,7 +170,10 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 	if changed {
 		s.hub.BroadcastJSON("session_state", session)
 	}
-	if in.Event == db.SessionEventStart {
+	switch {
+	case in.Event == db.SessionEventTool && in.AgentID == "", in.Event == db.SessionEventEnd:
+		s.clearReminded(in.SessionID) // work went on, or the session is gone: it may be reminded again
+	case in.Event == db.SessionEventStart:
 		s.attachCoordinatorSession(in)
 	}
 	s.followLead(in)

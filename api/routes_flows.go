@@ -37,7 +37,8 @@ func (s *Server) registerFlowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/flows/{id}/fresh-context", s.handleFreshContext)
 	mux.HandleFunc("POST /api/flows/{id}/resume", s.handleResumeFlow)
 	mux.HandleFunc("POST /api/flows/{id}/coordinator/ready", s.handleCoordinatorReady)
-	mux.HandleFunc("POST /api/flows/{id}/nudge", s.handleNudgeCoordinator)
+	mux.HandleFunc("POST /api/flows/nudge", s.handleNudge)
+	mux.HandleFunc("PUT /api/flows/{id}/reminders", s.handleSetReminders)
 	mux.HandleFunc("PUT /api/flows/{id}/tasks/{index}/difficulty", s.handleSetTaskDifficulty)
 }
 
@@ -266,6 +267,26 @@ func (s *Server) handleSetTaskDifficulty(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	json200(w, f)
+}
+
+// handleSetReminders switches the reminders at a stop of a running flow off or on.
+func (s *Server) handleSetReminders(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Off *bool `json:"off"`
+	}
+	if !decodeFlowBody(w, r, &in) {
+		return
+	}
+	if in.Off == nil {
+		jsonErr(w, http.StatusBadRequest, "off is required (true or false)")
+		return
+	}
+	f, err := s.flows.SetRemindersOff(r.PathValue("id"), *in.Off)
+	if err != nil {
+		flowError(w, "set reminders", err)
+		return
+	}
+	json200(w, withoutContents(f))
 }
 
 // agentOwner is what a subagent is attributed to: the active workflow or running flow of

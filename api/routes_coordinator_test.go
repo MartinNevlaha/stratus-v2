@@ -20,6 +20,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
+	"github.com/MartinNevlaha/stratus-v2/waits"
 )
 
 // coordinatorTestServer is a server with the flow routes, a fake terminal manager, a fake
@@ -641,6 +642,36 @@ func TestSessionStart_OtherRolesAndFlowsLeaveFlowsAlone(t *testing.T) {
 	}
 }
 
+// ledgerFor writes the SDD ledger of the flow's plan next to the plan's checkout, listing the
+// first task complete, and lets session s1 report it.
+func ledgerFor(t *testing.T, h http.Handler, f flow.Flow) {
+	t.Helper()
+	root := strings.TrimSuffix(f.PlanPath, f.PlanRel)
+	ledger := filepath.Join(root, ".superpowers/sdd/p/progress.md")
+	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ledger, []byte("# SDD ledger — plan: docs/superpowers/plans/p.md\n\nTask 1: complete (commits a..b)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"session_id": "s1", "kind": "file", "paths": []string{ledger}})
+	if w := doFlow(h, "POST", "/api/flows/observe", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("observe ledger = %d %s", w.Code, w.Body.String())
+	}
+}
+
+// approvedLeadFlow is a flow whose plan the user approved for Vedenie (session s1) to carry out, with
+// a ledger that lists the first of two tasks.
+func approvedLeadFlow(t *testing.T, h http.Handler) flow.Flow {
+	t.Helper()
+	f := startFlowWithPlan(t, h)
+	if w := doFlow(h, "POST", "/api/flows/"+f.ID+"/approve", `{"summary":"Adds search in two tasks"}`); w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
+	}
+	ledgerFor(t, h, f)
+	return decodeFlow(t, doFlow(h, "GET", "/api/flows/"+f.ID, ""))
+}
+
 // nudgeFlow is an approved flow with a coordinator whose ledger lists the first of two tasks.
 func nudgeFlow(t *testing.T, s *Server, h http.Handler) flow.Flow {
 	t.Helper()
@@ -669,13 +700,21 @@ func nudgeFlow(t *testing.T, s *Server, h http.Handler) flow.Flow {
 }
 
 type nudgeAnswer struct {
-	Nudge  bool   `json:"nudge"`
+	Block  bool   `json:"block"`
 	Reason string `json:"reason"`
 }
 
-func postNudge(t *testing.T, h http.Handler, id, body string, wantCode int) nudgeAnswer {
+// stopOf asks whether the stop of session may be blocked, as the Stop hook does.
+func stopOf(t *testing.T, s *Server, session string) nudgeAnswer {
 	t.Helper()
-	w := doFlow(h, "POST", "/api/flows/"+id+"/nudge", body)
+	return postNudge(t, s, `{"session_id":"`+session+`"}`, http.StatusOK)
+}
+
+func postNudge(t *testing.T, s *Server, body string, wantCode int) nudgeAnswer {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/flows/nudge", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	s.handleNudge(w, req)
 	if w.Code != wantCode {
 		t.Fatalf("nudge %s = %d %s, want %d", body, w.Code, w.Body.String(), wantCode)
 	}
@@ -688,48 +727,136 @@ func postNudge(t *testing.T, h http.Handler, id, body string, wantCode int) nudg
 	return out
 }
 
-func TestNudgeRoute_RemindsTheCoordinatorSession(t *testing.T) {
-	s, _, h := coordinatorTestServer(t)
-	f := nudgeFlow(t, s, h)
+// toolEvent posts a tool event of the session's main thread (agent "") or of an agent.
+func toolEvent(t *testing.T, s *Server, session, agent string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"event": "tool", "session_id": session, "agent_id": agent, "tool_name": "Bash"})
+	if w := postSessionEvent(s, string(body)); w.Code != http.StatusOK {
+		t.Fatalf("tool event = %d %s", w.Code, w.Body.String())
+	}
+}
 
-	got := postNudge(t, h, f.ID, `{"session_id":"coord-1"}`, http.StatusOK)
-	if !got.Nudge || !strings.HasPrefix(got.Reason, "Realizácia ešte nie je hotová: chýbajú úlohy 2.") {
-		t.Errorf("answer = %+v, want a nudge naming task 2", got)
+func TestNudge_LeadWithApprovedPlanIsReminded(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := approvedLeadFlow(t, h)
+
+	got := stopOf(t, s, "s1")
+	if !got.Block || !strings.HasPrefix(got.Reason, "Realizácia ešte nie je hotová: chýbajú úlohy 2.") {
+		t.Errorf("answer = %+v, want a block naming task 2", got)
 	}
 	stored, _ := s.flows.Get(f.ID)
-	if stored.Coordinator.Nudges != 1 {
-		t.Errorf("nudges = %d, want 1", stored.Coordinator.Nudges)
+	if stored.Reminders == nil || stored.Reminders.Count != 1 || lastHistory(*stored) != "Pripomienka Vedeniu (1/3)" {
+		t.Errorf("reminders = %+v, last history %q", stored.Reminders, lastHistory(*stored))
 	}
 }
 
-func TestNudgeRoute_WaitsWhileTheCoordinatorsAgentRuns(t *testing.T) {
+func TestNudge_SecondStopWithoutAToolCallPasses(t *testing.T) {
 	s, _, h := coordinatorTestServer(t)
-	f := nudgeFlow(t, s, h)
-	// The coordinator ends its turn to wait for a background agent's result.
-	if err := s.db.StartWorkflowAgent(db.WorkflowAgent{ID: "a1", WorkflowID: f.ID, SessionID: "coord-1", AgentType: "implementacia"}); err != nil {
-		t.Fatal(err)
-	}
-	// An agent another session runs in the flow is not the coordinator's wait.
-	if err := s.db.StartWorkflowAgent(db.WorkflowAgent{ID: "b1", WorkflowID: f.ID, SessionID: "lead", AgentType: "Explore"}); err != nil {
-		t.Fatal(err)
-	}
+	f := approvedLeadFlow(t, h)
 
-	if got := postNudge(t, h, f.ID, `{"session_id":"coord-1"}`, http.StatusOK); got.Nudge {
-		t.Errorf("answer = %+v, want no nudge while the coordinator's agent runs", got)
+	if got := stopOf(t, s, "s1"); !got.Block {
+		t.Fatalf("1st stop = %+v, want a block", got)
 	}
-	if stored, _ := s.flows.Get(f.ID); stored.Coordinator.Nudges != 0 {
-		t.Errorf("nudges = %d, want 0: a wait does not use up a reminder", stored.Coordinator.Nudges)
+	// The user asked Vedenie to stop: no tool call, so the next stops pass, however many come.
+	for i := 2; i <= 3; i++ {
+		if got := stopOf(t, s, "s1"); got.Block {
+			t.Fatalf("stop %d without a tool call = %+v, want it to pass", i, got)
+		}
 	}
-
-	if err := s.db.StopWorkflowAgent("a1", "done", db.ReviewVerdict{}); err != nil {
-		t.Fatal(err)
+	if stored, _ := s.flows.Get(f.ID); stored.Reminders.Count != 1 {
+		t.Errorf("count = %d, want 1: a passed stop sends no reminder", stored.Reminders.Count)
 	}
-	if got := postNudge(t, h, f.ID, `{"session_id":"coord-1"}`, http.StatusOK); !got.Nudge {
-		t.Errorf("answer = %+v, want a nudge once the agent has stopped", got)
+	toolEvent(t, s, "s1", "")
+	if got := stopOf(t, s, "s1"); !got.Block {
+		t.Fatalf("stop after a tool call = %+v, want a block", got)
+	}
+	if stored, _ := s.flows.Get(f.ID); lastHistory(*stored) != "Pripomienka Vedeniu (2/3)" {
+		t.Errorf("last history = %q, want the 2nd reminder", lastHistory(*stored))
 	}
 }
 
-func TestNudgeRoute_AnAgentSilentForAnHourNoLongerHoldsIt(t *testing.T) {
+func TestNudge_SubagentToolCallDoesNotCount(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	approvedLeadFlow(t, h)
+
+	if got := stopOf(t, s, "s1"); !got.Block {
+		t.Fatalf("1st stop = %+v, want a block", got)
+	}
+	toolEvent(t, s, "s1", "a1")
+	if got := stopOf(t, s, "s1"); got.Block {
+		t.Errorf("stop after an agent's tool call = %+v, want it to pass", got)
+	}
+}
+
+func TestNudge_LeadPassesWhen(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, s *Server, h http.Handler) (session string)
+	}{
+		{"the plan is not approved", func(t *testing.T, s *Server, h http.Handler) string {
+			f := startFlowWithPlan(t, h)
+			ledgerFor(t, h, f)
+			return "s1"
+		}},
+		{"the approval is stale", func(t *testing.T, s *Server, h http.Handler) string {
+			f := approvedLeadFlow(t, h)
+			if err := os.WriteFile(f.PlanPath, []byte(approvalPlanMD+"\nA new line.\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			body, _ := json.Marshal(map[string]any{"session_id": "s1", "kind": "file", "paths": []string{f.PlanPath}})
+			if w := doFlow(h, "POST", "/api/flows/observe", string(body)); w.Code != http.StatusOK {
+				t.Fatalf("observe = %d", w.Code)
+			}
+			if got, _ := s.flows.Get(f.ID); got.Approval == nil || !got.Approval.Stale {
+				t.Fatalf("approval = %+v, want it stale", got.Approval)
+			}
+			return "s1"
+		}},
+		{"a live Koordinátor carries out the plan", func(t *testing.T, s *Server, h http.Handler) string {
+			nudgeFlow(t, s, h)
+			return "s1"
+		}},
+		{"the reminders are off", func(t *testing.T, s *Server, h http.Handler) string {
+			f := approvedLeadFlow(t, h)
+			if w := doFlow(h, "PUT", "/api/flows/"+f.ID+"/reminders", `{"off":true}`); w.Code != http.StatusOK {
+				t.Fatalf("reminders = %d %s", w.Code, w.Body.String())
+			}
+			return "s1"
+		}},
+		{"the session has an open wait", func(t *testing.T, s *Server, h http.Handler) string {
+			approvedLeadFlow(t, h)
+			s.waits = waits.NewStore(time.Now)
+			s.waits.OpenPermission("s1", "", "", "Bash", "ls")
+			return "s1"
+		}},
+		{"an agent of the session runs", func(t *testing.T, s *Server, h http.Handler) string {
+			f := approvedLeadFlow(t, h)
+			if err := s.db.StartWorkflowAgent(db.WorkflowAgent{ID: "a1", WorkflowID: f.ID, SessionID: "s1", AgentType: "implementacia"}); err != nil {
+				t.Fatal(err)
+			}
+			return "s1"
+		}},
+		{"another session of the flow stops", func(t *testing.T, s *Server, h http.Handler) string {
+			f := approvedLeadFlow(t, h)
+			body, _ := json.Marshal(map[string]any{"session_id": "s2", "kind": "file", "paths": []string{f.PlanPath}})
+			if w := doFlow(h, "POST", "/api/flows/observe", string(body)); w.Code != http.StatusOK {
+				t.Fatalf("observe = %d", w.Code)
+			}
+			return "s2"
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, h := coordinatorTestServer(t)
+			session := c.setup(t, s, h)
+			if got := stopOf(t, s, session); got.Block || got.Reason != "" {
+				t.Errorf("answer = %+v, want the stop to pass", got)
+			}
+		})
+	}
+}
+
+func TestNudge_AnAgentSilentForAnHourNoLongerHoldsIt(t *testing.T) {
 	s, _, h := coordinatorTestServer(t)
 	f := nudgeFlow(t, s, h)
 	// Its SubagentStop never came (the agent was stopped, the server restarted): the row
@@ -741,28 +868,99 @@ func TestNudgeRoute_AnAgentSilentForAnHourNoLongerHoldsIt(t *testing.T) {
 	if _, err := s.db.SQL().Exec(`UPDATE workflow_agents SET last_activity = ? WHERE id = 'a1'`, old); err != nil {
 		t.Fatal(err)
 	}
-	if got := postNudge(t, h, f.ID, `{"session_id":"coord-1"}`, http.StatusOK); !got.Nudge {
-		t.Errorf("answer = %+v, want a nudge: an agent silent that long is taken as gone", got)
+	if got := stopOf(t, s, "coord-1"); !got.Block {
+		t.Errorf("answer = %+v, want a block: an agent silent that long is taken as gone", got)
 	}
 }
 
-func TestNudgeRoute_OtherSessionIsNotNudged(t *testing.T) {
+func TestNudge_CoordinatorIsStillReminded(t *testing.T) {
 	s, _, h := coordinatorTestServer(t)
 	f := nudgeFlow(t, s, h)
 
-	if got := postNudge(t, h, f.ID, `{"session_id":"someone-else"}`, http.StatusOK); got.Nudge {
-		t.Errorf("answer = %+v, want no nudge for a session that is not the coordinator", got)
+	got := stopOf(t, s, "coord-1")
+	if !got.Block || !strings.HasPrefix(got.Reason, "Realizácia ešte nie je hotová: chýbajú úlohy 2.") {
+		t.Errorf("answer = %+v, want a block naming task 2", got)
 	}
-	if stored, _ := s.flows.Get(f.ID); stored.Coordinator.Nudges != 0 {
-		t.Errorf("nudges = %d, want 0", stored.Coordinator.Nudges)
+	if stored, _ := s.flows.Get(f.ID); lastHistory(*stored) != "Pripomienka Koordinátorovi (1/3)" {
+		t.Errorf("last history = %q", lastHistory(*stored))
 	}
 }
 
-func TestNudgeRoute_ValidatesTheRequest(t *testing.T) {
-	_, _, h := coordinatorTestServer(t)
-	f := startFlowWithPlan(t, h)
-	for _, body := range []string{`{}`, `{"session_id":""}`, `not json`, `{"session_id":"` + strings.Repeat("x", sessionIDMaxBytes+1) + `"}`} {
-		postNudge(t, h, f.ID, body, http.StatusBadRequest)
+func TestNudge_CoordinatorWaitsWhileItsAgentRuns(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := nudgeFlow(t, s, h)
+	// The coordinator ends its turn to wait for a background agent's result.
+	if err := s.db.StartWorkflowAgent(db.WorkflowAgent{ID: "a1", WorkflowID: f.ID, SessionID: "coord-1", AgentType: "implementacia"}); err != nil {
+		t.Fatal(err)
 	}
-	postNudge(t, h, "nope", `{"session_id":"s"}`, http.StatusNotFound)
+	if got := stopOf(t, s, "coord-1"); got.Block {
+		t.Errorf("answer = %+v, want no block while the coordinator's agent runs", got)
+	}
+	if stored, _ := s.flows.Get(f.ID); stored.Reminders != nil && stored.Reminders.Count != 0 {
+		t.Errorf("reminders = %+v, want 0: a wait does not use up a reminder", stored.Reminders)
+	}
+	if err := s.db.StopWorkflowAgent("a1", "done", db.ReviewVerdict{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stopOf(t, s, "coord-1"); !got.Block {
+		t.Errorf("answer = %+v, want a block once the agent has stopped", got)
+	}
+}
+
+func TestNudge_UnknownSessionPasses(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	approvedLeadFlow(t, h)
+	if got := stopOf(t, s, "nobody"); got.Block || got.Reason != "" {
+		t.Errorf("answer = %+v, want the stop to pass", got)
+	}
+}
+
+func TestNudge_ValidatesTheRequest(t *testing.T) {
+	s, _, _ := coordinatorTestServer(t)
+	for _, body := range []string{`{}`, `{"session_id":""}`, `not json`, `{"session_id":"` + strings.Repeat("x", sessionIDMaxBytes+1) + `"}`} {
+		postNudge(t, s, body, http.StatusBadRequest)
+	}
+}
+
+func TestNudge_RouteIsRegistered(t *testing.T) {
+	_, _, h := coordinatorTestServer(t)
+	approvedLeadFlow(t, h)
+	w := doFlow(h, "POST", "/api/flows/nudge", `{"session_id":"s1"}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"block":true`) {
+		t.Errorf("POST /api/flows/nudge = %d %s, want 200 with block true", w.Code, w.Body.String())
+	}
+}
+
+func TestSetReminders_TogglesAndRecordsHistory(t *testing.T) {
+	s, _, h := coordinatorTestServer(t)
+	f := approvedLeadFlow(t, h)
+
+	w := doFlow(h, "PUT", "/api/flows/"+f.ID+"/reminders", `{"off":true}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("off = %d %s", w.Code, w.Body.String())
+	}
+	got := decodeFlow(t, w)
+	if got.Reminders == nil || !got.Reminders.Off || lastHistory(got) != "Pripomienky vypnuté." {
+		t.Errorf("flow = %+v, last history %q", got.Reminders, lastHistory(got))
+	}
+	w = doFlow(h, "PUT", "/api/flows/"+f.ID+"/reminders", `{"off":false}`)
+	if got = decodeFlow(t, w); got.Reminders.Off || lastHistory(got) != "Pripomienky zapnuté." {
+		t.Errorf("flow = %+v, last history %q", got.Reminders, lastHistory(got))
+	}
+	if !stopOf(t, s, "s1").Block {
+		t.Error("no reminder after switching them on")
+	}
+	if w := doFlow(h, "PUT", "/api/flows/nope/reminders", `{"off":true}`); w.Code != http.StatusNotFound {
+		t.Errorf("unknown flow = %d, want 404", w.Code)
+	}
+}
+
+func TestSetReminders_MissingOffIs400(t *testing.T) {
+	_, _, h := coordinatorTestServer(t)
+	f := approvedLeadFlow(t, h)
+	for _, body := range []string{`{}`, `{"off":null}`, `{"off":"yes"}`, `not json`} {
+		if w := doFlow(h, "PUT", "/api/flows/"+f.ID+"/reminders", body); w.Code != http.StatusBadRequest {
+			t.Errorf("body %s = %d %s, want 400", body, w.Code, w.Body.String())
+		}
+	}
 }

@@ -615,7 +615,7 @@ var hookHandlers = map[string]hooks.Handler{
 	"inbox":          hooks.Inbox,
 	"session_end":    hooks.SessionEnd,
 
-	"coordinator_stop": hooks.CoordinatorStop,
+	"coordinator_stop": hooks.StopCheck,
 	"voice_prompt":     hooks.VoicePrompt,
 }
 

@@ -278,10 +278,14 @@ func (s *Server) attachCoordinatorSession(in sessionEventInput) {
 // longer than staleAgentAfter because one long command of an agent reports nothing while it runs.
 const coordinatorWaitLimit = time.Hour
 
-// handleNudgeCoordinator answers a stopping coordinator session whether to carry on, and why.
-// Only the flow's coordinator session is nudged, and not while an agent it started still runs:
-// it stops to wait for that agent's result, which wakes it again.
-func (s *Server) handleNudgeCoordinator(w http.ResponseWriter, r *http.Request) {
+// handleNudge answers a stopping session whether its stop is blocked with a reminder of the
+// plan tasks left, and why. The flow is the session's running one. Vedenie (the flow's lead
+// session) is reminded when the user approved the plan and no Koordinátor runs for it; the
+// Koordinátor is reminded when its session is the flow's. No session is reminded while an
+// agent it started still runs or it has an open wait (a stop to wait for a result or an
+// answer), nor twice without a tool call of its main thread in between: a second stop after a
+// reminder means the user wants to stop.
+func (s *Server) handleNudge(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SessionID string `json:"session_id"`
 	}
@@ -296,33 +300,84 @@ func (s *Server) handleNudgeCoordinator(w http.ResponseWriter, r *http.Request) 
 		jsonErr(w, http.StatusBadRequest, "session_id is too long")
 		return
 	}
-	id := r.PathValue("id")
-	f, err := s.flows.Get(id)
+	pass := func() { json200(w, map[string]any{"block": false, "reason": ""}) }
+	f, err := s.flows.RunningForSession(in.SessionID)
 	if err != nil {
-		flowError(w, "nudge coordinator", err)
+		flowError(w, "remind", err)
 		return
 	}
-	if f.Coordinator != nil && f.Coordinator.SessionID != "" && f.Coordinator.SessionID != in.SessionID {
-		json200(w, map[string]any{"nudge": false, "reason": ""})
+	who := reminderAddressee(f, in.SessionID)
+	if who == "" {
+		pass()
 		return
 	}
-	agents, err := s.db.ListWorkflowAgents(id)
+	for _, wt := range s.openWaits() {
+		if wt.SessionID == in.SessionID {
+			pass()
+			return
+		}
+	}
+	agents, err := s.db.ListWorkflowAgents(f.ID)
 	if err != nil {
-		log.Printf("nudge coordinator: list agents of flow %s: %v", id, err)
+		log.Printf("remind: list agents of flow %s: %v", f.ID, err)
 		jsonErr(w, http.StatusInternalServerError, "list agents failed")
 		return
 	}
 	for _, a := range agents {
 		last, err := time.Parse("2006-01-02T15:04:05.000Z", a.LastActivity)
 		if a.Status == "running" && a.SessionID == in.SessionID && err == nil && time.Since(last) <= coordinatorWaitLimit {
-			json200(w, map[string]any{"nudge": false, "reason": ""})
+			pass()
 			return
 		}
 	}
-	reason, ok, err := s.flows.Nudge(id)
-	if err != nil {
-		flowError(w, "nudge coordinator", err)
+	if !s.markReminded(in.SessionID) {
+		pass()
 		return
 	}
-	json200(w, map[string]any{"nudge": ok, "reason": reason})
+	reason, ok, err := s.flows.Remind(f.ID, who)
+	if err != nil || !ok {
+		s.clearReminded(in.SessionID)
+	}
+	if err != nil {
+		flowError(w, "remind", err)
+		return
+	}
+	json200(w, map[string]any{"block": ok, "reason": reason})
+}
+
+// reminderAddressee says whom a reminder to the stopping session is for in the flow's history
+// (Koordinátorovi, Vedeniu), or "" when the session gets none.
+func reminderAddressee(f *flow.Flow, sessionID string) string {
+	switch {
+	case f == nil:
+		return ""
+	case f.Coordinator != nil && f.Coordinator.SessionID == sessionID:
+		return "Koordinátorovi"
+	case f.LeadSession == sessionID && f.Approval != nil && !f.Approval.Stale &&
+		(f.Coordinator == nil || f.Coordinator.TerminalID == ""):
+		return "Vedeniu"
+	}
+	return ""
+}
+
+// markReminded notes that the session is about to be reminded; it reports false when it already
+// was since its last main-thread tool call.
+func (s *Server) markReminded(sessionID string) bool {
+	s.remindedMu.Lock()
+	defer s.remindedMu.Unlock()
+	if s.reminded[sessionID] {
+		return false
+	}
+	if s.reminded == nil {
+		s.reminded = map[string]bool{}
+	}
+	s.reminded[sessionID] = true
+	return true
+}
+
+// clearReminded forgets that the session was reminded: it called a tool, or no reminder went out.
+func (s *Server) clearReminded(sessionID string) {
+	s.remindedMu.Lock()
+	defer s.remindedMu.Unlock()
+	delete(s.reminded, sessionID)
 }

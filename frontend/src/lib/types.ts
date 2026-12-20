@@ -202,7 +202,14 @@ export interface FlowCoordinator {
   session_id?: string
   started_at?: string
   error?: string
-  nudges?: number
+}
+
+// The reminders a session gets when it stops with plan tasks left: how many went out since the
+// last progress (of 3) and whether the user switched them off.
+export interface FlowReminders {
+  count?: number
+  done?: number
+  off?: boolean
 }
 
 // GET /flows/{id}/lead: the flow's Vedenie. `transcript` is `unknown` when the flow does not
@@ -236,6 +243,7 @@ export interface Flow {
   worktree?: string
   approval?: FlowApproval
   coordinator?: FlowCoordinator
+  reminders?: FlowReminders
   tasks: FlowTask[]
   rulings: string[]
   warnings: string[]

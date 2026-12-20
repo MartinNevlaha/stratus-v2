@@ -614,3 +614,81 @@ func TestFlow_IgnoresReleaseGrantsOfAnOlderVersion(t *testing.T) {
 		t.Errorf("flow %s still carries release_grants", raw)
 	}
 }
+
+// remindFlow is a flow with a ledger and the given task statuses ("done" or "pending").
+func remindFlow(statuses ...string) *Flow {
+	f := newFlow()
+	f.LedgerPath = "/p/.superpowers/sdd/x/progress.md"
+	for i, s := range statuses {
+		f.Tasks = append(f.Tasks, Task{Index: i + 1, Title: "T", Status: s})
+	}
+	return f
+}
+
+func TestRemind_ThreeInARowWithoutProgress(t *testing.T) {
+	f := remindFlow("done", "pending", "pending")
+	for n := 1; n <= 3; n++ {
+		if _, ok := f.Remind("Vedeniu", t1); !ok {
+			t.Fatalf("reminder %d: ok = false, want true", n)
+		}
+	}
+	if reason, ok := f.Remind("Vedeniu", t1); ok || reason != "" {
+		t.Fatalf("4th reminder = %q %v, want none", reason, ok)
+	}
+	if f.Reminders.Count != 3 {
+		t.Errorf("count = %d, want 3", f.Reminders.Count)
+	}
+	if h := f.History[len(f.History)-1]; h.Change != "Pripomienka Vedeniu (3/3)" || h.By != "stratus" {
+		t.Errorf("last history = %+v", h)
+	}
+}
+
+func TestRemind_ProgressResetsTheCount(t *testing.T) {
+	f := remindFlow("done", "pending", "pending", "pending")
+	f.Remind("Vedeniu", t1)
+	f.Remind("Vedeniu", t1)
+	f.Tasks[1].Status = "done"
+	if _, ok := f.Remind("Vedeniu", t2); !ok {
+		t.Fatal("reminder after progress: ok = false")
+	}
+	if f.Reminders.Count != 1 || f.Reminders.Done != 2 {
+		t.Errorf("reminders = %+v, want count 1 and done 2", f.Reminders)
+	}
+	if h := f.History[len(f.History)-1]; h.Change != "Pripomienka Vedeniu (1/3)" {
+		t.Errorf("last history = %+v", h)
+	}
+}
+
+func TestRemind_OffOrNoLedgerOrAllDoneSendsNothing(t *testing.T) {
+	off := remindFlow("done", "pending")
+	off.Reminders = &Reminders{Off: true}
+	noLedger := remindFlow("done", "pending")
+	noLedger.LedgerPath = ""
+	allDone := remindFlow("done", "done")
+	for name, f := range map[string]*Flow{"off": off, "no ledger": noLedger, "all done": allDone} {
+		before := len(f.History)
+		if reason, ok := f.Remind("Vedeniu", t1); ok || reason != "" {
+			t.Errorf("%s: Remind = %q %v, want none", name, reason, ok)
+		}
+		if len(f.History) != before {
+			t.Errorf("%s: history grew: %+v", name, f.History)
+		}
+	}
+	if off.Reminders.Count != 0 {
+		t.Errorf("off: count = %d, want 0", off.Reminders.Count)
+	}
+}
+
+func TestRemind_NamesOpenTasksAndTheWayOut(t *testing.T) {
+	f := remindFlow("done", "done", "pending", "pending")
+	reason, ok := f.Remind("Koordinátorovi", t1)
+	want := "Realizácia ešte nie je hotová: chýbajú úlohy 3, 4. Pokračuj podľa záznamu SDD. " +
+		"Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion. " +
+		"Ak ťa používateľ požiadal prestať, skonči bez ďalšej práce."
+	if !ok || reason != want {
+		t.Errorf("Remind = %q %v, want %q", reason, ok, want)
+	}
+	if h := f.History[len(f.History)-1]; h.Change != "Pripomienka Koordinátorovi (1/3)" {
+		t.Errorf("last history = %+v", h)
+	}
+}

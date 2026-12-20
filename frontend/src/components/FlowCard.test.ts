@@ -6,11 +6,11 @@ import { reactiveFlowProps } from './flowCardProps.svelte'
 import type { Flow } from '$lib/types'
 import { terminalFocus } from '$lib/terminalFocus.svelte'
 
-const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, listTerminals } = vi.hoisted(() => ({
+const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, setFlowReminders, listTerminals } = vi.hoisted(() => ({
   closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(), resumeFlow: vi.fn(),
-  getFlowLead: vi.fn(), startFlowLead: vi.fn(), freshContext: vi.fn(), listTerminals: vi.fn(),
+  getFlowLead: vi.fn(), startFlowLead: vi.fn(), freshContext: vi.fn(), setFlowReminders: vi.fn(), listTerminals: vi.fn(),
 }))
-vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext }))
+vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, setFlowReminders }))
 vi.mock('$lib/terminals', () => ({ listTerminals }))
 
 const flow = {
@@ -49,7 +49,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset(); startCoordinator.mockReset(); resumeFlow.mockReset()
-  getFlowLead.mockReset(); startFlowLead.mockReset(); freshContext.mockReset(); listTerminals.mockReset()
+  getFlowLead.mockReset(); startFlowLead.mockReset(); freshContext.mockReset(); setFlowReminders.mockReset(); listTerminals.mockReset()
   terminalFocus.id = null
 })
 
@@ -675,4 +675,32 @@ it('should not offer a fresh lead for a large context when the flow has no plan'
     expect(buttonOf(target, 'Pokračovať vo flowe')).toBeTruthy()
     expect(buttonOf(target, FRESH)).toBeUndefined()
   } finally { await cleanup() }
+})
+
+it('should turn the reminders off from the card', async () => {
+  setFlowReminders.mockResolvedValue({})
+  const { target, cleanup } = await render({ ...planned, approval } as Flow)
+  try {
+    const box = target.querySelector<HTMLInputElement>('.reminders input[type=checkbox]')
+    expect(target.querySelector('.reminders')?.textContent).toContain('Pripomienky pri zastavení')
+    expect(box?.checked).toBe(true)
+    box?.click()
+    await vi.waitFor(() => expect(setFlowReminders).toHaveBeenCalledWith('f1', true))
+  } finally { await cleanup() }
+})
+
+it('should show how many reminders went out', async () => {
+  const { target, cleanup } = await render({ ...planned, approval, reminders: { count: 2, done: 1 } } as Flow)
+  try {
+    expect(target.querySelector('.reminders')?.textContent).toContain('Pripomienky: 2/3')
+  } finally { await cleanup() }
+})
+
+it('should offer the reminders only for a running flow with an approved plan', async () => {
+  for (const f of [planned, { ...planned, approval: { ...approval, stale: true } }, { ...planned, approval, status: 'done' }]) {
+    const { target, cleanup } = await render(f as Flow)
+    try {
+      expect(target.querySelector('.reminders')).toBeNull()
+    } finally { await cleanup() }
+  }
 })

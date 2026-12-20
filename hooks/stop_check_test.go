@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -22,38 +23,53 @@ func nudgeServer(t *testing.T, answer string) (*httptest.Server, *atomic.Int32, 
 	return srv, &hits, &path
 }
 
-func TestCoordinatorStop_NudgeBlocksWithTheReason(t *testing.T) {
-	srv, hits, path := nudgeServer(t, `{"nudge":true,"reason":"Realizácia ešte nie je hotová: chýbajú úlohy 3."}`)
-	d := coordinatorStop(HookEvent{HookEventName: "Stop", SessionID: "coord-1"}, srv.URL, "coordinator", "flow-1", &http.Client{})
+func TestStopCheck_BlocksWithTheServerReason(t *testing.T) {
+	srv, hits, path := nudgeServer(t, `{"block":true,"reason":"Realizácia ešte nie je hotová: chýbajú úlohy 3."}`)
+	d := stopCheck(HookEvent{HookEventName: "Stop", SessionID: "coord-1"}, srv.URL, &http.Client{})
 	if d.Continue || d.Reason != "Realizácia ešte nie je hotová: chýbajú úlohy 3." {
 		t.Errorf("decision = %+v, want a block with the reason", d)
 	}
-	if hits.Load() != 1 || path.Load() != "/api/flows/flow-1/nudge" {
+	if hits.Load() != 1 || path.Load() != "/api/flows/nudge" {
 		t.Errorf("hits = %d path = %v", hits.Load(), path.Load())
 	}
 }
 
-func TestCoordinatorStop_NoNudgeAllows(t *testing.T) {
-	for _, answer := range []string{`{"nudge":false,"reason":""}`, `{"nudge":true,"reason":""}`, `not json`} {
+func TestStopCheck_NoBlockAllows(t *testing.T) {
+	for _, answer := range []string{`{"block":false,"reason":""}`, `{"block":true,"reason":""}`, `{"block":false,"reason":"x"}`, `not json`} {
 		srv, _, _ := nudgeServer(t, answer)
-		d := coordinatorStop(HookEvent{SessionID: "coord-1"}, srv.URL, "coordinator", "flow-1", &http.Client{})
+		d := stopCheck(HookEvent{SessionID: "coord-1"}, srv.URL, &http.Client{})
 		if !d.Continue {
 			t.Errorf("answer %s: decision = %+v, want allow", answer, d)
 		}
 	}
 }
 
-func TestCoordinatorStop_LeadSessionNoRequest(t *testing.T) {
-	srv, hits, _ := nudgeServer(t, `{"nudge":true,"reason":"x"}`)
-	for _, c := range []struct{ name, role, flowID, session, agent string }{
-		{"lead", "lead", "flow-1", "s1", ""},
-		{"no role", "", "flow-1", "s1", ""},
-		{"no flow id", "coordinator", "", "s1", ""},
-		{"no session", "coordinator", "flow-1", "", ""},
-		{"subagent", "coordinator", "flow-1", "s1", "agent-1"},
+func TestStopCheck_AsksForASessionWithoutARole(t *testing.T) {
+	t.Setenv("STRATUS_ROLE", "")
+	t.Setenv("STRATUS_FLOW_ID", "")
+	var body atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body.Store(string(b))
+		_, _ = w.Write([]byte(`{"block":true,"reason":"keep going"}`))
+	}))
+	t.Cleanup(srv.Close)
+	d := stopCheck(HookEvent{HookEventName: "Stop", SessionID: "s1"}, srv.URL, &http.Client{})
+	if d.Continue || d.Reason != "keep going" {
+		t.Errorf("decision = %+v, want the server's block", d)
+	}
+	if body.Load() != `{"session_id":"s1"}` {
+		t.Errorf("request body = %v, want the session id", body.Load())
+	}
+}
+
+func TestStopCheck_NoSessionOrSubagentNoRequest(t *testing.T) {
+	srv, hits, _ := nudgeServer(t, `{"block":true,"reason":"x"}`)
+	for _, c := range []struct{ name, session, agent string }{
+		{"no session", "", ""},
+		{"subagent", "s1", "agent-1"},
 	} {
-		d := coordinatorStop(HookEvent{SessionID: c.session, AgentID: c.agent}, srv.URL, c.role, c.flowID, &http.Client{})
-		if !d.Continue {
+		if d := stopCheck(HookEvent{SessionID: c.session, AgentID: c.agent}, srv.URL, &http.Client{}); !d.Continue {
 			t.Errorf("%s: decision = %+v, want allow", c.name, d)
 		}
 	}
@@ -62,20 +78,20 @@ func TestCoordinatorStop_LeadSessionNoRequest(t *testing.T) {
 	}
 }
 
-func TestCoordinatorStop_ServerDownAllows(t *testing.T) {
+func TestStopCheck_APIDownAllows(t *testing.T) {
 	srv, _, _ := nudgeServer(t, `{}`)
 	srv.Close()
-	if d := coordinatorStop(HookEvent{SessionID: "coord-1"}, srv.URL, "coordinator", "flow-1", &http.Client{}); !d.Continue {
+	if d := stopCheck(HookEvent{SessionID: "coord-1"}, srv.URL, &http.Client{}); !d.Continue {
 		t.Errorf("decision = %+v, want allow when the server is down", d)
 	}
 }
 
-func TestCoordinatorStop_ServerErrorAllows(t *testing.T) {
+func TestStopCheck_ServerErrorAllows(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
-	if d := coordinatorStop(HookEvent{SessionID: "coord-1"}, srv.URL, "coordinator", "flow-1", &http.Client{}); !d.Continue {
+	if d := stopCheck(HookEvent{SessionID: "coord-1"}, srv.URL, &http.Client{}); !d.Continue {
 		t.Errorf("decision = %+v, want allow on a server error", d)
 	}
 }
@@ -105,7 +121,7 @@ func TestSessionEvent_CarriesRoleAndFlowFromTheEnvironment(t *testing.T) {
 	}
 }
 
-func TestStrictHooks_LeaveCoordinatorStopOut(t *testing.T) {
+func TestStrictHooks_LeaveStopCheckOut(t *testing.T) {
 	if strictHooks["coordinator_stop"] {
 		t.Error("coordinator_stop is strict; an unreadable input must let the stop through")
 	}

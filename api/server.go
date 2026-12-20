@@ -84,6 +84,11 @@ type Server struct {
 	// (test seams).
 	clearEnterDelay, clearAdoptTimeout time.Duration
 
+	// reminded holds the sessions a stop reminder went out to and that have called no tool of
+	// their main thread since; a stop of one passes (see handleNudge).
+	remindedMu sync.Mutex
+	reminded   map[string]bool
+
 	// usageReads are, by session id, when each session's transcript was last read for its usage.
 	usageReadsMu sync.Mutex
 	usageReads   map[string]usageReadState
