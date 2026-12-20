@@ -36,7 +36,7 @@ make eval-plugin ARGS="--runs 1 --ablation none --max-cost-usd 5"   # calls the 
 - **Vedenie carries out an approved plan itself.** The Koordinátor (its own tab and worktree) runs only when the user asks for it at the approval (`flow_approve` with `coordinator: true`).
 - **Only the user approves a plan or answers a question.** `phase_guard` blocks a Bash call to `/api/flows/<id>/approve`, `/api/waits/<id>/answer` and `/api/waits/<id>/release`.
 - **A flow belongs to the tab of its Vedenie,** not to one session id: a new session in that tab (`/clear`, fork, a new Vedenie given the plan) takes the flow over.
-- **Static guidance goes through the MCP instructions only,** built from `STRATUS_ROLE` and the roles table. `session_start` carries state (flow, comms), not guidance.
+- **Static guidance goes through the MCP instructions only (except as a fallback when the Stratus MCP server is disabled, when `session_start` carries it),** built from `STRATUS_ROLE` and the roles table. `session_start` carries state (flow, comms), not guidance.
 - **`--allow-dangerously-skip-permissions` is passed only when the roles table cell has `allow_bypass`,** for Vedenie and Koordinátor alike.
 - **Removed on purpose, do not bring back:** Guardian, the decision queue, managed teams, the swarm, the shared task board, the write routes of the earlier spec/bug workflows (their history stays readable), rule 3 and `release_guard`.
 

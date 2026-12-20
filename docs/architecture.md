@@ -73,7 +73,7 @@ For a larger change, Vedenie calls the MCP tool `flow_start` (title, steps, reas
 
 `flow_steps` changes the steps, with a reason. Each plan task has a `**Náročnosť:**` line (simple/normal/hard). `flow_approve` asks the user to approve the plan through a Claude Code permission prompt (`_meta` `anthropic/requiresUserInteraction`) before implementing. After the approval Vedenie carries out the plan itself, unless the user asked for the Koordinátor and Vedenie passed `coordinator: true`. Stratus follows progress from the skills that run and the files under `docs/superpowers/specs`, `docs/superpowers/plans` and `.superpowers/sdd/`, shows the flow in Prehľad and writes a Wiki page when it ends. Small changes need no flow. Flows need the Superpowers plugin (verified with 7.0.2 and 7.1.0).
 
-Workflows of earlier versions (`spec`: `plan → … → complete`, `bug`: `analyze → fix → review → complete`, `e2e`) stay readable in Prehľad as history. Their write routes are gone (`POST /api/workflows`, `PUT .../{phase,plan,design,summary}`, `POST .../{delegate,tasks,tasks/{n}/…}`, `PATCH .../session`, `GET .../{dispatch,brief}`); `GET /api/workflows…`, `POST /api/workflows/{id}/abort` and `DELETE /api/workflows/{id}` remain, and `orchestration.ValidateTransition()` still checks a phase change made through the coordinator.
+Workflows of earlier versions (`spec`: `plan → … → complete`, `bug`: `analyze → fix → review → complete`, `e2e`) stay readable in Prehľad as history. Their write routes are gone (`POST /api/workflows`, `PUT .../{phase,plan,design,summary}`, `POST .../{delegate,tasks,tasks/{n}/…}`, `PATCH .../session`, `GET .../{dispatch,brief}`); `GET /api/workflows…`, `POST /api/workflows/{id}/abort` and `DELETE /api/workflows/{id}` remain. The phase state machine (`orchestration.ValidateTransition()`) is kept for the history of those workflows; no route changes a phase any more, so only tests call `Coordinator.Transition`.
 
 ### Vedenie, its tab and the hand-over
 
@@ -100,7 +100,9 @@ At a stop of the main thread, the `stop` hook asks `POST /api/flows/nudge` ({ses
 - the session was already reminded and has not called a tool since — a second stop after a reminder means the user wants to stop;
 - the user switched reminders off on the flow card (`PUT /api/flows/{id}/reminders` `{"off": bool}`).
 
-When all tasks are done and `verify.command` is set (`PUT /api/config/verify`: one line of at most 300 characters, a limit of 10–1800 seconds, default 300), the answer carries a verify offer. The hook runs the command with `sh -c` in the session's directory, posts the result to `POST /api/flows/{id}/verify` and blocks the stop with the end of the output when it failed. A failing run is retried at most 3 times in a row (`flow.MaxVerifyFailures`); a command that cannot start is no failure. The flow card shows the state.
+When all tasks are done and `verify.command` is set (`PUT /api/config/verify`: one line of at most 300 characters, a limit of 10–1800 seconds, default 300), the answer carries a verify offer: only that a verify is due and the flow's id, never the command (no reply from the port is ever executed). The hook reads `verify.command` and `verify.timeout_seconds` from the project's own `.stratus.json` (`STRATUS_PROJECT_ROOT` when set, so a Koordinátor's worktree does not use a stale copy; otherwise the first file found walking up from the working directory) and does nothing when none is configured there. It runs the command with `sh -c` in the session's directory, posts the result to `POST /api/flows/{id}/verify` and blocks the stop with the end of the output when it failed. A failing run blocks the stop at most 3 times in a row (`flow.MaxVerifyFailures`); a command that cannot start is no failure. The reminders switch of the flow card covers the verify too (no offer while it is off), a verify block counts as a reminder (no second block until the session has called a tool), and the failure text says to stop if the user asked for it. The flow card shows the state.
+
+`.stratus.json` holds commands that run automatically (`verify.command` at every stop once the plan is done, `worktree.setup_commands` when a worktree is prepared): review the file of a cloned repository the way you would review its Makefile.
 
 ### Lesson suggestion
 
@@ -133,7 +135,7 @@ Approving a plan with `coordinator: true` (`POST /api/flows/{id}/approve`, from 
 - A start that fails (claude not found, no plan, terminal error) leaves the approval in place; `flow_approve` tells Vedenie to run the plan with `superpowers:subagent-driven-development` itself, and the flow card offers „Spustiť Koordinátora“. When the coordinator's terminal exits, the flow forgets its tab.
 - `agent_activity` adds `role` and `flow_id` (from `STRATUS_ROLE`, `STRATUS_FLOW_ID`) to the SessionStart event; the server then attaches the session to the flow and records it as `coordinator.session_id`.
 - Its reminders at a stop follow the rules in [Reminders and verification](#reminders-and-verification).
-- `GET /api/flows/{id}` carries `coordinator{terminal_id,label,session_id,started_at,error,nudges}`, `worktree` and `branch`.
+- `GET /api/flows/{id}` carries `coordinator{terminal_id,label,session_id,started_at,error}`, `reminders`, `verify`, `suggestion`, `worktree` and `branch`. (Flows from before the reminder rules may still carry `coordinator.nudges`, the old cap's count.)
 
 ## Hooks
 
@@ -165,7 +167,7 @@ A composite combines its handlers' decisions: the first block wins, otherwise th
 
 ## Retrieval and the Wiki
 
-The `retrieve` endpoint fans out in auto mode (`corpus=""`): queries hit Vexor (code), FTS5 `docs_fts` (governance) and the FTS5 wiki in parallel, and the results are merged. The wiki is capped at `top_k/3` in auto mode and stale pages (staleness > 0.7) have their score halved. Pass `corpus=code|governance|wiki` for one source. Governance indexes `docs/decisions/*.md` (ADRs), `.claude/templates/*.md`, `docs/architecture.md`, `docs/architecture/*.md` and `README.md`; rows of files that no longer match are removed at the next index.
+The `retrieve` endpoint fans out in auto mode (`corpus=""`): queries hit Vexor (code), FTS5 `docs_fts` (governance) and the FTS5 wiki one after another, and the results are merged. The wiki is capped at `top_k/3` in auto mode and stale pages (staleness > 0.7) have their score halved. Pass `corpus=code|governance|wiki` for one source. Governance indexes `docs/decisions/*.md` (ADRs), `.claude/templates/*.md`, `docs/architecture.md`, `docs/architecture/*.md` and `README.md`; rows of files that no longer match are removed at the next index.
 
 ## Frontend, window and voice
 

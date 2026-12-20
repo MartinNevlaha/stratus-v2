@@ -42,8 +42,8 @@ Out of the box, Claude Code has no memory across sessions, no record of how a la
 - **Tags + refs** — structured metadata on every event
 
 ### Retrieval
-- **Dual-backend**: Vexor (code embeddings, semantic) + FTS5 (governance docs, keyword)
-- **Auto-routed** — code-like queries go to Vexor; governance/ADR queries go to FTS5
+- **Three sources**: Vexor (code embeddings, semantic), FTS5 over the governance docs (keyword) and the FTS5 wiki
+- **Auto mode** — a query without `corpus` asks all three and merges the results; `corpus=code|governance|wiki` asks one
 - **Watcher hook** — re-indexes on every file write, always fresh
 - **Governance docs** — your ADRs (`docs/decisions/`), architecture docs (`docs/architecture.md`, `docs/architecture/`), `.claude/templates/` and the README, chunked and indexed automatically; Claude Code loads rules, skills, agents and `CLAUDE.md` itself, so they are not indexed again
 
@@ -143,7 +143,7 @@ The `stratus` plugin registers one hook process per event, so an event costs one
 | `session_start` | SessionStart | Registers the session and tells it the running flow it takes part in and its comms identity; the guidance on flows and role agents comes with the MCP server instructions |
 | `session_end` | SessionEnd | Reports the end (the server reads the session's usage) and marks the session ended for messaging |
 | `stop` | Stop | Reports the stop, then keeps a session with an unfinished approved plan going (reminders) and runs the `verify` command when the plan's tasks are done; any error lets the stop through |
-| `agent_activity` | PermissionRequest, Notification, PostToolUseFailure, SubagentStart, SubagentStop, StopFailure, PostModelSwitch | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files; reports a session's model, role, overriding variables and transcript path, and the resolved model and usage of each Agent call |
+| `agent_activity` | PreToolUse `AskUserQuestion`, PermissionRequest, Notification, PostToolUseFailure, SubagentStart, SubagentStop, StopFailure, PostModelSwitch | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files; reports a session's model, role, overriding variables and transcript path. The resolved model and usage of each Agent call come through `post_tool`, which runs it for PostToolUse |
 
 The rule hooks read a Bash command as text and cannot look inside strings handed to an interpreter. A command run through `python -c`, `perl -pi`, `bash -c`, `sh -c` or `eval` is not seen by `phase_guard`, so a write made that way passes. Treat the hooks as a guard against slips, not as a sandbox.
 
@@ -365,7 +365,7 @@ GET    /api/workflows/{id}/summary       Summary of a finished workflow (`/summa
 
 ### Retrieval
 ```
-GET    /api/retrieve                     Semantic search (auto-routed code/governance)
+GET    /api/retrieve                     Search over code, governance docs and wiki (all three unless `corpus` is set)
 GET    /api/retrieve/status              Index freshness and backend availability
 POST   /api/retrieve/index               Trigger re-index of governance docs
 POST   /api/retrieve/vexor-index         Start a Vexor index run now (202; 409 while one runs)
@@ -436,6 +436,8 @@ WS     /api/terminal/ws        PTY terminal I/O
 ```
 
 Environment overrides: `STRATUS_PORT`, `STRATUS_DATA_DIR`.
+
+`.stratus.json` holds commands that run automatically: `verify.command` (at every stop once a flow's plan tasks are done; the hook reads it from this file, never from the server) and `worktree.setup_commands`. Review the file of a cloned repository the way you would review its Makefile.
 
 Two optional keys belong to the roles. `roles` overrides cells of the roles table for this project (same shape as the global file; cells you leave out keep their lower layer):
 
