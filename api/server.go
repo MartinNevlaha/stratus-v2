@@ -122,6 +122,8 @@ type Server struct {
 	// Superpowers version and update. userHome is where ~/.claude lives; runCommand and the release
 	// URL and client are test seams (nil/empty mean the real claude, GitHub and a 5 s client).
 	userHome              string
+	autoMemoryRootOnce    sync.Once // autoMemoryRootDir is the repo root the auto memory is keyed to
+	autoMemoryRootDir     string
 	openFile              func(path string) error // opens a file with the desktop's opener; nil means xdg-open or open
 	superpowersCache      superpowersLatest
 	superpowersUpdating   atomic.Bool

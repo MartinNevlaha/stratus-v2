@@ -2,10 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -211,5 +214,97 @@ func TestAutoMemoryOpen_MalformedBody(t *testing.T) {
 	s.handleAutoMemoryOpen(rec, httptest.NewRequest(http.MethodPost, "/api/memory/auto/open", strings.NewReader("{")))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
+
+// gitRepo makes a repository with one commit in a temp dir and returns its resolved root.
+func gitRepo(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve temp dir: %v", err)
+	}
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git(root, "init", "-q")
+	git(root, "commit", "-q", "--allow-empty", "-m", "init")
+	return root
+}
+
+func TestMemoryProjectRoot(t *testing.T) {
+	repo := gitRepo(t)
+	sub := filepath.Join(repo, "pkg", "x")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	wt := filepath.Join(t.TempDir(), "wt")
+	cmd := exec.Command("git", "worktree", "add", "-q", "-b", "side", wt)
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v\n%s", err, out)
+	}
+	plain := t.TempDir()
+
+	cases := []struct{ name, in, want string }{
+		{"repo root is itself", repo, repo},
+		{"subdirectory gives the repo root", sub, repo},
+		{"linked worktree gives the main checkout", wt, repo},
+		{"directory outside a repo is itself", plain, plain},
+		{"missing directory is itself", filepath.Join(plain, "nope"), filepath.Join(plain, "nope")},
+	}
+	for _, c := range cases {
+		if got := memoryProjectRoot(c.in); got != c.want {
+			t.Errorf("%s: memoryProjectRoot(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+}
+
+func TestAutoMemory_UsesTheRepoRootFromAWorktree(t *testing.T) {
+	repo := gitRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	cmd := exec.Command("git", "worktree", "add", "-q", "-b", "side", wt)
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v\n%s", err, out)
+	}
+	home := t.TempDir()
+	writeMemFile(t, autoMemoryDir(home, repo), "a.md", "a")
+	s := &Server{userHome: home, projectRoot: wt}
+
+	b := getAutoMemory(t, s)
+	if !b.Exists || b.Dir != autoMemoryDir(home, repo) || len(b.Topics) != 1 {
+		t.Errorf("got exists %v dir %q topics %v, want the main checkout's memory", b.Exists, b.Dir, b.Topics)
+	}
+}
+
+func TestAutoMemoryOpen_LogsAFailingOpener(t *testing.T) {
+	buf := &lockedBuffer{}
+	log.SetOutput(buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	dir := t.TempDir()
+	script := filepath.Join(dir, "xdg-open")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho no handler >&2\nexit 3\n"), 0o755); err != nil {
+		t.Fatalf("write opener: %v", err)
+	}
+	t.Setenv("PATH", dir)
+	if runtime.GOOS != "linux" {
+		t.Skip("xdg-open is used on Linux only")
+	}
+	if err := defaultOpenFile("/p/a.md"); err != nil {
+		t.Fatalf("defaultOpenFile: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(buf.String(), "no handler") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := buf.String()
+	if !strings.Contains(got, "xdg-open") || !strings.Contains(got, "/p/a.md") || !strings.Contains(got, "exit status 3") || !strings.Contains(got, "no handler") {
+		t.Errorf("log = %q, want opener, path, exit status and its stderr", got)
 	}
 }

@@ -2,9 +2,12 @@ package api
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -52,6 +55,29 @@ func autoMemoryDir(home, root string) string {
 	return filepath.Join(home, ".claude", "projects", encodeProjectDir(root), "memory")
 }
 
+// memoryProjectRoot is the directory Claude Code derives the auto memory location from: the
+// repository's main working-tree root, so every worktree and subdirectory of a repository
+// shares one memory. Outside a repository, or when git cannot tell, it is root itself.
+func memoryProjectRoot(root string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err != nil {
+		return root
+	}
+	common := strings.TrimSpace(string(out))
+	if filepath.Base(common) != ".git" {
+		return root
+	}
+	return filepath.Dir(common)
+}
+
+// autoMemoryRoot is memoryProjectRoot of the server's project, looked up once.
+func (s *Server) autoMemoryRoot() string {
+	s.autoMemoryRootOnce.Do(func() { s.autoMemoryRootDir = memoryProjectRoot(s.projectRoot) })
+	return s.autoMemoryRootDir
+}
+
 type autoMemoryIndex struct {
 	Lines             int  `json:"lines"`
 	Bytes             int  `json:"bytes"`
@@ -82,7 +108,7 @@ type autoMemoryResponse struct {
 // handleAutoMemory serves GET /api/memory/auto: how MEMORY.md of this project measures against
 // what Claude Code loads, and the topic files next to it.
 func (s *Server) handleAutoMemory(w http.ResponseWriter, _ *http.Request) {
-	dir := autoMemoryDir(s.userHome, s.projectRoot)
+	dir := autoMemoryDir(s.userHome, s.autoMemoryRoot())
 	resp := autoMemoryResponse{
 		Dir:    dir,
 		Limits: autoMemoryLimits{Lines: autoMemoryMaxLines, Bytes: autoMemoryMaxBytes},
@@ -211,7 +237,7 @@ func (s *Server) handleAutoMemoryOpen(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, "domovský adresár používateľa nie je známy")
 		return
 	}
-	path := filepath.Join(autoMemoryDir(s.userHome, s.projectRoot), req.Name)
+	path := filepath.Join(autoMemoryDir(s.userHome, s.autoMemoryRoot()), req.Name)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		jsonErr(w, http.StatusNotFound, "súbor sa nenašiel")
@@ -253,9 +279,32 @@ func defaultOpenFile(path string) error {
 		return errOpenUnsupported
 	}
 	cmd := exec.Command(opener, path)
+	var stderr headBuffer
+	cmd.Stderr = &stderr
+	// Bounds the wait for pipes a long-lived child (the opened app) keeps after the opener exits.
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", opener, err)
 	}
-	go func() { _ = cmd.Wait() }()
+	go func() {
+		if err := cmd.Wait(); err != nil {
+			log.Printf("auto memory: %s %s: %v: %s", opener, path, err, bytes.TrimSpace(stderr.Bytes()))
+		}
+	}()
 	return nil
 }
+
+// headBuffer keeps the first bytes written to it and drops the rest; it is safe for one writer
+// while Bytes is read after the writer is done.
+type headBuffer struct{ b []byte }
+
+const headBufferCap = 512
+
+func (h *headBuffer) Write(p []byte) (int, error) {
+	if room := headBufferCap - len(h.b); room > 0 {
+		h.b = append(h.b, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
+}
+
+func (h *headBuffer) Bytes() []byte { return h.b }
