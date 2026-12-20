@@ -31,10 +31,10 @@ const flow = {
   rulings: [], warnings: [], created_at: '2026-12-17T09:00:00Z', updated_at: '2026-12-17T10:00:00Z',
 } as unknown as Flow
 
-async function render(f: Flow) {
+async function render(f: Flow, collapsed = false) {
   const target = document.createElement('div')
   document.body.appendChild(target)
-  const app = mount(FlowCard, { target, props: { flow: f } })
+  const app = mount(FlowCard, { target, props: { flow: f, collapsed } })
   return { target, cleanup: async () => { await unmount(app); target.remove() } }
 }
 
@@ -784,5 +784,26 @@ it('should show an error and keep the suggestion when adding fails', async () =>
     buttonOf(target, 'Pridať do CLAUDE.md')!.click()
     await vi.waitFor(() => expect(target.textContent).toContain('zápis zlyhal'))
     expect(buttonOf(target, 'Pridať do CLAUDE.md')).toBeTruthy()
+  } finally { await cleanup() }
+})
+
+it('should show and resolve the suggestion on a collapsed card', async () => {
+  resolveSuggestion.mockResolvedValue({ ...ended, suggestion: { ...open, status: 'added' } })
+  const { target, cleanup } = await render({ ...ended, suggestion: open } as Flow, true)
+  try {
+    expect(target.querySelector('.steps')).toBeNull() // the card really is collapsed
+    expect(target.querySelector('.suggestion')?.textContent).toContain('Návrh poučenia')
+    buttonOf(target, 'Pridať do CLAUDE.md')!.click()
+    await vi.waitFor(() => expect(resolveSuggestion).toHaveBeenCalledWith('f1', 'add'))
+    await vi.waitFor(() => expect(target.querySelector('.suggestion')?.textContent).toContain('Pridané do CLAUDE.md.'))
+  } finally { await cleanup() }
+})
+
+it('should show the error of a failed add on a collapsed card', async () => {
+  resolveSuggestion.mockRejectedValue(new Error('Zápis do CLAUDE.md zlyhal.'))
+  const { target, cleanup } = await render({ ...ended, suggestion: open } as Flow, true)
+  try {
+    buttonOf(target, 'Pridať do CLAUDE.md')!.click()
+    await vi.waitFor(() => expect(target.textContent).toContain('Zápis do CLAUDE.md zlyhal.'))
   } finally { await cleanup() }
 })

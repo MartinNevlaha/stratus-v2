@@ -216,7 +216,7 @@ func withLesson(content, bullet string) string {
 	lines := strings.Split(content, "\n")
 	heading := -1
 	for i, l := range lines {
-		if strings.TrimRight(l, "\r") == lessonHeading {
+		if strings.TrimSpace(l) == lessonHeading {
 			heading = i
 			break
 		}
@@ -326,7 +326,7 @@ func (s *Server) handleFlowSuggestion(w http.ResponseWriter, r *http.Request) {
 	if in.Action == "add" {
 		if err := appendLesson(s.projectRoot, f.Suggestion.Text); err != nil {
 			log.Printf("flows: add the lesson of %s: %v", id, err)
-			jsonErr(w, http.StatusInternalServerError, err.Error())
+			jsonErr(w, http.StatusInternalServerError, "Zápis do CLAUDE.md zlyhal.")
 			return
 		}
 		status = "added"

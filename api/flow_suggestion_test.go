@@ -306,8 +306,12 @@ func TestSuggestion_WriteFailureLeavesItOpen(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "CLAUDE.md"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if w := doFlow(h, "POST", "/api/flows/"+id+"/suggestion", `{"action":"add"}`); w.Code != 500 {
+	w := doFlow(h, "POST", "/api/flows/"+id+"/suggestion", `{"action":"add"}`)
+	if w.Code != 500 {
 		t.Fatalf("add = %d %s, want 500", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "Zápis do CLAUDE.md zlyhal.") || strings.Contains(w.Body.String(), root) {
+		t.Errorf("body = %s, want the short message without the path", w.Body.String())
 	}
 	f, err := s.flows.Get(id)
 	if err != nil || f.Suggestion == nil || f.Suggestion.Status != "open" {
@@ -403,5 +407,25 @@ func TestFlowDocumenter_StartsTheLessonInTheBackground(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the lesson was not started")
+	}
+}
+
+func TestAppendLesson_FindsAHeadingWithTrailingSpacesOrCRLF(t *testing.T) {
+	for name, heading := range map[string]string{"spaces": "## Poučenia z flowov  ", "crlf": "## Poučenia z flowov\r"} {
+		root := t.TempDir()
+		claude := filepath.Join(root, "CLAUDE.md")
+		if err := os.WriteFile(claude, []byte("# P\n\n"+heading+"\n\n- old\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := appendLesson(root, "new"); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		b, _ := os.ReadFile(claude)
+		if n := strings.Count(string(b), "Poučenia z flowov"); n != 1 {
+			t.Errorf("%s: heading appears %d times: %q", name, n, b)
+		}
+		if !strings.Contains(string(b), "- old\n- new") {
+			t.Errorf("%s: CLAUDE.md = %q, want the bullet under the existing heading", name, b)
+		}
 	}
 }

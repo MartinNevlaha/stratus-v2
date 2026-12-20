@@ -21,7 +21,7 @@
   let error = $state('')
   let resumeWarnings = $state<string[]>([])
   let resolving = $state(false)
-  // The suggestion as the server last answered a click; it wins over the flow's until the flow is updated.
+  // The suggestion as the server last answered a click; it wins over the flow's own once set; the status only moves forward, so a stale flow cannot bring a resolved suggestion back.
   let resolved = $state<FlowSuggestion | undefined>()
   let suggestion = $derived(resolved ?? flow.suggestion)
 
@@ -320,21 +320,6 @@
         {flow.verify.status === 'passed' ? 'Overenie: prešlo' : `Overenie: zlyhalo (${flow.verify.failures ?? 1}/3)`}
       </div>
     {/if}
-    {#if suggestion?.status === 'open'}
-      <div class="suggestion">
-        <div class="suggestion-head">Návrh poučenia</div>
-        <div>{suggestion.text}</div>
-        <div class="suggestion-why">{suggestion.why}</div>
-        {#if suggestion.kind === 'rule'}<div class="suggestion-why">Hodí sa skôr ako pravidlo s paths: v .claude/rules/.</div>{/if}
-        {#if suggestion.kind === 'hook'}<div class="suggestion-why">Ak to má platiť vždy, patrí to do hooku.</div>{/if}
-        <div class="suggestion-actions">
-          <button class="resume-flow" onclick={() => handleSuggestion('add')} disabled={resolving}>Pridať do CLAUDE.md</button>
-          <button class="resume-flow" onclick={() => handleSuggestion('dismiss')} disabled={resolving}>Zahodiť</button>
-        </div>
-      </div>
-    {:else if suggestion?.status === 'added'}
-      <div class="suggestion added">Pridané do CLAUDE.md.</div>
-    {/if}
     {#if flow.coordinator?.error}
       <div class="coordinator failed">Koordinátor sa nespustil: {flow.coordinator.error}</div>
     {/if}
@@ -390,6 +375,23 @@
         {/if}
       </div>
     {/if}
+  {/if}
+
+  {#if !open && error}<div class="warnings" role="alert">{error}</div>{/if}
+  {#if suggestion?.status === 'open'}
+    <div class="suggestion">
+      <div class="suggestion-head">Návrh poučenia</div>
+      <div>{suggestion.text}</div>
+      <div class="suggestion-why">{suggestion.why}</div>
+      {#if suggestion.kind === 'rule'}<div class="suggestion-why">Hodí sa skôr ako pravidlo s paths: v .claude/rules/.</div>{/if}
+      {#if suggestion.kind === 'hook'}<div class="suggestion-why">Ak to má platiť vždy, patrí to do hooku.</div>{/if}
+      <div class="suggestion-actions">
+        <button class="resume-flow" onclick={() => handleSuggestion('add')} disabled={resolving}>Pridať do CLAUDE.md</button>
+        <button class="resume-flow" onclick={() => handleSuggestion('dismiss')} disabled={resolving}>Zahodiť</button>
+      </div>
+    </div>
+  {:else if suggestion?.status === 'added'}
+    <div class="suggestion added">Pridané do CLAUDE.md.</div>
   {/if}
 </div>
 
