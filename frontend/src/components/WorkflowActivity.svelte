@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { appState } from '$lib/store'
-  import { getWorkflowAgents, getWorkflowLogs, getWorkflowDenials, setWorkflowAgentStatus, resetTask, skipTask } from '$lib/api'
+  import { getWorkflowAgents, getWorkflowLogs, getWorkflowDenials, setWorkflowAgentStatus } from '$lib/api'
   import { relativeTime } from '$lib/ui'
   import AgentCard from './AgentCard.svelte'
   import TaskBoard from './TaskBoard.svelte'
@@ -47,26 +47,6 @@
     }
   }
 
-  let active = $derived(!wf.aborted && wf.phase !== 'complete')
-
-  async function skipOne(index: number) {
-    try {
-      await skipTask(wf.id, index)
-      await load()
-    } catch (e) {
-      console.error('[workflow] skip task', index, e)
-    }
-  }
-
-  async function retryTask(index: number) {
-    try {
-      await resetTask(wf.id, index)
-      await load()
-    } catch (e) {
-      console.error('[workflow] reset task', index, e)
-    }
-  }
-
   onMount(() => {
     load()
     const tick = setInterval(() => { now = Date.now() }, 10_000)
@@ -99,8 +79,7 @@
   {#if hasDeps && view === 'graph'}
     <TaskGraph tasks={wf.tasks} />
   {:else}
-    <TaskBoard tasks={wf.tasks} {agents} {now} label={wf.type === 'bug' ? 'Fix attempts' : 'Tasks'}
-      onretry={active ? retryTask : undefined} onskip={active ? skipOne : undefined} />
+    <TaskBoard tasks={wf.tasks} {agents} {now} label={wf.type === 'bug' ? 'Fix attempts' : 'Tasks'} />
   {/if}
 {/if}
 

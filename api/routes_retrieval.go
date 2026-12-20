@@ -6,8 +6,7 @@ import (
 	"net/http"
 )
 
-// retrieveResult is a single hit returned by runRetrieve, shared between the
-// HTTP handler and internal callers (e.g. the phase-transition prefetcher).
+// retrieveResult is a single hit returned by runRetrieve.
 type retrieveResult struct {
 	Source         string  `json:"source"`
 	FilePath       string  `json:"file_path"`

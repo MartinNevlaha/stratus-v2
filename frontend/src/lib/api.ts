@@ -196,10 +196,6 @@ export const getRunComparison = (id: string) =>
   get<RunComparison>(`/workflows/${encodeURIComponent(id)}/comparison`)
 export const getAgentTranscript = (workflowId: string, agentId: string) =>
   get<AgentTranscript>(`/workflows/${encodeURIComponent(workflowId)}/agents/${encodeURIComponent(agentId)}/transcript`)
-export const resetTask = (workflowId: string, index: number) =>
-  post<WorkflowState>(`/workflows/${encodeURIComponent(workflowId)}/tasks/${index}/reset`)
-export const skipTask = (workflowId: string, index: number) =>
-  post<WorkflowState>(`/workflows/${encodeURIComponent(workflowId)}/tasks/${index}/skip`)
 export const listAllAgents = (params?: Record<string, string>) =>
   get<{ agents: MissionAgent[] }>('/workflow-agents', params)
 export const abortWorkflow = (id: string) =>
@@ -216,21 +212,6 @@ export const getWorkflow = (id: string) => get<WorkflowState>(`/workflows/${id}`
 
 export const getWorkflowSummary = (id: string) =>
   get<ChangeSummary | { status: string }>(`/workflows/${id}/summary`)
-
-export const updateWorkflowSummary = (id: string, summary: Partial<ChangeSummary>) =>
-  put<ChangeSummary>(`/workflows/${id}/summary`, summary)
-
-export const transitionPhase = (id: string, phase: string) =>
-  put<WorkflowState>(`/workflows/${id}/phase`, { phase })
-
-export const setTasks = (id: string, tasks: string[]) =>
-  post<WorkflowState>(`/workflows/${id}/tasks`, { tasks })
-
-export const startTask = (id: string, index: number) =>
-  post<WorkflowState>(`/workflows/${id}/tasks/${index}/start`)
-
-export const completeTask = (id: string, index: number) =>
-  post<WorkflowState>(`/workflows/${id}/tasks/${index}/complete`)
 
 // System
 export const getVersion = () => get<VersionInfo>('/system/version')

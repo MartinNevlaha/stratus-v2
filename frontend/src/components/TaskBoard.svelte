@@ -7,12 +7,10 @@
     agents: WorkflowAgent[]
     now: number
     limit?: number
-    onretry?: (index: number) => void
-    onskip?: (index: number) => void
     label?: string
   }
 
-  let { tasks, agents, now, limit = 5, onretry, onskip, label = 'Tasks' }: Props = $props()
+  let { tasks, agents, now, limit = 5, label = 'Tasks' }: Props = $props()
 
   let showAll = $state(false)
   let expanded = $state<Set<string>>(new Set())
@@ -63,12 +61,6 @@
         <span class="chip">{files.length} files {expanded.has(String(task.index)) ? '▲' : '▼'}</span>
       {/if}
       {#if duration(task)}<span class="dur">{duration(task)}</span>{/if}
-      {#if onskip && (task.status === 'pending' || task.status === 'in_progress')}
-        <button class="retry" title="Skip this task" onclick={(e) => { e.stopPropagation(); onskip?.(task.index) }}>Skip</button>
-      {/if}
-      {#if onretry && task.status !== 'pending'}
-        <button class="retry" title="Reopen this task" onclick={(e) => { e.stopPropagation(); onretry?.(task.index) }}>Retry</button>
-      {/if}
     </div>
     {#if expanded.has(String(task.index))}
       <ul class="files">
@@ -100,8 +92,6 @@
   .chip.agent { background: #2d1f56; color: #a371f7; }
   .chip.agent.running { box-shadow: 0 0 0 1px #a371f7; }
   .dur { font-size: 10px; color: #484f58; flex-shrink: 0; }
-  .retry { background: none; border: 1px solid #30363d; color: #8b949e; border-radius: 4px; font-size: 10px; padding: 0 6px; cursor: pointer; flex-shrink: 0; }
-  .retry:hover { color: #c9d1d9; border-color: #484f58; }
   .files { margin: 0 0 4px 24px; padding: 0; list-style: none; font-family: monospace; font-size: 11px; color: #8b949e; }
   .task-toggle {
     align-self: flex-start; background: none; border: none; color: #58a6ff;

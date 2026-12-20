@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -286,22 +285,6 @@ func (s *Server) handleAgentTranscript(w http.ResponseWriter, r *http.Request) {
 	json200(w, map[string]any{"steps": steps, "usage": usage})
 }
 
-// handleSkipTask marks a task skipped so it stops blocking the next phase.
-func (s *Server) handleSkipTask(w http.ResponseWriter, r *http.Request) {
-	index, err := strconv.Atoi(r.PathValue("index"))
-	if err != nil {
-		jsonErr(w, http.StatusBadRequest, "invalid task index")
-		return
-	}
-	state, err := s.coordinator.SkipTask(r.PathValue("id"), index)
-	if err != nil {
-		jsonErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.hub.BroadcastJSON("workflow_updated", state)
-	json200(w, state)
-}
-
 // handleListAllAgents lists agents of active workflows (mission control), optionally
 // filtered by ?status=running|idle|done|failed, ?type=<agent type> and ?session_id=<id>.
 // A session sees the agents of its active workflow or running flow (a coordinator session
@@ -370,22 +353,6 @@ func (s *Server) handleListAllAgents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	json200(w, map[string]any{"agents": rows})
-}
-
-// handleResetTask reopens a task so the coordinator can retry it.
-func (s *Server) handleResetTask(w http.ResponseWriter, r *http.Request) {
-	index, err := strconv.Atoi(r.PathValue("index"))
-	if err != nil {
-		jsonErr(w, http.StatusBadRequest, "invalid task index")
-		return
-	}
-	state, err := s.coordinator.ResetTask(r.PathValue("id"), index)
-	if err != nil {
-		jsonErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.hub.BroadcastJSON("workflow_updated", state)
-	json200(w, state)
 }
 
 func (s *Server) handleListWorkflowAgents(w http.ResponseWriter, r *http.Request) {

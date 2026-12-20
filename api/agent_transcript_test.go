@@ -127,27 +127,6 @@ func TestHandleAgentStop_StoresTokenUsageFromTranscript(t *testing.T) {
 	}
 }
 
-func TestResetTask_ReopensTask(t *testing.T) {
-	s, id := agentTestServer(t)
-	if _, err := s.coordinator.SetTasks(id, []string{"a"}); err != nil {
-		t.Fatal(err)
-	}
-	_, _ = s.coordinator.StartTask(id, 0)
-	_, _ = s.coordinator.CompleteTask(id, 0)
-	req := httptest.NewRequest(http.MethodPost, "/x", nil)
-	req.SetPathValue("id", id)
-	req.SetPathValue("index", "0")
-	w := httptest.NewRecorder()
-	s.handleResetTask(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("code = %d body=%s", w.Code, w.Body.String())
-	}
-	st, _ := s.coordinator.Get(id)
-	if st.Tasks[0].Status != "pending" || st.Tasks[0].StartedAt != "" || st.Tasks[0].CompletedAt != "" {
-		t.Errorf("task = %+v", st.Tasks[0])
-	}
-}
-
 // Claude Code writes one response as several lines, each repeating the response's usage.
 const splitMessageFixture = `{"type":"assistant","message":{"id":"msg_1","role":"assistant","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":20},"content":[{"type":"thinking","thinking":"plan"}]}}
 {"type":"assistant","message":{"id":"msg_1","role":"assistant","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":20},"content":[{"type":"text","text":"Reading the file"}]}}

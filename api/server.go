@@ -286,9 +286,6 @@ func (s *Server) emitEvent(eventType events.EventType, source string, payload ma
 
 func (s *Server) SetEventBus(bus events.EventBus) {
 	s.eventBus = bus
-	if bus != nil {
-		bus.Subscribe(newPrefetcher(s).handleEvent)
-	}
 }
 
 // Handler builds and returns the HTTP handler.
@@ -330,28 +327,14 @@ func (s *Server) Handler() http.Handler {
 	// Orchestration
 	mux.HandleFunc("GET /api/past", s.handleListPast)
 	mux.HandleFunc("GET /api/workflows", s.handleListWorkflows)
-	mux.HandleFunc("POST /api/workflows", s.handleStartWorkflow)
 	mux.HandleFunc("GET /api/workflows/{id}", s.handleGetWorkflow)
-	mux.HandleFunc("PUT /api/workflows/{id}/phase", s.handleTransitionPhase)
 	mux.HandleFunc("POST /api/workflows/{id}/abort", s.handleAbortWorkflow)
-	mux.HandleFunc("POST /api/workflows/{id}/delegate", s.handleRecordDelegation)
-	mux.HandleFunc("POST /api/workflows/{id}/tasks", s.handleSetTasks)
-	mux.HandleFunc("POST /api/workflows/{id}/tasks/{index}/start", s.handleStartTask)
-	mux.HandleFunc("POST /api/workflows/{id}/tasks/{index}/complete", s.handleCompleteTask)
 	mux.HandleFunc("DELETE /api/workflows/{id}", s.handleDeleteWorkflow)
-	mux.HandleFunc("PATCH /api/workflows/{id}/session", s.handleSetWorkflowSession)
-	mux.HandleFunc("PUT /api/workflows/{id}/plan", s.handleSetPlanContent)
-	mux.HandleFunc("PUT /api/workflows/{id}/design", s.handleSetDesignContent)
-	mux.HandleFunc("GET /api/workflows/{id}/dispatch", s.handleDispatch)
-	mux.HandleFunc("GET /api/workflows/{id}/brief", s.handleBrief)
 	mux.HandleFunc("GET /api/workflows/{id}/summary", s.handleGetSummary)
 	mux.HandleFunc("GET /api/workflows/{id}/summary.md", s.handleGetSummaryMD)
-	mux.HandleFunc("PUT /api/workflows/{id}/summary", s.handleUpdateSummary)
 	mux.HandleFunc("GET /api/workflows/{id}/agents", s.handleListWorkflowAgents)
 	mux.HandleFunc("GET /api/workflows/{id}/logs", s.handleListWorkflowLogs)
 	mux.HandleFunc("GET /api/workflows/{id}/agents/{agent}/transcript", s.handleAgentTranscript)
-	mux.HandleFunc("POST /api/workflows/{id}/tasks/{index}/reset", s.handleResetTask)
-	mux.HandleFunc("POST /api/workflows/{id}/tasks/{index}/skip", s.handleSkipTask)
 	mux.HandleFunc("GET /api/workflow-agents", s.handleListAllAgents)
 	mux.HandleFunc("GET /api/workflows/{id}/denials", s.handleWorkflowDenials)
 	mux.HandleFunc("GET /api/workflows/{id}/run-summary", s.handleRunSummary)

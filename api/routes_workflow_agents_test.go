@@ -203,27 +203,6 @@ func TestParseReviewVerdict_NoVerdictLeavesEmpty(t *testing.T) {
 	}
 }
 
-func TestHandleSetTasks_AcceptsDependsOnAndRejectsForwardRefs(t *testing.T) {
-	s, id := agentTestServer(t)
-	post := func(body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(body))
-		req.SetPathValue("id", id)
-		w := httptest.NewRecorder()
-		s.handleSetTasks(w, req)
-		return w
-	}
-	if w := post(`{"tasks":["a","b"],"depends_on":[[],[0]]}`); w.Code != http.StatusOK {
-		t.Fatalf("valid deps: code = %d body=%s", w.Code, w.Body.String())
-	}
-	st, _ := s.coordinator.Get(id)
-	if len(st.Tasks[1].DependsOn) != 1 || st.Tasks[1].DependsOn[0] != 0 {
-		t.Errorf("tasks = %+v", st.Tasks)
-	}
-	if w := post(`{"tasks":["a","b"],"depends_on":[[1],[]]}`); w.Code != http.StatusBadRequest {
-		t.Fatalf("forward ref: code = %d, want 400", w.Code)
-	}
-}
-
 func TestHandleWorkflowAgentEvent_WaitingBroadcastsWithoutAgentID(t *testing.T) {
 	s, _ := agentTestServer(t)
 	ch := listenHub(s.hub)

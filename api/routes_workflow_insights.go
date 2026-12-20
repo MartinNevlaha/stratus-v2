@@ -2,7 +2,6 @@ package api
 
 import (
 	"fmt"
-	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -119,18 +118,6 @@ func (s *Server) handleRunSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	json200(w, map[string]any{"markdown": renderRunSummary(state, agents), "stored": false})
-}
-
-// storeRunSummary writes the run report into the workflow when it completes, so it is
-// available later without recomputing from agents that may have been pruned.
-func (s *Server) storeRunSummary(state *orchestration.WorkflowState) {
-	agents, err := s.db.ListWorkflowAgents(state.ID)
-	if err != nil {
-		return
-	}
-	if _, err := s.coordinator.SetRunSummary(state.ID, renderRunSummary(state, agents)); err != nil {
-		log.Printf("warning: store run summary for %s: %v", state.ID, err)
-	}
 }
 
 func renderRunSummary(state *orchestration.WorkflowState, agents []db.WorkflowAgent) string {
