@@ -197,8 +197,8 @@ func cmdServe() {
 
 	coord := orchestration.NewCoordinator(database)
 	coord.SetWikiStore(database)
-	// The event bus is always created: the coordinator and the server publish to it,
-	// and the no-op cost is negligible when nobody subscribes.
+	// The event bus is always created. Nothing publishes to it or subscribes to it any more
+	// (the coordinator's SetEventBus is a stub); it stays so the server keeps its SetEventBus seam.
 	eventBus := events.NewInMemoryBus(1000)
 	coord.SetEventBus(eventBus)
 	vexorClient := vexor.New(cfg.Vexor.BinaryPath, cfg.Vexor.Model, cfg.Vexor.TimeoutSec, cfg.Vexor.IndexTimeoutSec).WithRoot(cfg.ProjectRoot)

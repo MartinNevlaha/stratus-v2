@@ -167,7 +167,7 @@ export function initStore() {
   })
 
   // Agent/task activity of normal workflows
-  const activityTypes = ['agent_started', 'agent_status', 'agent_activity', 'task_started', 'task_completed', 'workflow_log']
+  const activityTypes = ['agent_started', 'agent_status', 'agent_activity', 'workflow_log']
   for (const type of activityTypes) {
     wsClient.on(type, () => { appState.workflowActivityCounter++ })
   }
@@ -186,10 +186,6 @@ export function initStore() {
     if (!d?.workflow_id) return
     const what = d.message ? `: ${d.message}` : ''
     pushToast('info', `${d.title || d.workflow_id} is waiting for you${what}`.slice(0, 160), `#/workflow/${encodeURIComponent(d.workflow_id)}`)
-  })
-  wsClient.on('workflow_completed', (msg) => {
-    const d = msg.payload as { workflow_id?: string } | undefined
-    if (d?.workflow_id) pushToast('success', `Workflow ${d.workflow_id} completed`, `#/workflow/${encodeURIComponent(d.workflow_id)}`)
   })
 
   refreshDashboard()

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +16,11 @@ import (
 // newLegacyWorkflowServer returns the routed handler of a server over a database that
 // holds one earlier spec workflow with two tasks, plus the coordinator to inspect it.
 func newLegacyWorkflowServer(t *testing.T) (http.Handler, *orchestration.Coordinator) {
+	h, coord, _ := newLegacyWorkflowServerWithSrv(t)
+	return h, coord
+}
+
+func newLegacyWorkflowServerWithSrv(t *testing.T) (http.Handler, *orchestration.Coordinator, *Server) {
 	t.Helper()
 	database := setupTestDB(t)
 	t.Cleanup(func() { database.Close() })
@@ -24,8 +31,11 @@ func newLegacyWorkflowServer(t *testing.T) (http.Handler, *orchestration.Coordin
 	if _, err := coord.SetTasks("wf1", []string{"first", "second"}); err != nil {
 		t.Fatalf("SetTasks: %v", err)
 	}
+	if err := coord.SetSessionID("wf1", "sess-1"); err != nil {
+		t.Fatalf("SetSessionID: %v", err)
+	}
 	srv := &Server{db: database, coordinator: coord, hub: NewHub(), vexor: vexor.New("stratus-no-vexor", "", 1, 1)}
-	return srv.Handler(), coord
+	return srv.Handler(), coord, srv
 }
 
 func workflowJSON(t *testing.T, coord *orchestration.Coordinator, id string) string {
@@ -82,7 +92,19 @@ func TestLegacyWorkflowWriteRoutes_AreGone(t *testing.T) {
 
 // What stays: reading the history, aborting and deleting.
 func TestLegacyWorkflowReadRoutes_StillAnswer(t *testing.T) {
-	h, coord := newLegacyWorkflowServer(t)
+	h, coord, srv := newLegacyWorkflowServerWithSrv(t)
+	// One agent with a readable transcript, recorded the way the hooks do.
+	dir := t.TempDir()
+	session := filepath.Join(dir, "sess.jsonl")
+	sub := filepath.Join(dir, "sess", "subagents")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "agent-a1.jsonl"), []byte(transcriptFixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	postAgentEvent(t, srv, `{"event":"start","session_id":"sess-1","agent_id":"a1","agent_type":"x","transcript_path":"`+session+`"}`)
+
 	for _, path := range []string{
 		"/api/workflows",
 		"/api/workflows/wf1",
@@ -93,6 +115,7 @@ func TestLegacyWorkflowReadRoutes_StillAnswer(t *testing.T) {
 		"/api/workflows/wf1/denials",
 		"/api/workflows/wf1/run-summary",
 		"/api/workflows/wf1/comparison",
+		"/api/workflow-agents",
 		"/api/past",
 	} {
 		t.Run("GET "+path, func(t *testing.T) {
@@ -104,7 +127,22 @@ func TestLegacyWorkflowReadRoutes_StillAnswer(t *testing.T) {
 		})
 	}
 
+	// The transcript route answers with the handler's own result, not the mux's not-found.
 	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/workflows/wf1/agents/a1/transcript", nil))
+	var tr struct {
+		Steps []map[string]any `json:"steps"`
+	}
+	if rec.Code != http.StatusOK || json.NewDecoder(rec.Body).Decode(&tr) != nil || len(tr.Steps) != 3 {
+		t.Errorf("transcript answered %d with %d steps (%s), want 200 with 3 steps", rec.Code, len(tr.Steps), rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/workflows/wf1/agents/nope/transcript", nil))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "agent not found") {
+		t.Errorf("unknown agent answered %d (%s), want the handler's 404 \"agent not found\"", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/workflows/wf1/abort", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("abort answered %d (%s), want 200", rec.Code, rec.Body.String())

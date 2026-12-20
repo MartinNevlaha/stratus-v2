@@ -29,8 +29,6 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/waits"
 )
 
-const emitEventTimeout = 5 * time.Second
-
 type Server struct {
 	// idleThrottle limits idle_prompt "waiting" broadcasts so a finished turn per prompt
 	// does not toast every time; its zero value is ready to use.
@@ -272,16 +270,6 @@ func (s *Server) markDirty(_ []string) {
 		return
 	}
 	s.indexSched.MarkDirty()
-}
-
-func (s *Server) emitEvent(eventType events.EventType, source string, payload map[string]any) {
-	if s.eventBus == nil {
-		return
-	}
-	evt := events.NewEvent(eventType, source, payload)
-	ctx, cancel := context.WithTimeout(context.Background(), emitEventTimeout)
-	defer cancel()
-	s.eventBus.Publish(ctx, evt)
 }
 
 func (s *Server) SetEventBus(bus events.EventBus) {
