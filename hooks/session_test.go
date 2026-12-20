@@ -68,8 +68,45 @@ func TestSessionStart_TellsRunningFlowAndRegistersSession(t *testing.T) {
 		`/api/sessions {"content_session_id":"s1","project":"shop"}`,
 		`/api/peers {"project":"shop","project_root":"/home/u/projects/shop","runtime":"claude-code","session_key":"s1"}`,
 	}
-	if got := api.posted(); len(got) < len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("posts = %v, want them to start with %v", got, want)
+	got := api.posted()
+	if len(got) < 3 || !strings.HasPrefix(got[0], "/api/claude-sessions/events ") || got[1] != want[0] || got[2] != want[1] {
+		t.Fatalf("posts = %v, want the session event, then %v", got, want)
+	}
+}
+
+func TestSessionStart_ReportsTheSessionBeforeReadingTheFlow(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		order = append(order, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/api/flows" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"flows": runningFlows})
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(server.Close)
+	u, _ := url.Parse(server.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	t.Setenv("STRATUS_PORT", port)
+
+	SessionStart(HookEvent{HookEventName: "SessionStart", SessionID: "s1", Source: "clear", Cwd: "/home/u/projects/shop"})
+
+	mu.Lock()
+	defer mu.Unlock()
+	report, read := -1, -1
+	for i, call := range order {
+		if call == "POST /api/claude-sessions/events" && report < 0 {
+			report = i
+		}
+		if call == "GET /api/flows" && read < 0 {
+			read = i
+		}
+	}
+	if report < 0 || read < 0 || report > read {
+		t.Fatalf("calls = %v, want POST /api/claude-sessions/events before GET /api/flows", order)
 	}
 }
 

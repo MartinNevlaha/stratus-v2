@@ -314,6 +314,22 @@ func TestSessionEvent_MapsHookEvents(t *testing.T) {
 	}
 }
 
+func TestSessionEvent_StartCarriesTheSource(t *testing.T) {
+	got, ok := sessionEvent(HookEvent{HookEventName: "SessionStart", SessionID: "s1", Source: "clear"}, "lead-1")
+	if !ok || got["source"] != "clear" {
+		t.Fatalf("SessionStart payload = %v, %v; want source clear", got, ok)
+	}
+	got, _ = sessionEvent(HookEvent{HookEventName: "SessionStart", SessionID: "s1"}, "lead-1")
+	if _, has := got["source"]; has {
+		t.Errorf("payload = %v, want no source when the hook has none", got)
+	}
+	// Only a start has a source.
+	got, _ = sessionEvent(HookEvent{HookEventName: "Stop", SessionID: "s1", Source: "clear"}, "lead-1")
+	if _, has := got["source"]; has {
+		t.Errorf("stop payload = %v, want no source", got)
+	}
+}
+
 func TestSessionEvent_NeedsSessionID(t *testing.T) {
 	if _, ok := sessionEvent(HookEvent{HookEventName: "Stop"}, "lead-1"); ok {
 		t.Error("an event without a session id must be ignored")

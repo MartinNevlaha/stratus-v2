@@ -45,6 +45,8 @@ type sessionEventInput struct {
 	Overrides []string `json:"overrides"`
 	// Effort is the effort level Claude Code reports for the main thread (effort.level).
 	Effort string `json:"effort"`
+	// Source is why a session_start happened: startup, resume, clear, compact or fork.
+	Source string `json:"source"`
 	// TranscriptPath is the session's transcript, read for its usage on stop and session_end.
 	TranscriptPath string `json:"transcript_path"`
 }
@@ -118,6 +120,7 @@ func (s *Server) handleSessionEvent(w http.ResponseWriter, r *http.Request) {
 	if in.Event == db.SessionEventStart {
 		s.attachCoordinatorSession(in)
 	}
+	s.followLead(in)
 	json200(w, map[string]any{"changed": changed})
 }
 

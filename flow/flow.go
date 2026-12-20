@@ -67,15 +67,19 @@ type CoordinatorInfo struct {
 // abandoned; Outcome is merged, pr, discarded, implemented, replaced, closed
 // or empty. Times are RFC3339 strings supplied by the caller.
 type Flow struct {
-	ID          string         `json:"id"`
-	Title       string         `json:"title"`
-	Reason      string         `json:"reason"`
-	Status      string         `json:"status"`
-	Outcome     string         `json:"outcome,omitempty"`
-	LeadSession string         `json:"lead_session"`
-	Sessions    []string       `json:"sessions"`
-	Steps       []Step         `json:"steps"`
-	History     []HistoryEntry `json:"history"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Reason      string `json:"reason"`
+	Status      string `json:"status"`
+	Outcome     string `json:"outcome,omitempty"`
+	LeadSession string `json:"lead_session"`
+	// LeadTerminal is the tab the lead (Vedenie) session runs in and LeadTranscript the
+	// transcript of its current session; both are empty until the lead's events name them.
+	LeadTerminal   string         `json:"lead_terminal,omitempty"`
+	LeadTranscript string         `json:"lead_transcript,omitempty"`
+	Sessions       []string       `json:"sessions"`
+	Steps          []Step         `json:"steps"`
+	History        []HistoryEntry `json:"history"`
 
 	DesignPath    string `json:"design_path,omitempty"`
 	DesignRel     string `json:"design_rel,omitempty"`
@@ -419,6 +423,20 @@ func (f *Flow) SetDifficulty(index int, d Difficulty, at string) error {
 func (f *Flow) RecordRaise(change, reason, at string) {
 	f.History = append(f.History, HistoryEntry{At: at, By: "vedenie", Change: change, Reason: reason})
 	f.UpdatedAt = at
+}
+
+// HandOverLead makes sessionID, a new session in the lead's tab, the lead of the flow: the
+// transcript is the new session's and the old session stays among the flow's sessions. The
+// plan approval is kept. It reports false, changing nothing, when sessionID already leads.
+func (f *Flow) HandOverLead(sessionID, transcript, at string) bool {
+	if f.LeadSession == sessionID {
+		return false
+	}
+	f.LeadSession = sessionID
+	f.LeadTranscript = transcript
+	f.History = append(f.History, HistoryEntry{At: at, By: "stratus", Change: "Vedenie pokračuje v novej relácii."})
+	f.UpdatedAt = at
+	return true
 }
 
 // SetCoordinator replaces the coordinator info with c. The nudge count belongs to the flow,

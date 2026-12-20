@@ -249,7 +249,8 @@ func TestPluginHooks_OmitWorkflowGuards(t *testing.T) {
 	}
 }
 
-// The session state (running, waiting, mode, StopFailure) is fed by the agent_activity hook.
+// The session state (running, waiting, mode, StopFailure) is fed by the agent_activity hook;
+// SessionStart is the exception, where session_start reports the session itself.
 func TestPluginHooks_FeedSessionState(t *testing.T) {
 	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
 	if err != nil {
@@ -265,7 +266,7 @@ func TestPluginHooks_FeedSessionState(t *testing.T) {
 	if err := json.Unmarshal(data, &file); err != nil {
 		t.Fatalf("parse plugin hooks.json: %v", err)
 	}
-	for _, event := range []string{"UserPromptSubmit", "Stop", "StopFailure", "SessionStart", "SessionEnd", "Notification", "PostToolUse", "PostToolUseFailure"} {
+	for _, event := range []string{"UserPromptSubmit", "Stop", "StopFailure", "SessionEnd", "Notification", "PostToolUse", "PostToolUseFailure"} {
 		found := false
 		for _, g := range file.Hooks[event] {
 			for _, h := range g.Hooks {
@@ -277,6 +278,35 @@ func TestPluginHooks_FeedSessionState(t *testing.T) {
 		if !found {
 			t.Errorf("%s has no entry running %q", event, "stratus hook agent_activity")
 		}
+	}
+}
+
+// SessionStart runs one process: session_start reports the session (agent_activity) before it
+// reads the flow, so no second hook races it and a session that takes over a flow after /clear
+// is already its lead when the flow line is read.
+func TestHooksJSON_SessionStartIsOneProcess(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	var commands []string
+	for _, g := range file.Hooks["SessionStart"] {
+		for _, h := range g.Hooks {
+			commands = append(commands, h.Command)
+		}
+	}
+	if len(commands) != 1 || commands[0] != "stratus hook session_start" {
+		t.Errorf("SessionStart commands = %v, want only %q", commands, "stratus hook session_start")
 	}
 }
 

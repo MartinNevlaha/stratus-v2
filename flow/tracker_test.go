@@ -1812,3 +1812,149 @@ func TestTrackerStart_PreFlowStepStartsWhenItsSkillRan(t *testing.T) {
 		t.Errorf("clarify started %s, want 2026-12-18T09:41:09Z when brainstorming ran", got)
 	}
 }
+
+func TestHandOverLead_MovesTheLeadAndKeepsTheApproval(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := coordinatedFlow(t, tr, "")
+	if _, err := tr.Approve(f.ID, "súhlasím"); err != nil {
+		t.Fatal(err)
+	}
+	before := storedFlow(t, s, f.ID)
+	n := notified.Load()
+
+	got, err := tr.HandOverLead(f.ID, "s2", "/t/s2.jsonl")
+	if err != nil {
+		t.Fatalf("HandOverLead: %v", err)
+	}
+	st := storedFlow(t, s, f.ID)
+	if got.LeadSession != "s2" || st.LeadSession != "s2" || st.LeadTranscript != "/t/s2.jsonl" {
+		t.Errorf("lead = %q, transcript = %q; want s2 and /t/s2.jsonl", st.LeadSession, st.LeadTranscript)
+	}
+	if !slicesContain(st.Sessions, "s1") || !slicesContain(st.Sessions, "s2") || !s.attached(f.ID, "s2") {
+		t.Errorf("sessions = %v (store attached s2: %v), want s1 and s2", st.Sessions, s.attached(f.ID, "s2"))
+	}
+	if st.Approval == nil || *st.Approval != *before.Approval {
+		t.Errorf("approval = %+v, want %+v kept", st.Approval, before.Approval)
+	}
+	if last := st.History[len(st.History)-1]; last.By != "stratus" || last.Change != "Vedenie pokračuje v novej relácii." {
+		t.Errorf("last history = %+v", last)
+	}
+	if running, err := tr.RunningForSession("s2"); err != nil || running == nil || running.ID != f.ID {
+		t.Errorf("RunningForSession(s2) = %+v, %v; want the flow", running, err)
+	}
+	if notified.Load() == n {
+		t.Error("the change was not announced")
+	}
+}
+
+func TestHandOverLead_SameSessionChangesNothing(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := mustStart(t, tr, "Rovnaká relácia", "s1", "plan", "implement")
+	if _, err := tr.HandOverLead(f.ID, "s2", "/t/s2.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	before := storedFlow(t, s, f.ID)
+	saves, n := s.saveCount(), notified.Load()
+
+	got, err := tr.HandOverLead(f.ID, "s2", "/t/other.jsonl")
+	if err != nil || got.LeadSession != "s2" {
+		t.Fatalf("HandOverLead again = %+v, %v", got, err)
+	}
+	st := storedFlow(t, s, f.ID)
+	if st.UpdatedAt != before.UpdatedAt || len(st.History) != len(before.History) || st.LeadTranscript != "/t/s2.jsonl" {
+		t.Errorf("second hand-over changed the flow: %+v -> %+v", before, st)
+	}
+	if s.saveCount() != saves || notified.Load() != n {
+		t.Errorf("saves %d -> %d, notified %d -> %d; want no change", saves, s.saveCount(), n, notified.Load())
+	}
+}
+
+func TestHandOverLead_EndedFlowIsAnError(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Skončený", "s1", "plan", "implement")
+	if _, err := tr.Close(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.HandOverLead(f.ID, "s2", ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("ended flow: err = %v, want ErrInvalid", err)
+	}
+	if _, err := tr.HandOverLead("nope", "s2", ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown flow: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestNoteLead_SavesOnlyOnChange(t *testing.T) {
+	tr, s, _, notified := newTestTracker(t)
+	f := mustStart(t, tr, "Záložka", "s1", "plan", "implement")
+	histLen := len(storedFlow(t, s, f.ID).History)
+
+	if _, err := tr.NoteLead(f.ID, "t1", "/t/s1.jsonl"); err != nil {
+		t.Fatalf("NoteLead: %v", err)
+	}
+	st := storedFlow(t, s, f.ID)
+	if st.LeadTerminal != "t1" || st.LeadTranscript != "/t/s1.jsonl" || len(st.History) != histLen {
+		t.Fatalf("flow = terminal %q, transcript %q, history %d; want t1, the path and no new history", st.LeadTerminal, st.LeadTranscript, len(st.History))
+	}
+	saves, n, updated := s.saveCount(), notified.Load(), st.UpdatedAt
+
+	if _, err := tr.NoteLead(f.ID, "t1", "/t/s1.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	if s.saveCount() != saves || notified.Load() != n || storedFlow(t, s, f.ID).UpdatedAt != updated {
+		t.Error("the same values saved again")
+	}
+	// Empty values keep what is stored.
+	if _, err := tr.NoteLead(f.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if st := storedFlow(t, s, f.ID); st.LeadTerminal != "t1" || st.LeadTranscript != "/t/s1.jsonl" || s.saveCount() != saves {
+		t.Errorf("empty values changed the flow: %+v", st)
+	}
+	// A new transcript replaces the old one.
+	if _, err := tr.NoteLead(f.ID, "", "/t/s1b.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	if st := storedFlow(t, s, f.ID); st.LeadTerminal != "t1" || st.LeadTranscript != "/t/s1b.jsonl" {
+		t.Errorf("flow = %+v, want the new transcript and the same tab", st)
+	}
+}
+
+func TestRunningLedFrom_FindsTheRunningFlowOfTheTab(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	old := mustStart(t, tr, "Starý", "s1", "plan", "implement")
+	if _, err := tr.NoteLead(old.ID, "t1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Close(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tr.RunningLedFrom("t1"); got != nil || err != nil {
+		t.Fatalf("ended flow counted: %+v, %v", got, err)
+	}
+	if got, err := tr.RunningLedFrom(""); got != nil || err != nil {
+		t.Fatalf("empty tab matched: %+v, %v", got, err)
+	}
+	a := mustStart(t, tr, "Prvý", "s2", "plan", "implement")
+	b := mustStart(t, tr, "Druhý", "s3", "plan", "implement")
+	for _, id := range []string{a.ID, b.ID} {
+		if _, err := tr.NoteLead(id, "t1", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := tr.RunningLedFrom("t1")
+	if err != nil || got == nil || got.ID != b.ID {
+		t.Fatalf("RunningLedFrom(t1) = %+v, %v; want the newest, %s", got, err, b.ID)
+	}
+	if got, err := tr.RunningLedFrom("t9"); got != nil || err != nil {
+		t.Errorf("other tab: %+v, %v; want nil", got, err)
+	}
+}
+
+func slicesContain(ss []string, s string) bool {
+	for _, x := range ss {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

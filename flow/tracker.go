@@ -247,6 +247,90 @@ func (t *Tracker) Approve(id, summary string) (*Flow, error) {
 	return f, nil
 }
 
+// NoteLead records the tab and the transcript of the flow's lead session. Only non-empty
+// values that differ from the stored ones are written; without a change nothing is saved or
+// announced, and the history gets no entry. An ended flow is an error.
+func (t *Tracker) NoteLead(flowID, terminalID, transcript string) (*Flow, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(flowID)
+	if err != nil {
+		return nil, fmt.Errorf("note lead: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, flowID)
+	}
+	changed := false
+	if terminalID != "" && f.LeadTerminal != terminalID {
+		f.LeadTerminal, changed = terminalID, true
+	}
+	if transcript != "" && f.LeadTranscript != transcript {
+		f.LeadTranscript, changed = transcript, true
+	}
+	if !changed {
+		return f, nil
+	}
+	if err := t.save(f, t.stamp()); err != nil {
+		return nil, fmt.Errorf("note lead: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// HandOverLead makes a new session in the lead's tab the lead of a running flow (see
+// Flow.HandOverLead): the session joins the flow and the plan approval stays. The same
+// session again changes nothing, so a repeated event is harmless.
+func (t *Tracker) HandOverLead(flowID, sessionID, transcript string) (*Flow, error) {
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: hand over lead: session id is required", ErrInvalid)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f, err := t.Get(flowID)
+	if err != nil {
+		return nil, fmt.Errorf("hand over lead: %w", err)
+	}
+	if f.Status != "running" {
+		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, flowID)
+	}
+	at := t.stamp()
+	if !f.HandOverLead(sessionID, transcript, at) {
+		return f, nil
+	}
+	if err := t.attach(f, sessionID); err != nil {
+		return nil, fmt.Errorf("hand over lead: %w", err)
+	}
+	if err := t.save(f, at); err != nil {
+		return nil, fmt.Errorf("hand over lead: %w", err)
+	}
+	t.publish(f, false)
+	return f, nil
+}
+
+// RunningLedFrom returns the running flow whose lead runs in the tab, the most recently
+// updated one when several do, or nil.
+func (t *Tracker) RunningLedFrom(terminalID string) (*Flow, error) {
+	if terminalID == "" {
+		return nil, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rows, err := t.store.ListFlows("running", maxRunningFlows)
+	if err != nil {
+		return nil, fmt.Errorf("running flow led from %s: %w", terminalID, err)
+	}
+	for _, r := range rows {
+		f, err := decodeRow(r)
+		if err != nil {
+			return nil, fmt.Errorf("running flow led from %s: %w", terminalID, err)
+		}
+		if f.LeadTerminal == terminalID {
+			return f, nil
+		}
+	}
+	return nil, nil
+}
+
 // SetCoordinator records the Koordinátor of a running flow (see Flow.SetCoordinator).
 func (t *Tracker) SetCoordinator(id string, c CoordinatorInfo) (*Flow, error) {
 	t.mu.Lock()

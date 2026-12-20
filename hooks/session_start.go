@@ -16,8 +16,11 @@ import (
 // agents and their model and effort) comes with the MCP server instructions; only when the
 // MCP server is disabled does the hook carry the role instruction, once per fresh context
 // (not on resume or fork, where the session already has it). Fail-open: an unreachable API
-// adds no flow line and blocks nothing.
+// adds no flow line and blocks nothing. The session is reported first (it is the one hook of
+// the event, so no second process races it), and only then is the flow read: a session that
+// takes over a flow after /clear is already the flow's lead when its line is read.
 func SessionStart(event HookEvent) Decision {
+	AgentActivity(event)
 	registerSession(event)
 	var parts []string
 	// Independent of the API: a disabled MCP server removes every mcp__stratus__* tool.

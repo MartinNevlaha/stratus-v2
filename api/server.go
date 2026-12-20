@@ -70,6 +70,10 @@ type Server struct {
 	roleLaunchesMu sync.Mutex
 	roleLaunches   []RoleLaunch
 
+	// leadMu keeps followLead one at a time: it reads who leads a flow and then writes, and the
+	// stop of an old session and the start of its successor may arrive together.
+	leadMu sync.Mutex
+
 	// usageReads are, by session id, when each session's transcript was last read for its usage.
 	usageReadsMu sync.Mutex
 	usageReads   map[string]usageReadState
