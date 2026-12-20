@@ -305,6 +305,17 @@ it('should offer the start again for a coordinator that was asked for and closed
   } finally { await cleanup() }
 })
 
+it('should show the warnings of a coordinator start', async () => {
+  const warning = 'Režim bez povolení nie je v tabuľke rolí povolený, Koordinátor beží v režime default.'
+  startCoordinator.mockResolvedValue({ terminal_id: 'coordinator-2', label: 'Koordinátor', warnings: [warning] })
+  const coordinator = { started_at: '2026-12-18T10:00:00Z' }
+  const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)
+  try {
+    buttonByText(target, 'Spustiť Koordinátora')!.click()
+    await vi.waitFor(() => expect(target.textContent).toContain(warning))
+  } finally { await cleanup() }
+})
+
 it('should show the failure and offer the start again when the coordinator did not start', async () => {
   const coordinator = { error: 'claude sa nenašiel na PATH ani v ~/.local/bin' }
   const { target, cleanup } = await render({ ...planned, approval, coordinator } as Flow)

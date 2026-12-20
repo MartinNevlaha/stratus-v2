@@ -290,3 +290,65 @@ it('should show the default mode for a global cell that sets none', async () => 
     expect(modeSelect(target, 'coordinator')!.value).toBe('auto')
   } finally { await cleanup() }
 })
+
+const bypassBox = (target: Element, key: string) => cellEl(target, key).querySelector<HTMLInputElement>('input.allow-bypass')
+
+it('should offer the bypass checkbox for Vedenie and Koordinátor only, unticked by default', async () => {
+  stubFetch(response())
+  const { target, cleanup } = await render()
+  try {
+    expect(target.querySelectorAll('input.allow-bypass')).toHaveLength(2)
+    expect(bypassBox(target, 'lead')!.checked).toBe(false)
+    expect(bypassBox(target, 'coordinator')!.checked).toBe(false)
+    expect(bypassBox(target, 'implement.hard')).toBeNull()
+    expect(cellEl(target, 'lead').textContent).toContain('Povoliť režim bez povolení')
+  } finally { await cleanup() }
+})
+
+it('should send allow_bypass when the checkbox is ticked', async () => {
+  const calls = stubFetch(response())
+  const { target, cleanup } = await render()
+  try {
+    const box = bypassBox(target, 'lead')!
+    box.checked = true
+    box.dispatchEvent(new Event('change', { bubbles: true }))
+    flushSync()
+    button(target, 'Uložiť')!.click()
+    await settle()
+    expect(calls.find(c => c.method === 'PUT')!.body).toEqual({
+      lead: { model: 'opus', effort: 'high', mode: 'default', allow_bypass: true },
+    })
+  } finally { await cleanup() }
+})
+
+it('should send no allow_bypass when the checkbox is unticked again', async () => {
+  const res = response()
+  res.global = { lead: { ...cell('opus', 'high'), mode: 'default', allow_bypass: true } }
+  const calls = stubFetch(res)
+  const { target, cleanup } = await render()
+  try {
+    const box = bypassBox(target, 'lead')!
+    expect(box.checked).toBe(true)
+    box.checked = false
+    box.dispatchEvent(new Event('change', { bubbles: true }))
+    flushSync()
+    button(target, 'Uložiť')!.click()
+    await settle()
+    expect(calls.find(c => c.method === 'PUT')!.body).toEqual({ lead: { model: 'opus', effort: 'high', mode: 'default' } })
+  } finally { await cleanup() }
+})
+
+it('should keep allow_bypass when the model of Vedenie changes', async () => {
+  const res = response()
+  res.global = { lead: { ...cell('opus', 'high'), mode: 'default', allow_bypass: true } }
+  const calls = stubFetch(res)
+  const { target, cleanup } = await render()
+  try {
+    choose(cellEl(target, 'lead').querySelector<HTMLSelectElement>('.model')!, 'sonnet')
+    button(target, 'Uložiť')!.click()
+    await settle()
+    expect(calls.find(c => c.method === 'PUT')!.body).toEqual({
+      lead: { model: 'sonnet', effort: 'high', mode: 'default', allow_bypass: true },
+    })
+  } finally { await cleanup() }
+})

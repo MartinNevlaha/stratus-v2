@@ -151,7 +151,12 @@ func (s *Server) handleStartFlowLead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	opts, warnings := s.leadOptions(claude, "", live)
+	opts, warnings, err := s.leadOptions(claude, "", live)
+	if err != nil {
+		log.Printf("start flow lead %s: %v", f.ID, err)
+		jsonErr(w, http.StatusInternalServerError, "start flow lead failed")
+		return
+	}
 	opts.Command = append(opts.Command, continuePrompt(f, s.projectRoot))
 	opts.FlowID = f.ID
 	id, err := s.createLeadTab(f, opts)

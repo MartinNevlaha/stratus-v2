@@ -246,6 +246,7 @@ func (m *Manager) CreateWith(id string, opts CreateOptions) (*Session, error) {
 		Model:          opts.Model,
 		Effort:         opts.Effort,
 		SessionName:    opts.SessionName,
+		NoBypass:       opts.NoBypass,
 		CreatedAt:      time.Now().UTC(),
 	}
 	if err := writeSidecar(sock, info); err != nil {

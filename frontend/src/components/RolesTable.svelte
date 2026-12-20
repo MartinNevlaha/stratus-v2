@@ -110,6 +110,11 @@
     setCell(role, undefined, { ...cellOf(role, undefined), mode })
   }
 
+  function setAllowBypass(role: string, allow: boolean) {
+    const { allow_bypass: _, ...rest } = cellOf(role, undefined)
+    setCell(role, undefined, allow ? { ...rest, allow_bypass: true } : rest)
+  }
+
   function sourceOf(key: string): string {
     return data?.sources[key] ?? 'default'
   }
@@ -145,6 +150,10 @@
       <select class="mode" aria-label={`${key} režim`} value={c.mode ?? ''} onchange={(e) => setMode(role, e.currentTarget.value)}>
         {#each modes as m (m)}<option value={m}>{MODE_LABELS[m]}</option>{/each}
       </select>
+      <label class="bypass">
+        <input type="checkbox" class="allow-bypass" checked={c.allow_bypass === true} onchange={(e) => setAllowBypass(role, e.currentTarget.checked)} />
+        Povoliť režim bez povolení
+      </label>
     {/if}
     {#if sourceOf(key) === 'project'}<span class="badge">projekt</span>{/if}
     {#if scope === 'global' && sourceOf(key) === 'project'}<div class="override">Projekt má vlastné nastavenie</div>{/if}
@@ -223,6 +232,7 @@
   .cell { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   select { background: #0d1117; border: 1px solid #30363d; border-radius: 4px; color: #c9d1d9; padding: 4px 6px; font-size: 0.8rem; }
   .badge { font-size: 0.7rem; color: #58a6ff; border: 1px solid #1f6feb; border-radius: 10px; padding: 0 6px; }
+  .bypass { display: inline-flex; gap: 4px; align-items: center; color: #8b949e; font-size: 0.75rem; }
   .override { flex-basis: 100%; color: #8b949e; font-size: 0.7rem; }
   .note { color: #8b949e; font-size: 0.75rem; }
   .scope { display: inline-flex; margin-bottom: 10px; }

@@ -175,7 +175,9 @@ func withoutEnv(env []string, name string) []string {
 }
 
 // Validate checks every cell of the table against the catalog and names the
-// first bad cell ("implement.hard", "lead", "coordinator") in the error.
+// first bad cell ("implement.hard", "lead", "coordinator") in the error. It runs on what the
+// user submits; loading a stored table does not call it, so an older file whose cell has the
+// bypass mode without allow_bypass still loads.
 func Validate(t Table, catalog []Model) error {
 	check := func(cell string, s Setting) error {
 		i := slices.IndexFunc(catalog, func(m Model) bool { return m.Alias == s.Model })
@@ -193,6 +195,9 @@ func Validate(t Table, catalog []Model) error {
 		}
 		if s.Mode != "" && !slices.Contains(Modes, s.Mode) {
 			return fmt.Errorf("%s: mode must be one of %s", cell, strings.Join(Modes, ", "))
+		}
+		if s.Mode == BypassMode && !s.AllowBypass {
+			return fmt.Errorf("%s: mode %s needs allow_bypass", cell, BypassMode)
 		}
 		return nil
 	}
@@ -218,6 +223,9 @@ func Validate(t Table, catalog []Model) error {
 			cell := row[flow.Difficulty(d)]
 			if cell.Mode != "" {
 				return fmt.Errorf("%s.%s: mode applies only to lead and coordinator", name, d)
+			}
+			if cell.AllowBypass {
+				return fmt.Errorf("%s.%s: allow_bypass is only for lead and coordinator", name, d)
 			}
 			if err := check(name+"."+d, cell); err != nil {
 				return err

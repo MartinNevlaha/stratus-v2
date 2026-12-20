@@ -138,7 +138,7 @@ export const listFlows = (status: 'running' | 'done' | 'abandoned' | 'all' = 'ru
   get<{ flows: Flow[] }>('/flows', { status, limit: String(limit) })
 export const closeFlow = (id: string) => post<Flow>(`/flows/${encodeURIComponent(id)}/close`)
 export const startCoordinator = (flowId: string) =>
-  post<{ terminal_id: string; label: string }>(`/flows/${encodeURIComponent(flowId)}/coordinator`)
+  post<{ terminal_id: string; label: string; warnings?: string[] }>(`/flows/${encodeURIComponent(flowId)}/coordinator`)
 export const resumeFlow = (flowId: string, force = false) =>
   post<{ terminal_id: string; label: string; warnings: string[] }>(`/flows/${encodeURIComponent(flowId)}/resume`, { force })
 export const getFlowLead = (flowId: string) => get<FlowLead>(`/flows/${encodeURIComponent(flowId)}/lead`)

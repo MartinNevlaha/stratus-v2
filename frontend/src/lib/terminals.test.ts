@@ -75,6 +75,22 @@ describe('shiftTabPresses', () => {
   it('should return null when the session is in dontAsk', () => {
     expect(shiftTabPresses('dontAsk', 'plan')).toBeNull()
   })
+
+  it('should skip bypass in the cycle when the terminal runs without it', () => {
+    expect(shiftTabPresses('default', 'auto', true)).toBe(3)
+    expect(shiftTabPresses('default', 'auto')).toBe(4)
+    expect(shiftTabPresses('auto', 'default', true)).toBe(1)
+    expect(shiftTabPresses('plan', 'default', true)).toBe(2)
+  })
+
+  it('should return null for bypass when the terminal runs without it', () => {
+    expect(shiftTabPresses('plan', 'bypassPermissions', true)).toBeNull()
+    expect(shiftTabPresses('plan', 'bypassPermissions')).toBe(1)
+  })
+
+  it('should return null when a terminal without bypass reports the bypass mode', () => {
+    expect(shiftTabPresses('bypassPermissions', 'plan', true)).toBeNull()
+  })
 })
 
 describe('modeSwitchLocked', () => {

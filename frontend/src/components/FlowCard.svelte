@@ -142,8 +142,9 @@
   async function handleStartCoordinator() {
     starting = true
     error = ''
+    resumeWarnings = []
     try {
-      await startCoordinator(flow.id)
+      resumeWarnings = (await startCoordinator(flow.id)).warnings ?? []
     } catch (e) {
       error = messageOf(e)
     } finally {

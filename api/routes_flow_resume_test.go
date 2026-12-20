@@ -281,29 +281,44 @@ func TestResumeFlow_WithoutForceDoesNotFork(t *testing.T) {
 
 func TestResumeFlow_KeepsTheStoredPermissionMode(t *testing.T) {
 	for _, tc := range []struct {
-		mode     string
-		wantFlag bool
-	}{{"auto", false}, {"bypassPermissions", true}} {
+		name        string
+		mode        string
+		allowBypass bool
+		wantMode    string // "" when the command carries no --permission-mode
+		wantWarning bool
+	}{
+		{"auto", "auto", false, "", false},
+		{"bypass allowed", "bypassPermissions", true, "bypassPermissions", false},
+		{"bypass not allowed", "bypassPermissions", false, "", true},
+	} {
 		s, fake, h := coordinatorTestServer(t)
-		table := roles.Table{Lead: &roles.Setting{Model: "opus", Effort: "high", Mode: tc.mode}}
+		table := roles.Table{Lead: &roles.Setting{Model: "opus", Effort: "high", Mode: tc.mode, AllowBypass: tc.allowBypass}}
 		if err := roles.SaveProject(filepath.Join(s.projectRoot, ".stratus.json"), table); err != nil {
 			t.Fatal(err)
 		}
 		id := startResumableFlow(t, h, resumeLeadSession)
 
-		if w := doFlow(h, "POST", "/api/flows/"+id+"/resume", ""); w.Code != http.StatusCreated {
-			t.Fatalf("mode %s: resume = %d %s", tc.mode, w.Code, w.Body.String())
+		w := doFlow(h, "POST", "/api/flows/"+id+"/resume", "")
+		if w.Code != http.StatusCreated {
+			t.Fatalf("%s: resume = %d %s", tc.name, w.Code, w.Body.String())
 		}
 		cmd := fake.created[0].Command
 		i := slices.Index(cmd, "--permission-mode")
 		switch {
-		case tc.wantFlag && (i < 0 || cmd[i+1] != tc.mode):
-			t.Errorf("mode %s: command = %v, want --permission-mode %s", tc.mode, cmd, tc.mode)
-		case !tc.wantFlag && i >= 0:
-			t.Errorf("mode %s: command = %v, want no --permission-mode", tc.mode, cmd)
+		case tc.wantMode != "" && (i < 0 || cmd[i+1] != tc.wantMode):
+			t.Errorf("%s: command = %v, want --permission-mode %s", tc.name, cmd, tc.wantMode)
+		case tc.wantMode == "" && i >= 0:
+			t.Errorf("%s: command = %v, want no --permission-mode", tc.name, cmd)
 		}
-		if !slices.Contains(cmd, "--allow-dangerously-skip-permissions") {
-			t.Errorf("mode %s: command = %v, want --allow-dangerously-skip-permissions kept", tc.mode, cmd)
+		if got := slices.Contains(cmd, "--allow-dangerously-skip-permissions"); got != tc.allowBypass {
+			t.Errorf("%s: command has --allow-dangerously-skip-permissions = %v, want %v: %v", tc.name, got, tc.allowBypass, cmd)
+		}
+		if got := fake.created[0].NoBypass; got == tc.allowBypass {
+			t.Errorf("%s: NoBypass = %v, want %v", tc.name, got, !tc.allowBypass)
+		}
+		warned := strings.Contains(w.Body.String(), "Vedenie beží v režime default.")
+		if warned != tc.wantWarning {
+			t.Errorf("%s: warning shown = %v, want %v (%s)", tc.name, warned, tc.wantWarning, w.Body.String())
 		}
 	}
 }

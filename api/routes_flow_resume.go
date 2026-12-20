@@ -99,7 +99,12 @@ func (s *Server) handleResumeFlow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	opts, warnings := s.leadOptions(claude, "", live)
+	opts, warnings, err := s.leadOptions(claude, "", live)
+	if err != nil {
+		log.Printf("resume flow %s: %v", f.ID, err)
+		jsonErr(w, http.StatusInternalServerError, "resume flow failed")
+		return
+	}
 	opts.Command = resumeCommand(opts.Command, opts.PermissionMode, f.LeadSession, body.Force)
 	opts.FlowID = f.ID
 	id, err := s.createLeadTab(f, opts)

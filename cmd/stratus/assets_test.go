@@ -326,3 +326,108 @@ func TestAssets_NoStaleNames(t *testing.T) {
 		}
 	}
 }
+
+// askRules returns permissions.ask of the settings, or nil.
+func askRules(settings map[string]any) []any {
+	perms, _ := settings["permissions"].(map[string]any)
+	ask, _ := perms["ask"].([]any)
+	return ask
+}
+
+func TestInit_AskGitPush_AddsTheRuleOnce(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existing := `{
+  "env": {"FOO": "bar"},
+  "model": "opus",
+  "permissions": {"allow": ["Bash(go test *)"], "ask": ["Bash(rm *)"], "defaultMode": "plan"}
+}
+`
+	path := filepath.Join(root, ".claude", "settings.json")
+	if err := os.WriteFile(path, []byte(existing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	initClaudeCode(root, map[string]string{})
+	for i := 0; i < 2; i++ {
+		if err := initAskGitPush(root); err != nil {
+			t.Fatalf("initAskGitPush #%d: %v", i+1, err)
+		}
+	}
+
+	settings := readSettings(t, root)
+	if got, want := askRules(settings), []any{"Bash(rm *)", "Bash(git push *)"}; !slices.Equal(got, want) {
+		t.Errorf("permissions.ask = %v, want %v", got, want)
+	}
+	perms := settings["permissions"].(map[string]any)
+	if allow, _ := perms["allow"].([]any); !slices.Equal(allow, []any{"Bash(go test *)"}) || perms["defaultMode"] != "plan" {
+		t.Errorf("permissions = %v, want allow and defaultMode kept", perms)
+	}
+	if settings["model"] != "opus" || settings["env"].(map[string]any)["FOO"] != "bar" || settings["statusLine"] == nil {
+		t.Errorf("settings = %v, want the other keys kept", settings)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), "\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(go test *)\"") {
+		t.Errorf("settings.json is not indented with two spaces:\n%s", data)
+	}
+}
+
+func TestInitAskGitPush_CreatesTheFile(t *testing.T) {
+	root := t.TempDir()
+	if err := initAskGitPush(root); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := askRules(readSettings(t, root)), []any{"Bash(git push *)"}; !slices.Equal(got, want) {
+		t.Errorf("permissions.ask = %v, want %v", got, want)
+	}
+}
+
+func TestInitAskGitPush_BadJSONLeavesTheFileUntouched(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, ".claude", "settings.json")
+	const broken = "{\"permissions\": {"
+	if err := os.WriteFile(path, []byte(broken), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := initAskGitPush(root)
+	if err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("initAskGitPush = %v, want an error naming %s", err, path)
+	}
+	if data, _ := os.ReadFile(path); string(data) != broken {
+		t.Errorf("settings.json = %q, want it untouched", data)
+	}
+}
+
+func TestInitAskGitPush_RefusesAnAskThatIsNotAList(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, ".claude", "settings.json")
+	const odd = `{"permissions":{"ask":"Bash(rm *)"}}`
+	if err := os.WriteFile(path, []byte(odd), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := initAskGitPush(root); err == nil {
+		t.Error("initAskGitPush accepted permissions.ask that is not a list")
+	}
+	if data, _ := os.ReadFile(path); string(data) != odd {
+		t.Errorf("settings.json = %q, want it untouched", data)
+	}
+}
+
+func TestInit_WithoutTheFlagWritesNoAskRule(t *testing.T) {
+	root := t.TempDir()
+	initClaudeCode(root, map[string]string{})
+	if ask := askRules(readSettings(t, root)); len(ask) != 0 {
+		t.Errorf("permissions.ask = %v, want none without --ask-git-push", ask)
+	}
+	if hasFlag([]string{"stratus", "init", "--force"}, "--ask-git-push") || !hasFlag([]string{"stratus", "init", "--ask-git-push"}, "--ask-git-push") {
+		t.Error("hasFlag does not tell --ask-git-push from its absence")
+	}
+}

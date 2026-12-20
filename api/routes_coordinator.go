@@ -88,8 +88,9 @@ func cutRunes(s string, n int) string {
 
 // coordinatorSetting is the coordinator's model, effort and mode from the roles table. A table
 // that cannot be read, an empty model or a mode Claude Code does not know falls back to the
-// default, so a hand-edited file never reaches the command line.
-func (s *Server) coordinatorSetting() roles.Setting {
+// default, so a hand-edited file never reaches the command line. A bypass mode the cell does not
+// allow becomes default, with a warning for the user.
+func (s *Server) coordinatorSetting() (roles.Setting, []string) {
 	def := *roles.Default().Coordinator
 	c := def
 	if table, err := s.effectiveRoles(); err != nil {
@@ -105,7 +106,19 @@ func (s *Server) coordinatorSetting() roles.Setting {
 		log.Printf("coordinator: unknown permission mode %q in the roles table; using %s", c.Mode, def.Mode)
 		c.Mode = def.Mode
 	}
-	return c
+	var warnings []string
+	if c.Mode == roles.BypassMode && !c.AllowBypass {
+		log.Printf("coordinator: the roles table sets the bypass mode without allow_bypass; using default")
+		c.Mode = "default"
+		warnings = append(warnings, "Režim bez povolení nie je v tabuľke rolí povolený, Koordinátor beží v režime default.")
+	}
+	return c, warnings
+}
+
+// startedCoordinator is a coordinator terminal that has started and the warnings to show the user.
+type startedCoordinator struct {
+	terminal.Info
+	Warnings []string
 }
 
 // leadSessionName is the Remote Control name of the flow's lead session: the name its lead
@@ -137,40 +150,40 @@ func (s *Server) leadSessionName(sessionID string) string {
 // startCoordinator opens the coordinator terminal of the approved flow f. The terminal runs
 // `stratus coordinator-run`, which prepares the flow's worktree and then starts claude as the
 // koordinator agent with the plan. One coordinator runs per flow.
-func (s *Server) startCoordinator(f *flow.Flow) (terminal.Info, error) {
+func (s *Server) startCoordinator(f *flow.Flow) (startedCoordinator, error) {
 	if s.terminals == nil {
-		return terminal.Info{}, errNoTerminals
+		return startedCoordinator{}, errNoTerminals
 	}
 	// One start at a time: the live check and the create must not interleave (two approvals
 	// would start two coordinators), and labels stay unique across lead and coordinator starts.
 	s.terminalsMu.Lock()
 	defer s.terminalsMu.Unlock()
 	if live, ok := s.terminals.LiveForFlow(f.ID); ok {
-		return terminal.Info{}, errCoordinatorRunning{label: live.Label}
+		return startedCoordinator{}, errCoordinatorRunning{label: live.Label}
 	}
 	if f.Status != "running" {
-		return terminal.Info{}, errFlowEnded
+		return startedCoordinator{}, errFlowEnded
 	}
 	if f.Approval == nil || f.Approval.Stale {
-		return terminal.Info{}, errNotApproved
+		return startedCoordinator{}, errNotApproved
 	}
 	plan := f.PlanPath
 	if plan == "" && f.PlanRel != "" {
 		plan = filepath.Join(s.projectRoot, f.PlanRel)
 	}
 	if plan == "" {
-		return terminal.Info{}, errNoPlan
+		return startedCoordinator{}, errNoPlan
 	}
 	claude, err := s.lookClaude()
 	if err != nil {
-		return terminal.Info{}, fmt.Errorf("start coordinator: %w: %v", errClaudeNotFound, err)
+		return startedCoordinator{}, fmt.Errorf("start coordinator: %w: %v", errClaudeNotFound, err)
 	}
 	exe, err := s.executable()
 	if err != nil {
-		return terminal.Info{}, fmt.Errorf("start coordinator: find the stratus binary: %w", err)
+		return startedCoordinator{}, fmt.Errorf("start coordinator: find the stratus binary: %w", err)
 	}
 
-	c := s.coordinatorSetting()
+	c, warnings := s.coordinatorSetting()
 	label := nextLabel(coordinatorLabel, liveOfKind(s.terminals.List(), terminal.KindCoordinator))
 	name := coordinatorName(f.Title)
 	// The lead's command line with the agent after the binary and the prompt at the end.
@@ -180,19 +193,22 @@ func (s *Server) startCoordinator(f *flow.Flow) (terminal.Info, error) {
 	env := append(s.sessionEnv("coordinator"), "STRATUS_FLOW_ID="+f.ID,
 		"CLAUDE_CODE_DISABLE_WORKFLOWS=1", "CLAUDE_CODE_DISABLE_FAST_MODE=1")
 	opts := terminal.CreateOptions{Kind: terminal.KindCoordinator, Label: label, PermissionMode: c.Mode,
-		Command: command, Unset: leadUnset(os.Environ()), Env: env, FlowID: f.ID, Model: c.Model, Effort: c.Effort}
+		Command: command, Unset: leadUnset(os.Environ()), Env: env, FlowID: f.ID, Model: c.Model, Effort: c.Effort,
+		NoBypass: !c.AllowBypass}
 	id := newTerminalID(opts.Kind)
 	if _, err := s.terminals.CreateWith(id, opts); err != nil {
-		return terminal.Info{}, fmt.Errorf("start coordinator: %w", err)
+		return startedCoordinator{}, fmt.Errorf("start coordinator: %w", err)
 	}
 	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
-	return terminal.Info{ID: id, Kind: opts.Kind, Label: label, PermissionMode: c.Mode, FlowID: f.ID, Model: c.Model, Effort: c.Effort}, nil
+	info := terminal.Info{ID: id, Kind: opts.Kind, Label: label, PermissionMode: c.Mode, FlowID: f.ID, Model: c.Model, Effort: c.Effort,
+		NoBypass: opts.NoBypass}
+	return startedCoordinator{Info: info, Warnings: warnings}, nil
 }
 
 // launchCoordinator starts the coordinator of f and records on the flow the start or why it
 // failed. A refusal (one runs already, the plan is not approved, the flow ended) records
 // nothing. It returns the flow as stored afterwards, the terminal and the start's error.
-func (s *Server) launchCoordinator(f *flow.Flow) (*flow.Flow, terminal.Info, error) {
+func (s *Server) launchCoordinator(f *flow.Flow) (*flow.Flow, startedCoordinator, error) {
 	info, err := s.startCoordinator(f)
 	var rec flow.CoordinatorInfo
 	var running errCoordinatorRunning
@@ -233,7 +249,11 @@ func (s *Server) handleStartCoordinator(w http.ResponseWriter, r *http.Request) 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]string{"terminal_id": info.ID, "label": info.Label})
+	warnings := info.Warnings
+	if warnings == nil {
+		warnings = []string{}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"terminal_id": info.ID, "label": info.Label, "warnings": warnings})
 }
 
 // handleCoordinatorReady records how `stratus coordinator-run` prepared the flow's worktree:

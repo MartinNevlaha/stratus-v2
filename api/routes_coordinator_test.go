@@ -19,6 +19,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/db"
 	"github.com/MartinNevlaha/stratus-v2/flow"
 	"github.com/MartinNevlaha/stratus-v2/orchestration"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 	"github.com/MartinNevlaha/stratus-v2/vexor"
 	"github.com/MartinNevlaha/stratus-v2/waits"
@@ -110,7 +111,7 @@ func TestApprove_StartsCoordinator(t *testing.T) {
 		". Keď Realizácia skončí, pošli výsledok relácii Vedenia tohto projektu; nájdeš ju cez ListAgents."
 	want := []string{"/opt/stratus/stratus", "coordinator-run", "--flow", f.ID, "--",
 		"/fake/claude", "--agent", "koordinator", "--model", "opus", "--effort", "medium", "--permission-mode", "auto",
-		"--allow-dangerously-skip-permissions", "--remote-control", name, "--name", name, prompt}
+		"--remote-control", name, "--name", name, prompt}
 	if !reflect.DeepEqual(opts.Command, want) {
 		t.Errorf("command =\n%q\nwant\n%q", opts.Command, want)
 	}
@@ -1117,5 +1118,60 @@ func TestRecordVerify_KeepsTheTailAndCounts(t *testing.T) {
 	}
 	if lastHistory(got) != "Overenie zlyhalo (2/3)." {
 		t.Errorf("last history = %q", lastHistory(got))
+	}
+}
+
+// saveCoordinatorCell stores the coordinator cell in the project's .stratus.json.
+func saveCoordinatorCell(t *testing.T, root string, c roles.Setting) {
+	t.Helper()
+	if err := roles.SaveProject(filepath.Join(root, ".stratus.json"), roles.Table{Coordinator: &c}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLaunchCoordinator_BypassFlagFollowsTheCell(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		s, fake, h := coordinatorTestServer(t)
+		saveCoordinatorCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "medium", Mode: "auto", AllowBypass: allow})
+		f := startFlowWithPlan(t, h)
+		approve(t, h, f.ID)
+
+		o := fake.created[0]
+		if got := slices.Contains(o.Command, "--allow-dangerously-skip-permissions"); got != allow {
+			t.Errorf("allow_bypass %v: command has the allow flag = %v: %q", allow, got, o.Command)
+		}
+		if o.NoBypass == allow {
+			t.Errorf("allow_bypass %v: NoBypass = %v, want %v", allow, o.NoBypass, !allow)
+		}
+	}
+}
+
+func TestLaunchCoordinator_BypassModeWithoutAllowStartsInDefault(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	saveCoordinatorCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "medium", Mode: "bypassPermissions"})
+	f := startFlowWithPlan(t, h)
+	approve(t, h, f.ID)
+	fake.infos = nil // the approval started one; the manual start below starts another
+
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/coordinator", "")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start = %d %s", w.Code, w.Body.String())
+	}
+	var out struct {
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := "Režim bez povolení nie je v tabuľke rolí povolený, Koordinátor beží v režime default."
+	if !slices.Contains(out.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", out.Warnings, want)
+	}
+	for i, o := range fake.created {
+		cmd := o.Command
+		if j := slices.Index(cmd, "--permission-mode"); j < 0 || cmd[j+1] != "default" || o.PermissionMode != "default" ||
+			slices.Contains(cmd, "--allow-dangerously-skip-permissions") || !o.NoBypass {
+			t.Errorf("start %d: mode %q, command %q, NoBypass %v, want default without the allow flag", i, o.PermissionMode, cmd, o.NoBypass)
+		}
 	}
 }

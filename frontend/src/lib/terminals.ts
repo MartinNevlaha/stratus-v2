@@ -3,6 +3,9 @@ export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypa
 // Order of the Shift+Tab cycle in Claude Code.
 export const MODE_CYCLE: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'auto']
 
+// The cycle of a session launched without --allow-dangerously-skip-permissions: bypass is not in it.
+export const MODE_CYCLE_NO_BYPASS: PermissionMode[] = MODE_CYCLE.filter((m) => m !== 'bypassPermissions')
+
 export const MODE_LABELS: Record<string, string> = {
   default: 'predvolený',
   acceptEdits: 'prijímať úpravy',
@@ -36,6 +39,9 @@ export interface TerminalInfo {
   permission_mode: string
   created_at: string
   flow_id?: string
+  // True for a session launched without the bypass switch; absent on a terminal of an older
+  // server, which counts as launched with it.
+  no_bypass?: boolean
   session: SessionInfo | null
 }
 
@@ -56,11 +62,13 @@ export function modeLabel(mode: string): string {
 export const SHIFT_TAB = '\x1b[Z'
 
 // Shift+Tab presses from one mode to another, or null when the session's mode is outside the cycle.
-export function shiftTabPresses(from: string, to: PermissionMode): number | null {
-  const a = MODE_CYCLE.indexOf(normalizeMode(from) as PermissionMode)
-  const b = MODE_CYCLE.indexOf(to)
+// A session launched without bypass (noBypass) cycles through the other four modes only.
+export function shiftTabPresses(from: string, to: PermissionMode, noBypass = false): number | null {
+  const cycle = noBypass ? MODE_CYCLE_NO_BYPASS : MODE_CYCLE
+  const a = cycle.indexOf(normalizeMode(from) as PermissionMode)
+  const b = cycle.indexOf(to)
   if (a < 0 || b < 0) return null
-  return (b - a + MODE_CYCLE.length) % MODE_CYCLE.length
+  return (b - a + cycle.length) % cycle.length
 }
 
 // A session waiting on a question or permission prompt must not receive keys; idle_prompt is only the empty input.

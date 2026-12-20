@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
-	"github.com/MartinNevlaha/stratus-v2/terminal"
 )
 
 // maxFlowBody caps the body of the flow routes; observations carry file paths and a
@@ -229,7 +228,7 @@ func (s *Server) handleApproveFlow(w http.ResponseWriter, r *http.Request) {
 	}
 	var out coordinatorOutcome
 	if in.Coordinator {
-		var info terminal.Info
+		var info startedCoordinator
 		f, info, err = s.launchCoordinator(f)
 		out = coordinatorOutcome{Requested: true, Started: err == nil, Label: info.Label}
 		var running errCoordinatorRunning

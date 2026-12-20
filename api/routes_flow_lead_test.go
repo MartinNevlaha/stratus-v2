@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/MartinNevlaha/stratus-v2/flow"
+	"github.com/MartinNevlaha/stratus-v2/roles"
 	"github.com/MartinNevlaha/stratus-v2/terminal"
 )
 
@@ -577,5 +578,23 @@ func TestStartFlowLead_SessionStartingAtOnceTakesTheFlowOver(t *testing.T) {
 	}
 	if got := leadFlow(t, s, f.ID).LeadSession; got != "s9" {
 		t.Errorf("lead_session = %q, want the new session s9", got)
+	}
+}
+
+func TestStartFlowLead_StoredBypassWithoutAllowStartsInDefault(t *testing.T) {
+	s, fake, h := coordinatorTestServer(t)
+	saveLeadCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "high", Mode: "bypassPermissions"})
+	f := planFlow(t, s, h, true)
+
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/lead", "")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start lead = %d %s", w.Code, w.Body.String())
+	}
+	cmd := fake.created[0].Command
+	if i := slices.Index(cmd, "--permission-mode"); i < 0 || cmd[i+1] != "default" || slices.Contains(cmd, "--allow-dangerously-skip-permissions") {
+		t.Errorf("command = %v, want --permission-mode default without the allow flag", cmd)
+	}
+	if !strings.Contains(w.Body.String(), "Vedenie beží v režime default.") {
+		t.Errorf("body = %s, want the fallback warning", w.Body.String())
 	}
 }

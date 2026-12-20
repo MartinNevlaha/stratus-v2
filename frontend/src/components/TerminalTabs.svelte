@@ -165,7 +165,7 @@
     }
     // Keys already sent and not yet confirmed count as the mode the terminal is in.
     const from = pending[t.id]?.expected ?? currentMode(t)
-    const presses = shiftTabPresses(from, target)
+    const presses = shiftTabPresses(from, target, t.no_bypass === true)
     if (presses === null) {
       error = 'Tento režim sa nedá prepnúť klávesou.'
       return

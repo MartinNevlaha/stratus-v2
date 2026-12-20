@@ -304,3 +304,32 @@ func TestRolesGet_UnknownCatalogValue400(t *testing.T) {
 		t.Errorf("code = %d body = %s, want 400 naming the allowed value", w.Code, w.Body.String())
 	}
 }
+
+func TestRolesPut_BypassModeNeedsAllowBypass(t *testing.T) {
+	s, _ := newRolesServer(t)
+	w := doRoles(s, http.MethodPut, "?scope=project", `{"lead":{"model":"opus","effort":"low","mode":"bypassPermissions"}}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "lead: mode bypassPermissions needs allow_bypass") {
+		t.Errorf("PUT = %d %s, want 400 naming the missing allow_bypass", w.Code, w.Body.String())
+	}
+	w = doRoles(s, http.MethodPut, "?scope=project", `{"agents":{"review":{"hard":{"model":"opus","effort":"low","allow_bypass":true}}}}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "review.hard: allow_bypass is only for lead and coordinator") {
+		t.Errorf("allow_bypass on a role cell = %d %s, want 400", w.Code, w.Body.String())
+	}
+	w = doRoles(s, http.MethodPut, "?scope=project", `{"lead":{"model":"opus","effort":"low","mode":"bypassPermissions","allow_bypass":true}}`)
+	if out := decodeRoles(t, w); out.Table.Lead.Mode != "bypassPermissions" || !out.Table.Lead.AllowBypass {
+		t.Errorf("saved lead = %+v, want the bypass mode with allow_bypass", out.Table.Lead)
+	}
+}
+
+// A table stored before allow_bypass existed still loads and is served; only a PUT is refused.
+func TestRolesGet_StoredBypassModeWithoutAllowStillLoads(t *testing.T) {
+	s, root := newRolesServer(t)
+	stored := `{"roles":{"lead":{"model":"opus","effort":"high","mode":"bypassPermissions"}}}`
+	if err := os.WriteFile(filepath.Join(root, ".stratus.json"), []byte(stored), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := decodeRoles(t, doRoles(s, http.MethodGet, "", ""))
+	if out.Table.Lead.Mode != "bypassPermissions" || out.Table.Lead.AllowBypass {
+		t.Errorf("lead = %+v, want the stored cell as it is", out.Table.Lead)
+	}
+}

@@ -32,6 +32,9 @@
     { mode: 'bypassPermissions', description: 'Nepýta sa vôbec (--dangerously-skip-permissions).' },
   ]
 
+  // A terminal launched without the bypass switch cannot reach that mode with Shift+Tab.
+  const options = $derived(terminal.no_bypass ? OPTIONS.filter((o) => o.mode !== 'bypassPermissions') : OPTIONS)
+
   let open = $state(false)
   let badgeEl: HTMLButtonElement | undefined = $state()
   let menuEl: HTMLFieldSetElement | undefined = $state()
@@ -104,7 +107,7 @@
     <legend class="visually-hidden">Režim relácie</legend>
     <div class="heading">Režim relácie</div>
     <div class="terminal-label">{terminal.label}</div>
-    {#each OPTIONS as o (o.mode)}
+    {#each options as o (o.mode)}
       <!-- Buttons, not radios: arrow keys must never commit a mode, only an explicit click or Enter does. -->
       <button
         type="button"

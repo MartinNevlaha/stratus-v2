@@ -1,6 +1,7 @@
 package roles
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -302,5 +303,55 @@ func TestEffective_ModeLayered(t *testing.T) {
 	eff, _ = Effective(Table{}, Table{Lead: &Setting{Model: "opus"}})
 	if eff.Lead.Mode != "default" {
 		t.Errorf("lead mode = %q, want the default when no layer sets one", eff.Lead.Mode)
+	}
+}
+
+func TestDefault_HasNoBypass(t *testing.T) {
+	got := Default()
+	if got.Lead.AllowBypass || got.Coordinator.AllowBypass {
+		t.Errorf("allow_bypass = lead %v, coordinator %v, want off", got.Lead.AllowBypass, got.Coordinator.AllowBypass)
+	}
+}
+
+func TestEffective_AllowBypassComesFromTheWinningCell(t *testing.T) {
+	global := Table{Lead: &Setting{Model: "sonnet", Effort: "low", AllowBypass: true}}
+	project := Table{Lead: &Setting{Model: "opus", Effort: "high"}}
+	eff, _ := Effective(global, project)
+	if eff.Lead.Model != "opus" || eff.Lead.AllowBypass {
+		t.Errorf("lead = %+v, want the project cell without allow_bypass", eff.Lead)
+	}
+	eff, _ = Effective(global, Table{})
+	if !eff.Lead.AllowBypass {
+		t.Errorf("lead = %+v, want the global cell's allow_bypass", eff.Lead)
+	}
+}
+
+func TestSetting_AllowBypassIsOmittedWhenOff(t *testing.T) {
+	off, err := json.Marshal(Setting{Model: "opus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := json.Marshal(Setting{Model: "opus", AllowBypass: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(off), "allow_bypass") || !strings.Contains(string(on), `"allow_bypass":true`) {
+		t.Errorf("off = %s, on = %s", off, on)
+	}
+}
+
+// A stored table that predates allow_bypass keeps loading: only Validate, which the PUT
+// endpoint runs, refuses it.
+func TestLoadGlobal_BypassModeWithoutAllowStillLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "roles.json")
+	if err := os.WriteFile(path, []byte(`{"lead":{"model":"opus","effort":"high","mode":"bypassPermissions"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadGlobal(path)
+	if err != nil {
+		t.Fatalf("LoadGlobal: %v", err)
+	}
+	if got.Lead == nil || got.Lead.Mode != "bypassPermissions" || got.Lead.AllowBypass {
+		t.Errorf("lead = %+v", got.Lead)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -116,7 +117,8 @@ Commands:
   mcp-serve   Start MCP stdio server
   hook <name> Run a Claude Code hook handler
   init        Initialize stratus in the current project
-              Flags: --force (re-run), --target [claude-code|codex]
+              Flags: --force (re-run), --target [claude-code|codex],
+              --ask-git-push (ask before every git push in this project)
   update      Update stratus binary and refresh project files
   refresh     Refresh agents, skills, and rules from the current binary
               Flags: --target [claude-code|codex]
@@ -658,8 +660,12 @@ func cmdInit() {
 	wd, _ := os.Getwd()
 	cfgPath := filepath.Join(wd, ".stratus.json")
 
+	askPush := hasFlag(os.Args[2:], "--ask-git-push")
 	if _, err := os.Stat(cfgPath); err == nil && !force {
 		fmt.Println("stratus already initialized (.stratus.json exists) — use --force to re-run")
+		if askPush {
+			askGitPush(wd) // the rule does not need the rest of init
+		}
 		return
 	}
 
@@ -684,6 +690,9 @@ func cmdInit() {
 
 	allHashes := make(map[string]string)
 	initClaudeCode(wd, allHashes)
+	if askPush {
+		askGitPush(wd)
+	}
 
 	// Record sync state so future refreshes can detect user customizations.
 	if err := saveSyncState(cfgPath, func(cfg *config.Config) {
@@ -715,6 +724,72 @@ func cmdInit() {
 		fmt.Println()
 		fmt.Println(note)
 	}
+}
+
+// hasFlag reports whether args holds the flag name.
+func hasFlag(args []string, name string) bool {
+	return slices.Contains(args, name)
+}
+
+// askGitPushRule is the permission rule that makes Claude Code ask before every git push.
+const askGitPushRule = "Bash(git push *)"
+
+// askGitPush adds the git push rule to the project's settings and tells the user how it went.
+func askGitPush(wd string) {
+	if err := initAskGitPush(wd); err != nil {
+		log.Printf("warning: could not add the git push rule: %v", err)
+		return
+	}
+	fmt.Printf("Claude Code will ask before git push (%s in permissions.ask of .claude/settings.json).\n", askGitPushRule)
+}
+
+// initAskGitPush adds "Bash(git push *)" to permissions.ask of <wd>/.claude/settings.json, once,
+// creating the file when it is missing. Every other key is kept (the file is written back with
+// sorted keys and two-space indentation). A file that is not a JSON object, or has a
+// permissions or ask of another shape, is left untouched and reported.
+func initAskGitPush(wd string) error {
+	path := filepath.Join(wd, ".claude", "settings.json")
+	settings := map[string]any{}
+	switch data, err := os.ReadFile(path); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("read %s: %w", path, err)
+	default:
+		if err := json.Unmarshal(data, &settings); err != nil {
+			return fmt.Errorf("parse %s: %w", path, err)
+		}
+		if settings == nil { // the file holds null
+			return fmt.Errorf("parse %s: it is not a JSON object", path)
+		}
+	}
+	perms := map[string]any{}
+	if raw, ok := settings["permissions"]; ok {
+		if perms, ok = raw.(map[string]any); !ok {
+			return fmt.Errorf("%s: permissions is not an object", path)
+		}
+	}
+	var ask []any
+	if raw, ok := perms["ask"]; ok {
+		if ask, ok = raw.([]any); !ok {
+			return fmt.Errorf("%s: permissions.ask is not a list", path)
+		}
+	}
+	if slices.Contains(ask, any(askGitPushRule)) {
+		return nil
+	}
+	perms["ask"] = append(ask, askGitPushRule)
+	settings["permissions"] = perms
+	out, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", path, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create directory of %s: %w", path, err)
+	}
+	if err := os.WriteFile(path, append(out, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
 }
 
 // initClaudeCode writes all Claude Code integration files: .mcp.json,

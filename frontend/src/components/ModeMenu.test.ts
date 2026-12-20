@@ -102,3 +102,28 @@ it('should mark the current mode as pressed', async () => {
     await unmount(app)
   }
 })
+
+it('should hide the bypass option when the terminal runs without it', async () => {
+  const { target, app } = render({ ...lead(), no_bypass: true })
+  try {
+    badge(target).click()
+    await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
+    const names = [...target.querySelectorAll('fieldset button')].map((b) => b.textContent ?? '')
+    expect(names).toHaveLength(4)
+    expect(names.some((n) => n.includes('bez povolení'))).toBe(false)
+  } finally {
+    await unmount(app)
+  }
+})
+
+it('should offer the bypass option when the terminal has no no_bypass field', async () => {
+  const { target, app } = render(lead())
+  try {
+    badge(target).click()
+    await vi.waitFor(() => expect(target.querySelector('fieldset')).not.toBeNull())
+    expect(optionButton(target, 'bez povolení')).toBeTruthy()
+    expect(target.querySelectorAll('fieldset button')).toHaveLength(5)
+  } finally {
+    await unmount(app)
+  }
+})
