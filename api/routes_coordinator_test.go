@@ -416,6 +416,35 @@ func TestStartCoordinator_NamesTheLeadSession(t *testing.T) {
 	}
 }
 
+// leadSessionOnTerminal stores a session that ran in the lead terminal and returns its id.
+func leadSessionOnTerminal(t *testing.T, s *Server, terminalID string) string {
+	t.Helper()
+	if _, _, err := s.db.ApplySessionEvent(db.SessionEvent{Event: db.SessionEventStart, SessionID: "s1", TerminalID: terminalID}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return "s1"
+}
+
+func TestLeadSessionName_UsesTheStoredName(t *testing.T) {
+	s, fake, _ := coordinatorTestServer(t)
+	fake.infos = append(fake.infos, terminal.Info{ID: "lead-1", Kind: terminal.KindLead, Label: "Vedenie",
+		SessionName: "Vedenie · shop · 20.12. 14:05"})
+	id := leadSessionOnTerminal(t, s, "lead-1")
+	if got, want := s.leadSessionName(id), "Vedenie · shop · 20.12. 14:05"; got != want {
+		t.Errorf("leadSessionName = %q, want %q", got, want)
+	}
+}
+
+func TestLeadSessionName_FallsBackForTerminalsWithoutAName(t *testing.T) {
+	s, fake, _ := coordinatorTestServer(t)
+	s.projectRoot = "/p/shop"
+	fake.infos = append(fake.infos, terminal.Info{ID: "lead-1", Kind: terminal.KindLead, Label: "Vedenie"})
+	id := leadSessionOnTerminal(t, s, "lead-1")
+	if got, want := s.leadSessionName(id), "Vedenie · shop"; got != want {
+		t.Errorf("leadSessionName = %q, want %q", got, want)
+	}
+}
+
 func TestStartCoordinator_PlanPathFromRel(t *testing.T) {
 	s, fake, h := coordinatorTestServer(t)
 	f := startFlowWithPlan(t, h)

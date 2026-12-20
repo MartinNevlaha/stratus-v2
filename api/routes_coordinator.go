@@ -107,8 +107,9 @@ func (s *Server) coordinatorSetting() roles.Setting {
 	return c
 }
 
-// leadSessionName is the Remote Control name of the flow's lead session: the label of its lead
-// terminal and the project folder. It is "" when the session or its terminal is not known.
+// leadSessionName is the Remote Control name of the flow's lead session: the name its lead
+// terminal was launched with. A terminal of an older server has none stored; its name is then the
+// label and the project folder. It is "" when the session or its terminal is not known.
 func (s *Server) leadSessionName(sessionID string) string {
 	if sessionID == "" {
 		return ""
@@ -123,7 +124,10 @@ func (s *Server) leadSessionName(sessionID string) string {
 	}
 	for _, in := range s.terminals.List() {
 		if in.ID == se.TerminalID && in.Kind == terminal.KindLead {
-			return s.leadName(in.Label)
+			if in.SessionName != "" {
+				return in.SessionName
+			}
+			return in.Label + " · " + filepath.Base(s.projectRoot)
 		}
 	}
 	return ""

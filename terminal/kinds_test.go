@@ -406,6 +406,28 @@ func TestSidecar_KeepsFlowID(t *testing.T) {
 	}
 }
 
+func TestSidecar_KeepsSessionName(t *testing.T) {
+	m1 := newTestManager(t)
+	const name = "Vedenie · shop · 20.12. 14:05"
+	// CreateWith builds the Info from the options and writes the sidecar.
+	if _, err := m1.CreateWith("lead-1", CreateOptions{Kind: KindLead, Label: "Vedenie", SessionName: name}); err != nil {
+		t.Fatal(err)
+	}
+	if list := m1.List(); len(list) != 1 || list[0].SessionName != name {
+		t.Fatalf("List() = %+v, want SessionName %q", list, name)
+	}
+	m1.Disconnect()
+
+	m2, err := NewManager(m1.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Disconnect()
+	if list := m2.List(); len(list) != 1 || list[0].SessionName != name {
+		t.Fatalf("after the restart List() = %+v, want SessionName %q", list, name)
+	}
+}
+
 func TestLiveForFlow(t *testing.T) {
 	m := newTestManager(t)
 	if _, ok := m.LiveForFlow("flow-7"); ok {

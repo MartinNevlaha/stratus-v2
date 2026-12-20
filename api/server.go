@@ -55,6 +55,7 @@ type Server struct {
 	lookClaude  func() (string, error) // finds the claude binary for a lead terminal
 	executable  func() (string, error) // the stratus binary a coordinator terminal runs
 	projectRoot string
+	now         func() time.Time // the current time; nil means time.Now (a test seam)
 
 	// rolesCatalog reads the model catalog; nil means asking claude. modelCatalog keeps a
 	// successful answer for an hour and a failed one for a minute.

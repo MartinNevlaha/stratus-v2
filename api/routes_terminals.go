@@ -198,9 +198,18 @@ func (s *Server) leadLaunch() (unset, warnings []string) {
 	return leadUnset(env), remoteControlWarnings(env, home, s.projectRoot)
 }
 
-// leadName is the Remote Control and session name of the lead in the terminal with the label.
-func (s *Server) leadName(label string) string {
-	return label + " · " + filepath.Base(s.projectRoot)
+// leadName is the Remote Control and session name of a lead started at the time: its label, the
+// project folder and the start time, so that no two Vedenie sessions of a project share a name.
+func (s *Server) leadName(label string, at time.Time) string {
+	return label + " · " + filepath.Base(s.projectRoot) + " · " + at.Format("02.01. 15:04")
+}
+
+// clock is the current time; tests replace it through Server.now.
+func (s *Server) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // sessionEnv is the environment that tells a lead or coordinator session its role and how to
@@ -261,7 +270,7 @@ func (s *Server) handleListTerminals(w http.ResponseWriter, r *http.Request) {
 // so that the label stays unique until the terminal is created.
 func (s *Server) leadOptions(claude, mode string, live []terminal.Info) (terminal.CreateOptions, []string) {
 	label := nextLabel(leadLabel, liveOfKind(live, terminal.KindLead))
-	rcName := s.leadName(label)
+	rcName := s.leadName(label, s.clock())
 	unset, warnings := s.leadLaunch()
 	lead := *roles.Default().Lead
 	if table, err := s.effectiveRoles(); err != nil {
@@ -275,7 +284,7 @@ func (s *Server) leadOptions(claude, mode string, live []terminal.Info) (termina
 	}
 	return terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: mode,
 		Command: leadCommand(claude, rcName, mode, lead), Unset: unset, Env: s.sessionEnv("lead"),
-		Model: lead.Model, Effort: lead.Effort}, warnings
+		Model: lead.Model, Effort: lead.Effort, SessionName: rcName}, warnings
 }
 
 // handleCreateTerminal starts a lead (Vedenie) or a shell terminal.
@@ -357,7 +366,7 @@ func (s *Server) handleTerminalPreflight(w http.ResponseWriter, r *http.Request)
 		warnings = []string{}
 	}
 	label := nextLabel(leadLabel, liveOfKind(s.terminals.List(), terminal.KindLead))
-	json200(w, map[string]any{"warnings": warnings, "next_lead_name": s.leadName(label)})
+	json200(w, map[string]any{"warnings": warnings, "next_lead_name": s.leadName(label, s.clock())})
 }
 
 // onTerminalExit ends the sessions of a terminal that has gone, forgets it as a flow's

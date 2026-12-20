@@ -34,6 +34,7 @@ type CreateOptions struct {
 	FlowID         string   // the flow a coordinator runs, or the flow a resumed lead was opened for
 	Model          string   // the model a lead or coordinator was launched with
 	Effort         string   // the effort a lead or coordinator was launched with; "" when none was asked for
+	SessionName    string   // the Remote Control and session name a lead was launched with; "" when it has none
 }
 
 // Info describes a live terminal.
@@ -45,6 +46,7 @@ type Info struct {
 	FlowID         string    `json:"flow_id,omitempty"`
 	Model          string    `json:"model,omitempty"`
 	Effort         string    `json:"effort,omitempty"`
+	SessionName    string    `json:"session_name,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
@@ -57,6 +59,7 @@ type sidecar struct {
 	FlowID         string    `json:"flow_id,omitempty"`
 	Model          string    `json:"model,omitempty"`
 	Effort         string    `json:"effort,omitempty"`
+	SessionName    string    `json:"session_name,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
@@ -64,7 +67,7 @@ type sidecar struct {
 // by the user.
 func writeSidecar(sock string, info Info) error {
 	data, err := json.Marshal(sidecar{Kind: info.Kind, Label: info.Label, PermissionMode: info.PermissionMode, FlowID: info.FlowID,
-		Model: info.Model, Effort: info.Effort, CreatedAt: info.CreatedAt})
+		Model: info.Model, Effort: info.Effort, SessionName: info.SessionName, CreatedAt: info.CreatedAt})
 	if err != nil {
 		return fmt.Errorf("encode terminal sidecar: %w", err)
 	}
@@ -83,7 +86,7 @@ func readInfo(sock, id string) Info {
 		var sc sidecar
 		if err = json.Unmarshal(data, &sc); err == nil {
 			return Info{ID: id, Kind: sc.Kind, Label: sc.Label, PermissionMode: sc.PermissionMode, FlowID: sc.FlowID,
-				Model: sc.Model, Effort: sc.Effort, CreatedAt: sc.CreatedAt}
+				Model: sc.Model, Effort: sc.Effort, SessionName: sc.SessionName, CreatedAt: sc.CreatedAt}
 		}
 	}
 	if !errors.Is(err, os.ErrNotExist) {

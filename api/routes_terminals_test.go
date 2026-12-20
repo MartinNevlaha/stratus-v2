@@ -72,6 +72,7 @@ func newTerminalsServer(t *testing.T, root string) (*Server, *fakeTerminals) {
 	s := &Server{
 		db: setupTestDB(t), hub: NewHub(), terminals: fake, projectRoot: root, cfg: &cfg,
 		lookClaude: func() (string, error) { return "/fake/claude", nil },
+		now:        func() time.Time { return time.Date(2026, 12, 20, 14, 5, 0, 0, time.Local) },
 	}
 	return s, fake
 }
@@ -107,9 +108,9 @@ func drainHub(ch chan Message) []Message {
 }
 
 func TestLeadCommand_VedenieModelEffortModeAndRemoteControl(t *testing.T) {
-	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop", "plan", roles.Setting{Model: "opus", Effort: "high"})
+	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop · 20.12. 14:05", "plan", roles.Setting{Model: "opus", Effort: "high"})
 	want := []string{"/u/.local/bin/claude", "--model", "opus", "--effort", "high", "--permission-mode", "plan",
-		"--allow-dangerously-skip-permissions", "--remote-control", "Vedenie · shop", "--name", "Vedenie · shop"}
+		"--allow-dangerously-skip-permissions", "--remote-control", "Vedenie · shop · 20.12. 14:05", "--name", "Vedenie · shop · 20.12. 14:05"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("leadCommand = %q, want %q", got, want)
 	}
@@ -338,7 +339,7 @@ func TestHandleCreateTerminal_LeadPassesCommandUnsetAndMeta(t *testing.T) {
 	if opts.Kind != terminal.KindLead || opts.Label != "Vedenie" || opts.PermissionMode != "plan" {
 		t.Errorf("opts = %+v", opts)
 	}
-	if len(opts.Command) == 0 || opts.Command[0] != "/fake/claude" || !slices.Contains(opts.Command, "Vedenie · shop") {
+	if len(opts.Command) == 0 || opts.Command[0] != "/fake/claude" || !slices.Contains(opts.Command, "Vedenie · shop · 20.12. 14:05") {
 		t.Errorf("Command = %q", opts.Command)
 	}
 	if !slices.Contains(opts.Unset, "ANTHROPIC_API_KEY") {
@@ -368,6 +369,32 @@ func TestHandleCreateTerminal_LeadPassesCommandUnsetAndMeta(t *testing.T) {
 	}
 }
 
+func TestLeadName_HasLabelProjectAndStartTime(t *testing.T) {
+	s, _ := newTerminalsServer(t, "/p/shop")
+	got := s.leadName("Vedenie 2", time.Date(2026, 12, 20, 14, 5, 0, 0, time.Local))
+	if want := "Vedenie 2 · shop · 20.12. 14:05"; got != want {
+		t.Errorf("leadName = %q, want %q", got, want)
+	}
+}
+
+func TestHandleCreateTerminal_LeadStoresItsSessionName(t *testing.T) {
+	s, fake := newTerminalsServer(t, "/p/shop")
+	if w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"plan"}`); w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	opts := fake.created[0]
+	const want = "Vedenie · shop · 20.12. 14:05"
+	if opts.SessionName != want {
+		t.Errorf("SessionName = %q, want %q", opts.SessionName, want)
+	}
+	for _, flag := range []string{"--name", "--remote-control"} {
+		i := slices.Index(opts.Command, flag)
+		if i < 0 || i+1 >= len(opts.Command) || opts.Command[i+1] != want {
+			t.Errorf("%s is not followed by %q in %q", flag, want, opts.Command)
+		}
+	}
+}
+
 func TestHandleCreateTerminal_SecondLeadGetsNextLabel(t *testing.T) {
 	s, fake := newTerminalsServer(t, "/p/shop")
 	doCreateTerminal(s, `{"kind":"lead","permission_mode":"default"}`)
@@ -375,7 +402,7 @@ func TestHandleCreateTerminal_SecondLeadGetsNextLabel(t *testing.T) {
 	if len(fake.created) != 2 || fake.created[1].Label != "Vedenie 2" {
 		t.Fatalf("created = %+v", fake.created)
 	}
-	if !slices.Contains(fake.created[1].Command, "Vedenie 2 · shop") {
+	if !slices.Contains(fake.created[1].Command, "Vedenie 2 · shop · 20.12. 14:05") {
 		t.Errorf("Command = %q", fake.created[1].Command)
 	}
 }
@@ -493,7 +520,7 @@ func TestHandleTerminalPreflight_NamesNextLeadAndWarnings(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.NextLeadName != "Vedenie 2 · shop" {
+	if out.NextLeadName != "Vedenie 2 · shop · 20.12. 14:05" {
 		t.Errorf("next_lead_name = %q", out.NextLeadName)
 	}
 	want := "Z prostredia relácie sa vynechá ANTHROPIC_AUTH_TOKEN, lebo Remote Control s ním nefunguje."
