@@ -633,7 +633,11 @@
     align-items: center;
   }
 
+  /* content-box: the fit addon sizes xterm from this element's computed height,
+     which with the global border-box includes the padding, so at some window
+     heights it fitted one row too many and the bottom row was cut off. */
   .terminal-container {
+    box-sizing: content-box;
     flex: 1;
     min-height: 0;
     overflow: hidden;
