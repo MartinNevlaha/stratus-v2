@@ -111,7 +111,7 @@ func TestApprove_StartsCoordinator(t *testing.T) {
 		". Keď Realizácia skončí, pošli výsledok relácii Vedenia tohto projektu; nájdeš ju cez ListAgents."
 	want := []string{"/opt/stratus/stratus", "coordinator-run", "--flow", f.ID, "--",
 		"/fake/claude", "--agent", "koordinator", "--model", "opus", "--effort", "medium", "--permission-mode", "auto",
-		"--remote-control", name, "--name", name, prompt}
+		"--allow-dangerously-skip-permissions", "--remote-control", name, "--name", name, prompt}
 	if !reflect.DeepEqual(opts.Command, want) {
 		t.Errorf("command =\n%q\nwant\n%q", opts.Command, want)
 	}
@@ -1158,25 +1158,28 @@ func saveCoordinatorCell(t *testing.T, root string, c roles.Setting) {
 }
 
 func TestLaunchCoordinator_BypassFlagFollowsTheCell(t *testing.T) {
-	for _, allow := range []bool{false, true} {
+	for _, tc := range []struct {
+		allow *bool
+		want  bool // the command carries the allow flag
+	}{{nil, true}, {boolPtr(false), false}, {boolPtr(true), true}} {
 		s, fake, h := coordinatorTestServer(t)
-		saveCoordinatorCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "medium", Mode: "auto", AllowBypass: allow})
+		saveCoordinatorCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "medium", Mode: "auto", AllowBypass: tc.allow})
 		f := startFlowWithPlan(t, h)
 		approve(t, h, f.ID)
 
 		o := fake.created[0]
-		if got := slices.Contains(o.Command, "--allow-dangerously-skip-permissions"); got != allow {
-			t.Errorf("allow_bypass %v: command has the allow flag = %v: %q", allow, got, o.Command)
+		if got := slices.Contains(o.Command, "--allow-dangerously-skip-permissions"); got != tc.want {
+			t.Errorf("allow_bypass %v: command has the allow flag = %v, want %v: %q", tc.allow, got, tc.want, o.Command)
 		}
-		if o.NoBypass == allow {
-			t.Errorf("allow_bypass %v: NoBypass = %v, want %v", allow, o.NoBypass, !allow)
+		if o.NoBypass == tc.want {
+			t.Errorf("allow_bypass %v: NoBypass = %v, want %v", tc.allow, o.NoBypass, !tc.want)
 		}
 	}
 }
 
 func TestLaunchCoordinator_BypassModeWithoutAllowStartsInDefault(t *testing.T) {
 	s, fake, h := coordinatorTestServer(t)
-	saveCoordinatorCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "medium", Mode: "bypassPermissions"})
+	saveCoordinatorCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "medium", Mode: "bypassPermissions", AllowBypass: boolPtr(false)})
 	f := startFlowWithPlan(t, h)
 	approve(t, h, f.ID)
 	fake.infos = nil // the approval started one; the manual start below starts another
@@ -1206,7 +1209,7 @@ func TestLaunchCoordinator_BypassModeWithoutAllowStartsInDefault(t *testing.T) {
 
 func TestApproveFlow_BypassModeWithoutAllowCarriesTheWarning(t *testing.T) {
 	s, fake, h := coordinatorTestServer(t)
-	saveCoordinatorCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "medium", Mode: "bypassPermissions"})
+	saveCoordinatorCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "medium", Mode: "bypassPermissions", AllowBypass: boolPtr(false)})
 	f := startFlowWithPlan(t, h)
 
 	out := approve(t, h, f.ID)

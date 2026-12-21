@@ -110,9 +110,10 @@
     setCell(role, undefined, { ...cellOf(role, undefined), mode })
   }
 
+  // Bypass is allowed unless the cell says false, so ticking drops the key and unticking stores false.
   function setAllowBypass(role: string, allow: boolean) {
     const { allow_bypass: _, ...rest } = cellOf(role, undefined)
-    setCell(role, undefined, allow ? { ...rest, allow_bypass: true } : rest)
+    setCell(role, undefined, allow ? rest : { ...rest, allow_bypass: false })
   }
 
   function sourceOf(key: string): string {
@@ -151,7 +152,7 @@
         {#each modes as m (m)}<option value={m}>{MODE_LABELS[m]}</option>{/each}
       </select>
       <label class="bypass">
-        <input type="checkbox" class="allow-bypass" checked={c.allow_bypass === true} onchange={(e) => setAllowBypass(role, e.currentTarget.checked)} />
+        <input type="checkbox" class="allow-bypass" checked={c.allow_bypass !== false} onchange={(e) => setAllowBypass(role, e.currentTarget.checked)} />
         Povoliť režim bez povolení
       </label>
     {/if}

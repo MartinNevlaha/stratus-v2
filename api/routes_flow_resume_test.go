@@ -283,13 +283,16 @@ func TestResumeFlow_KeepsTheStoredPermissionMode(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		mode        string
-		allowBypass bool
+		allowBypass *bool
+		wantFlag    bool   // the command carries --allow-dangerously-skip-permissions
 		wantMode    string // "" when the command carries no --permission-mode
 		wantWarning bool
 	}{
-		{"auto", "auto", false, "", false},
-		{"bypass allowed", "bypassPermissions", true, "bypassPermissions", false},
-		{"bypass not allowed", "bypassPermissions", false, "", true},
+		{"auto", "auto", nil, true, "", false},
+		{"auto without bypass", "auto", boolPtr(false), false, "", false},
+		{"bypass by default", "bypassPermissions", nil, true, "bypassPermissions", false},
+		{"bypass allowed", "bypassPermissions", boolPtr(true), true, "bypassPermissions", false},
+		{"bypass not allowed", "bypassPermissions", boolPtr(false), false, "", true},
 	} {
 		s, fake, h := coordinatorTestServer(t)
 		table := roles.Table{Lead: &roles.Setting{Model: "opus", Effort: "high", Mode: tc.mode, AllowBypass: tc.allowBypass}}
@@ -310,11 +313,11 @@ func TestResumeFlow_KeepsTheStoredPermissionMode(t *testing.T) {
 		case tc.wantMode == "" && i >= 0:
 			t.Errorf("%s: command = %v, want no --permission-mode", tc.name, cmd)
 		}
-		if got := slices.Contains(cmd, "--allow-dangerously-skip-permissions"); got != tc.allowBypass {
-			t.Errorf("%s: command has --allow-dangerously-skip-permissions = %v, want %v: %v", tc.name, got, tc.allowBypass, cmd)
+		if got := slices.Contains(cmd, "--allow-dangerously-skip-permissions"); got != tc.wantFlag {
+			t.Errorf("%s: command has --allow-dangerously-skip-permissions = %v, want %v: %v", tc.name, got, tc.wantFlag, cmd)
 		}
-		if got := fake.created[0].NoBypass; got == tc.allowBypass {
-			t.Errorf("%s: NoBypass = %v, want %v", tc.name, got, !tc.allowBypass)
+		if got := fake.created[0].NoBypass; got == tc.wantFlag {
+			t.Errorf("%s: NoBypass = %v, want %v", tc.name, got, !tc.wantFlag)
 		}
 		warned := strings.Contains(w.Body.String(), "Vedenie beží v režime default.")
 		if warned != tc.wantWarning {

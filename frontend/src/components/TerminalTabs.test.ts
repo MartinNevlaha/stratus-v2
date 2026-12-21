@@ -256,7 +256,7 @@ it('should show a failed pre-start check in the menu instead of an empty Remote 
 })
 
 it('should not offer the bez povolení chip when the lead cell does not allow bypass', async () => {
-  stubFetch([lead()], { rolesLeadMode: 'bypassPermissions' })
+  stubFetch([lead()], { rolesLeadMode: 'bypassPermissions', rolesAllowBypass: false })
   const { target, app } = await render()
   try {
     await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
@@ -272,8 +272,8 @@ it('should not offer the bez povolení chip when the lead cell does not allow by
   }
 })
 
-it('should offer the bez povolení chip when the lead cell allows bypass', async () => {
-  stubFetch([lead()], { rolesAllowBypass: true })
+it('should offer the bez povolení chip when the lead cell leaves allow_bypass unset', async () => {
+  stubFetch([lead()])
   const { target, app } = await render()
   try {
     await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())

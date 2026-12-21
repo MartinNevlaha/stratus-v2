@@ -184,7 +184,7 @@
   async function preselectLeadMode() {
     try {
       const lead = (await getRoles()).table?.lead
-      leadAllowsBypass = lead?.allow_bypass === true
+      leadAllowsBypass = lead?.allow_bypass !== false
       const known = launchModes.find((m) => m === lead?.mode)
       if (known && !modePicked) menuMode = known
     } catch (e) {

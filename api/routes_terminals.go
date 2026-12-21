@@ -85,7 +85,7 @@ func leadCommand(claudeBin, rcName, mode string, lead roles.Setting) []string {
 		cmd = append(cmd, "--effort", lead.Effort)
 	}
 	cmd = append(cmd, "--permission-mode", mode)
-	if lead.AllowBypass {
+	if lead.BypassAllowed() {
 		cmd = append(cmd, "--allow-dangerously-skip-permissions")
 	}
 	return append(cmd, "--remote-control", rcName, "--name", rcName)
@@ -294,18 +294,18 @@ func (s *Server) leadOptions(claude, mode string, live []terminal.Info) (termina
 		lead = *table.Lead
 	}
 	switch {
-	case mode == roles.BypassMode && !lead.AllowBypass:
+	case mode == roles.BypassMode && !lead.BypassAllowed():
 		return terminal.CreateOptions{}, nil, errBypassNotAllowed
 	case mode == "":
 		mode = lead.Mode
-		if mode == roles.BypassMode && !lead.AllowBypass {
+		if mode == roles.BypassMode && !lead.BypassAllowed() {
 			mode = "default"
 			warnings = append(warnings, "Režim bez povolení nie je v tabuľke rolí povolený, Vedenie beží v režime default.")
 		}
 	}
 	return terminal.CreateOptions{Kind: terminal.KindLead, Label: label, PermissionMode: mode,
 		Command: leadCommand(claude, rcName, mode, lead), Unset: unset, Env: s.sessionEnv("lead"),
-		Model: lead.Model, Effort: lead.Effort, SessionName: rcName, NoBypass: !lead.AllowBypass}, warnings, nil
+		Model: lead.Model, Effort: lead.Effort, SessionName: rcName, NoBypass: !lead.BypassAllowed()}, warnings, nil
 }
 
 // handleCreateTerminal starts a lead (Vedenie) or a shell terminal.

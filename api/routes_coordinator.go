@@ -107,7 +107,7 @@ func (s *Server) coordinatorSetting() (roles.Setting, []string) {
 		c.Mode = def.Mode
 	}
 	var warnings []string
-	if c.Mode == roles.BypassMode && !c.AllowBypass {
+	if c.Mode == roles.BypassMode && !c.BypassAllowed() {
 		log.Printf("coordinator: the roles table sets the bypass mode without allow_bypass; using default")
 		c.Mode = "default"
 		warnings = append(warnings, "Režim bez povolení nie je v tabuľke rolí povolený, Koordinátor beží v režime default.")
@@ -194,7 +194,7 @@ func (s *Server) startCoordinator(f *flow.Flow) (startedCoordinator, error) {
 		"CLAUDE_CODE_DISABLE_WORKFLOWS=1", "CLAUDE_CODE_DISABLE_FAST_MODE=1")
 	opts := terminal.CreateOptions{Kind: terminal.KindCoordinator, Label: label, PermissionMode: c.Mode,
 		Command: command, Unset: leadUnset(os.Environ()), Env: env, FlowID: f.ID, Model: c.Model, Effort: c.Effort,
-		NoBypass: !c.AllowBypass}
+		NoBypass: !c.BypassAllowed()}
 	id := newTerminalID(opts.Kind)
 	if _, err := s.terminals.CreateWith(id, opts); err != nil {
 		return startedCoordinator{}, fmt.Errorf("start coordinator: %w", err)

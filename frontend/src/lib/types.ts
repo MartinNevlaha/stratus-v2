@@ -587,7 +587,7 @@ export interface RoleSetting {
   model: string
   effort: string
   mode?: string // permission mode a session starts in; only on lead and coordinator
-  allow_bypass?: boolean // the session may switch to the bypass mode; only on lead and coordinator
+  allow_bypass?: boolean // false forbids the bypass mode, unset or true allows it; only on lead and coordinator
 }
 
 // One layer of the table (global, project) or the effective table; a layer may fill only some cells.

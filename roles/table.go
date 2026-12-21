@@ -64,19 +64,26 @@ func RoleForAgent(subagentType string) (Role, bool) {
 
 // Setting is the model alias and effort level one cell runs with. Mode is the
 // permission mode a session starts in and AllowBypass whether it may switch to the bypass mode
-// (--allow-dangerously-skip-permissions); only the lead and the coordinator have them.
+// (--allow-dangerously-skip-permissions); only the lead and the coordinator have them. An unset
+// AllowBypass allows it: only an explicit false turns the switch off.
 type Setting struct {
 	Model       string `json:"model"`
 	Effort      string `json:"effort"`
 	Mode        string `json:"mode,omitempty"`
-	AllowBypass bool   `json:"allow_bypass,omitempty"`
+	AllowBypass *bool  `json:"allow_bypass,omitempty"`
+}
+
+// BypassAllowed reports whether the session gets --allow-dangerously-skip-permissions: yes
+// unless the cell sets allow_bypass to false.
+func (s Setting) BypassAllowed() bool {
+	return s.AllowBypass == nil || *s.AllowBypass
 }
 
 // Modes are the permission modes a session may start in.
 var Modes = []string{"default", "acceptEdits", "plan", "auto", BypassMode}
 
 // BypassMode is the permission mode that asks for nothing; a session starts in it only when
-// its cell has AllowBypass.
+// its cell allows bypass (BypassAllowed).
 const BypassMode = "bypassPermissions"
 
 // Table holds a setting for each role and difficulty, and one each for the

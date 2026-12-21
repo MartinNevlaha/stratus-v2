@@ -135,25 +135,30 @@ func drainHub(ch chan Message) []Message {
 func TestLeadCommand_VedenieModelEffortModeAndRemoteControl(t *testing.T) {
 	got := leadCommand("/u/.local/bin/claude", "Vedenie · shop · 20.12. 14:05", "plan", roles.Setting{Model: "opus", Effort: "high"})
 	want := []string{"/u/.local/bin/claude", "--model", "opus", "--effort", "high", "--permission-mode", "plan",
-		"--remote-control", "Vedenie · shop · 20.12. 14:05", "--name", "Vedenie · shop · 20.12. 14:05"}
+		"--allow-dangerously-skip-permissions", "--remote-control", "Vedenie · shop · 20.12. 14:05", "--name", "Vedenie · shop · 20.12. 14:05"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("leadCommand = %q, want %q", got, want)
 	}
 }
 
-func TestLeadCommand_NoBypassFlagByDefault(t *testing.T) {
-	got := leadCommand("/c", "rc", "default", roles.Setting{Model: "opus", Effort: "high"})
-	if slices.Contains(got, "--allow-dangerously-skip-permissions") {
-		t.Errorf("leadCommand = %q, want no --allow-dangerously-skip-permissions", got)
+// boolPtr is a *bool for a cell's allow_bypass.
+func boolPtr(b bool) *bool { return &b }
+
+func TestLeadCommand_BypassFlagByDefault(t *testing.T) {
+	want := []string{"/c", "--model", "opus", "--effort", "high", "--permission-mode", "default",
+		"--allow-dangerously-skip-permissions", "--remote-control", "rc", "--name", "rc"}
+	for _, allow := range []*bool{nil, boolPtr(true)} {
+		got := leadCommand("/c", "rc", "default", roles.Setting{Model: "opus", Effort: "high", AllowBypass: allow})
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("allow_bypass %v: leadCommand = %q, want %q", allow, got, want)
+		}
 	}
 }
 
-func TestLeadCommand_BypassFlagWhenAllowed(t *testing.T) {
-	got := leadCommand("/c", "rc", "default", roles.Setting{Model: "opus", Effort: "high", AllowBypass: true})
-	want := []string{"/c", "--model", "opus", "--effort", "high", "--permission-mode", "default",
-		"--allow-dangerously-skip-permissions", "--remote-control", "rc", "--name", "rc"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("leadCommand = %q, want %q", got, want)
+func TestLeadCommand_NoBypassFlagWhenForbidden(t *testing.T) {
+	got := leadCommand("/c", "rc", "default", roles.Setting{Model: "opus", Effort: "high", AllowBypass: boolPtr(false)})
+	if slices.Contains(got, "--allow-dangerously-skip-permissions") {
+		t.Errorf("leadCommand = %q, want no --allow-dangerously-skip-permissions", got)
 	}
 }
 
@@ -165,8 +170,10 @@ func saveLeadCell(t *testing.T, root string, lead roles.Setting) {
 	}
 }
 
-func TestHandleCreateTerminal_BypassModeNeedsAllowBypass(t *testing.T) {
-	s, fake := newTerminalsServer(t, t.TempDir())
+func TestHandleCreateTerminal_BypassModeRefusedWhenForbidden(t *testing.T) {
+	root := t.TempDir()
+	s, fake := newTerminalsServer(t, root)
+	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", AllowBypass: boolPtr(false)})
 	w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"bypassPermissions"}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d body = %s, want 400", w.Code, w.Body.String())
@@ -185,10 +192,8 @@ func TestHandleCreateTerminal_BypassModeNeedsAllowBypass(t *testing.T) {
 	}
 }
 
-func TestHandleCreateTerminal_BypassModeWithAllowBypassStarts(t *testing.T) {
-	root := t.TempDir()
-	s, fake := newTerminalsServer(t, root)
-	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", AllowBypass: true})
+func TestHandleCreateTerminal_BypassModeStartsByDefault(t *testing.T) {
+	s, fake := newTerminalsServer(t, t.TempDir())
 	if w := doCreateTerminal(s, `{"kind":"lead","permission_mode":"bypassPermissions"}`); w.Code != http.StatusCreated {
 		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
 	}
@@ -199,19 +204,22 @@ func TestHandleCreateTerminal_BypassModeWithAllowBypassStarts(t *testing.T) {
 }
 
 func TestHandleCreateTerminal_StoresNoBypass(t *testing.T) {
-	for _, allow := range []bool{false, true} {
+	for _, tc := range []struct {
+		allow *bool
+		want  bool // the command carries the allow flag
+	}{{nil, true}, {boolPtr(false), false}, {boolPtr(true), true}} {
 		root := t.TempDir()
 		s, fake := newTerminalsServer(t, root)
-		saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", AllowBypass: allow})
+		saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", AllowBypass: tc.allow})
 		if w := doCreateTerminal(s, `{"kind":"lead"}`); w.Code != http.StatusCreated {
-			t.Fatalf("allow %v: code = %d body = %s", allow, w.Code, w.Body.String())
+			t.Fatalf("allow %v: code = %d body = %s", tc.allow, w.Code, w.Body.String())
 		}
 		o := fake.created[0]
-		if o.NoBypass == allow {
-			t.Errorf("allow_bypass %v: NoBypass = %v, want %v", allow, o.NoBypass, !allow)
+		if o.NoBypass == tc.want {
+			t.Errorf("allow_bypass %v: NoBypass = %v, want %v", tc.allow, o.NoBypass, !tc.want)
 		}
-		if got := slices.Contains(o.Command, "--allow-dangerously-skip-permissions"); got != allow {
-			t.Errorf("allow_bypass %v: command has the allow flag = %v", allow, got)
+		if got := slices.Contains(o.Command, "--allow-dangerously-skip-permissions"); got != tc.want {
+			t.Errorf("allow_bypass %v: command has the allow flag = %v, want %v", tc.allow, got, tc.want)
 		}
 	}
 }
@@ -219,7 +227,7 @@ func TestHandleCreateTerminal_StoresNoBypass(t *testing.T) {
 func TestLeadOptions_StoredBypassWithoutAllowFallsBack(t *testing.T) {
 	root := t.TempDir()
 	s, _ := newTerminalsServer(t, root)
-	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", Mode: "bypassPermissions"})
+	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", Mode: "bypassPermissions", AllowBypass: boolPtr(false)})
 
 	opts, warnings, err := s.leadOptions("/fake/claude", "", nil)
 	if err != nil {
@@ -238,10 +246,10 @@ func TestLeadOptions_StoredBypassWithoutAllowFallsBack(t *testing.T) {
 	}
 }
 
-func TestLeadOptions_InheritedBypassModeWithoutOwnAllowFallsBack(t *testing.T) {
+func TestLeadOptions_InheritedBypassModeKeepsTheMode(t *testing.T) {
 	root := t.TempDir()
 	s, _ := newTerminalsServer(t, root)
-	global := roles.Table{Lead: &roles.Setting{Model: "sonnet", Effort: "low", Mode: "bypassPermissions", AllowBypass: true}}
+	global := roles.Table{Lead: &roles.Setting{Model: "sonnet", Effort: "low", Mode: "bypassPermissions"}}
 	if err := roles.SaveGlobal(roles.GlobalPath(), global); err != nil {
 		t.Fatal(err)
 	}
@@ -251,10 +259,9 @@ func TestLeadOptions_InheritedBypassModeWithoutOwnAllowFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "Režim bez povolení nie je v tabuľke rolí povolený, Vedenie beží v režime default."
-	if opts.PermissionMode != "default" || !opts.NoBypass || !slices.Contains(warnings, want) ||
-		slices.Contains(opts.Command, "--allow-dangerously-skip-permissions") {
-		t.Errorf("mode = %q, NoBypass = %v, warnings = %q, command = %q, want default with the warning and no allow flag",
+	if opts.PermissionMode != "bypassPermissions" || opts.NoBypass || len(warnings) != 0 ||
+		!slices.Contains(opts.Command, "--allow-dangerously-skip-permissions") {
+		t.Errorf("mode = %q, NoBypass = %v, warnings = %q, command = %q, want the inherited bypass mode with the allow flag",
 			opts.PermissionMode, opts.NoBypass, warnings, opts.Command)
 	}
 }
@@ -262,7 +269,7 @@ func TestLeadOptions_InheritedBypassModeWithoutOwnAllowFallsBack(t *testing.T) {
 func TestLeadOptions_StoredBypassWithAllowKeepsTheMode(t *testing.T) {
 	root := t.TempDir()
 	s, _ := newTerminalsServer(t, root)
-	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", Mode: "bypassPermissions", AllowBypass: true})
+	saveLeadCell(t, root, roles.Setting{Model: "opus", Effort: "high", Mode: "bypassPermissions"})
 
 	opts, warnings, err := s.leadOptions("/fake/claude", "", nil)
 	if err != nil {

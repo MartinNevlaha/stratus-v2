@@ -306,63 +306,78 @@ func TestEffective_ModeLayered(t *testing.T) {
 	}
 }
 
-func TestDefault_HasNoBypass(t *testing.T) {
+func TestDefault_AllowsBypass(t *testing.T) {
 	got := Default()
-	if got.Lead.AllowBypass || got.Coordinator.AllowBypass {
-		t.Errorf("allow_bypass = lead %v, coordinator %v, want off", got.Lead.AllowBypass, got.Coordinator.AllowBypass)
+	if !got.Lead.BypassAllowed() || !got.Coordinator.BypassAllowed() {
+		t.Errorf("bypass allowed = lead %v, coordinator %v, want on", got.Lead.BypassAllowed(), got.Coordinator.BypassAllowed())
+	}
+}
+
+// boolPtr is a *bool for a cell's allow_bypass.
+func boolPtr(b bool) *bool { return &b }
+
+func TestSettingBypassAllowed_OnUnlessFalse(t *testing.T) {
+	for _, tc := range []struct {
+		allow *bool
+		want  bool
+	}{{nil, true}, {boolPtr(true), true}, {boolPtr(false), false}} {
+		if got := (Setting{Model: "opus", AllowBypass: tc.allow}).BypassAllowed(); got != tc.want {
+			t.Errorf("allow_bypass %v: BypassAllowed = %v, want %v", tc.allow, got, tc.want)
+		}
 	}
 }
 
 func TestEffective_AllowBypassComesFromTheWinningCell(t *testing.T) {
-	global := Table{Lead: &Setting{Model: "sonnet", Effort: "low", AllowBypass: true}}
+	global := Table{Lead: &Setting{Model: "sonnet", Effort: "low", AllowBypass: boolPtr(false)}}
 	project := Table{Lead: &Setting{Model: "opus", Effort: "high"}}
 	eff, _ := Effective(global, project)
-	if eff.Lead.Model != "opus" || eff.Lead.AllowBypass {
-		t.Errorf("lead = %+v, want the project cell without allow_bypass", eff.Lead)
+	if eff.Lead.Model != "opus" || !eff.Lead.BypassAllowed() {
+		t.Errorf("lead = %+v, want the project cell, which leaves bypass on", eff.Lead)
 	}
 	eff, _ = Effective(global, Table{})
-	if !eff.Lead.AllowBypass {
-		t.Errorf("lead = %+v, want the global cell's allow_bypass", eff.Lead)
+	if eff.Lead.BypassAllowed() {
+		t.Errorf("lead = %+v, want the global cell's allow_bypass false", eff.Lead)
 	}
 }
 
-func TestSetting_AllowBypassIsOmittedWhenOff(t *testing.T) {
-	off, err := json.Marshal(Setting{Model: "opus"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	on, err := json.Marshal(Setting{Model: "opus", AllowBypass: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(off), "allow_bypass") || !strings.Contains(string(on), `"allow_bypass":true`) {
-		t.Errorf("off = %s, on = %s", off, on)
+func TestSetting_AllowBypassIsOmittedWhenUnset(t *testing.T) {
+	for _, tc := range []struct {
+		allow *bool
+		want  string // "" when the key must be absent
+	}{{nil, ""}, {boolPtr(false), `"allow_bypass":false`}, {boolPtr(true), `"allow_bypass":true`}} {
+		out, err := json.Marshal(Setting{Model: "opus", AllowBypass: tc.allow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.want == "" && strings.Contains(string(out), "allow_bypass") || tc.want != "" && !strings.Contains(string(out), tc.want) {
+			t.Errorf("allow_bypass %v: %s, want %q", tc.allow, out, tc.want)
+		}
 	}
 }
 
-// A stored table that predates allow_bypass keeps loading: only Validate, which the PUT
-// endpoint runs, refuses it.
+// A stored cell with the bypass mode and allow_bypass false keeps loading: only Validate, which
+// the PUT endpoint runs, refuses it.
 func TestLoadGlobal_BypassModeWithoutAllowStillLoads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "roles.json")
-	if err := os.WriteFile(path, []byte(`{"lead":{"model":"opus","effort":"high","mode":"bypassPermissions"}}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"lead":{"model":"opus","effort":"high","mode":"bypassPermissions","allow_bypass":false}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LoadGlobal(path)
 	if err != nil {
 		t.Fatalf("LoadGlobal: %v", err)
 	}
-	if got.Lead == nil || got.Lead.Mode != "bypassPermissions" || got.Lead.AllowBypass {
+	if got.Lead == nil || got.Lead.Mode != "bypassPermissions" || got.Lead.BypassAllowed() {
 		t.Errorf("lead = %+v", got.Lead)
 	}
 }
 
-// A project cell that sets only the model inherits the global mode but not the global
-// allow_bypass: the winning cell decides, so the inherited bypass mode is not allowed.
-func TestEffective_InheritedBypassModeDoesNotInheritAllowBypass(t *testing.T) {
-	global := Table{Lead: &Setting{Model: "sonnet", Effort: "low", Mode: "bypassPermissions", AllowBypass: true}}
+// A project cell that sets only the model inherits the global bypass mode and, having no
+// allow_bypass of its own, leaves bypass on: the inherited mode stays usable.
+func TestEffective_InheritedBypassModeStaysAllowed(t *testing.T) {
+	global := Table{Lead: &Setting{Model: "sonnet", Effort: "low", Mode: "bypassPermissions"}}
 	project := Table{Lead: &Setting{Model: "opus", Effort: "high"}}
 	eff, _ := Effective(global, project)
-	if eff.Lead.Mode != "bypassPermissions" || eff.Lead.AllowBypass {
-		t.Errorf("lead = %+v, want the inherited bypass mode with AllowBypass false", eff.Lead)
+	if eff.Lead.Mode != "bypassPermissions" || !eff.Lead.BypassAllowed() {
+		t.Errorf("lead = %+v, want the inherited bypass mode with bypass allowed", eff.Lead)
 	}
 }

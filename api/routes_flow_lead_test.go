@@ -584,7 +584,7 @@ func TestStartFlowLead_SessionStartingAtOnceTakesTheFlowOver(t *testing.T) {
 
 func TestStartFlowLead_StoredBypassWithoutAllowStartsInDefault(t *testing.T) {
 	s, fake, h := coordinatorTestServer(t)
-	saveLeadCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "high", Mode: "bypassPermissions"})
+	saveLeadCell(t, s.projectRoot, roles.Setting{Model: "opus", Effort: "high", Mode: "bypassPermissions", AllowBypass: boolPtr(false)})
 	f := planFlow(t, s, h, true)
 
 	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/lead", "")
