@@ -80,7 +80,9 @@ const wfAgentCols = `id, workflow_id, session_id, agent_type, phase, task_index,
 
 func nowTS() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
 
-// StartWorkflowAgent records a running agent. A repeated start for the same id is ignored.
+// StartWorkflowAgent records a running agent. Claude Code reports another start when the lead
+// resumes an ended agent: the agent then runs again, without its old end and verdict. A repeated
+// start of a running agent is ignored.
 func (d *DB) StartWorkflowAgent(a WorkflowAgent) error {
 	ts := nowTS()
 	var task any
@@ -88,10 +90,13 @@ func (d *DB) StartWorkflowAgent(a WorkflowAgent) error {
 		task = *a.TaskIndex
 	}
 	_, err := d.sql.Exec(
-		`INSERT OR IGNORE INTO workflow_agents
+		`INSERT INTO workflow_agents
 		 (id, workflow_id, session_id, agent_type, phase, task_index, status, started_at, last_activity, transcript_path,
 		  role, difficulty, model, effort, tool_use_id)
-		 VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET status = 'running', ended_at = '', last_activity = excluded.last_activity,
+		  verdict = '', must_fix = 0, should_fix = 0, suggestion = 0
+		 WHERE status != 'running'`,
 		a.ID, a.WorkflowID, a.SessionID, a.AgentType, a.Phase, task, ts, ts, a.TranscriptPath,
 		a.Role, a.Difficulty, a.Model, a.Effort, a.ToolUseID,
 	)

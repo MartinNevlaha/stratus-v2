@@ -45,7 +45,7 @@ ukazuje predošlú činnosť.
 
 - Formát prepisu nie je stabilné API: nečitateľný prepis znamená riadok bez
   aktuálneho kroku, nikdy chybu karty.
-- Číta sa len koniec súboru (256 KB), prepisy majú aj vyše 1 MB.
+- Číta sa len koniec súboru (1 MB), prepisy majú aj vyše 1 MB.
 - Karta sa pýta každé 2 s, len kým v nej beží agent; inak pri udalosti o agentoch.
 
 ## Na realizátorovi

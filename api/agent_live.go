@@ -13,7 +13,9 @@ import (
 )
 
 const (
-	liveTailBytes = 256 << 10
+	// Transcripts also hold lines of hundreds of KB that are no steps, so a short tail would
+	// often hold fewer than liveSteps.
+	liveTailBytes = 1 << 20
 	liveSteps     = 8
 	// An agent whose transcript did not grow for liveQuietAfter is quiet. A running step writes
 	// nothing until it ends, so it gets liveQuietInStep.

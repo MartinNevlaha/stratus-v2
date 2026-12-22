@@ -2,6 +2,7 @@
 import { it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, unmount, flushSync } from 'svelte'
 import FlowAgents from './FlowAgents.svelte'
+import { appState } from '$lib/store'
 import type { FlowAgent } from '$lib/types'
 
 const { getFlowAgents } = vi.hoisted(() => ({ getFlowAgents: vi.fn() }))
@@ -176,4 +177,47 @@ it('should show only the newest ended agents until asked for all', async () => {
   expect(text(more)).toBe('Všetci dokončení (30)')
   more.click(); flushSync()
   expect(target.querySelectorAll('.ended-agent')).toHaveLength(30)
+})
+
+it('should load again when an agent event arrives', async () => {
+  const target = await render([])
+  getFlowAgents.mockResolvedValue({ agents: [agent()] })
+  appState.workflowActivityCounter++
+  flushSync()
+  await advance(400)
+  expect(target.querySelector('.agent-row')).not.toBeNull()
+})
+
+it('should ignore a response older than the last one', async () => {
+  const target = await render([])
+  let slow!: (r: { agents: FlowAgent[] }) => void
+  getFlowAgents.mockReturnValueOnce(new Promise(r => { slow = r }))
+  appState.workflowActivityCounter++
+  flushSync()
+  await advance(400)
+  getFlowAgents.mockResolvedValue({ agents: [agent({ id: 'new' }), agent({ id: 'new2' })] })
+  appState.workflowActivityCounter++
+  flushSync()
+  await advance(400)
+  slow({ agents: [] })
+  await advance(0)
+  expect(target.querySelectorAll('.agent-row')).toHaveLength(2)
+})
+
+it('should stand still when it cannot tell what the agent does', async () => {
+  const target = await render([agent({ live: undefined })])
+  expect(target.querySelector('.agent-row')!.classList.contains('live')).toBe(false)
+})
+
+it('should show the agent that ended last even when it started first', async () => {
+  const early = agent({ id: 'early', tasks: [99], status: 'done', verdict: 'FAIL', ended_at: ago(0), live: undefined })
+  const others = Array.from({ length: 8 }, (_, i) => agent({ id: `e${i}`, tasks: [i + 1], status: 'done', ended_at: ago(MIN), live: undefined }))
+  const target = await render([early, ...others])
+  expect(text(target.querySelector('.ended'))).toContain('úloha 99')
+})
+
+it('should not claim that an agent without visible steps did nothing', async () => {
+  const target = await render([agent({ live: { steps: [], quiet: false, last_write: ago(0) } })])
+  target.querySelector<HTMLButtonElement>('.agent-card')!.click(); flushSync()
+  expect(text(target.querySelector('.agent-detail'))).toContain('Zatiaľ nevidno žiadny krok.')
 })

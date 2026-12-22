@@ -21,8 +21,9 @@
 
   const lost = (a: FlowAgent) =>
     a.status === 'running' && now - Math.max(Date.parse(a.last_activity), Date.parse(a.live?.last_write ?? a.last_activity)) > LOST_MS
+  const endOf = (a: FlowAgent) => a.ended_at || a.last_activity
   let running = $derived(agents.filter(a => a.status === 'running' && !lost(a)))
-  let ended = $derived(agents.filter(a => a.status !== 'running' || lost(a)))
+  let ended = $derived(agents.filter(a => a.status !== 'running' || lost(a)).sort((a, b) => Date.parse(endOf(a)) - Date.parse(endOf(b))))
   let showAll = $state(false)
 
   async function load() {
@@ -89,7 +90,7 @@
         {#each running as a (a.id)}
           {@const act = activityOf(a.live?.current)}
           {@const quiet = a.live?.quiet ?? false}
-          <div class="agent-row" class:live={!quiet} class:open={openId === a.id} style="--c: {color(a)}">
+          <div class="agent-row" class:live={a.live && !quiet} class:open={openId === a.id} style="--c: {color(a)}">
             <span class="pulse"></span>
             <button class="agent-card" aria-expanded={openId === a.id} onclick={() => { openId = openId === a.id ? '' : a.id }}>
               <span class="avatar {act.kind}">
@@ -123,7 +124,7 @@
                       {#if s.kind === 'text'}<span>{s.text}</span>{:else}<code>{target(s)}</code>{/if}
                     </div>
                   {:else}
-                    <div class="muted">Agent ešte neurobil žiadny krok.</div>
+                    <div class="muted">Zatiaľ nevidno žiadny krok.</div>
                   {/each}
                 {/if}
               </div>

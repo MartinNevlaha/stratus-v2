@@ -72,7 +72,7 @@ func TestReadAgentLive_IgnoresAHalfWrittenLastLine(t *testing.T) {
 }
 
 func TestReadAgentLive_TailStartsMidLine(t *testing.T) {
-	long := liveCall("t0", "Write", "content", strings.Repeat("x", 300<<10))
+	long := liveCall("t0", "Write", "content", strings.Repeat("x", liveTailBytes+1))
 	if live := readLive(t, long+liveCall("t1", "Read", "file_path", "/p/a.go"), 0); len(live.Steps) != 1 || live.Steps[0].Name != "Read" {
 		t.Errorf("steps = %+v, want only the Read", live.Steps)
 	}
@@ -204,5 +204,35 @@ func TestHandleFlowAgents_UnknownFlowIs404(t *testing.T) {
 	_, h := flowTestServer(t)
 	if w := doFlow(h, "GET", "/api/flows/nope/agents", ""); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "error") {
 		t.Errorf("code = %d %s, want a JSON 404", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleFlowAgents_ResumedAgentRunsAgain(t *testing.T) {
+	s, h, id := startFlowAgent(t, liveCall("t1", "Bash", "command", "make"))
+	stop := `{"event":"stop","session_id":"s-flow","agent_id":"a1","last_assistant_message":"Verdict: FAIL"}`
+	postAgentEvents(t, s, stop)
+	if a := flowAgents(t, h, id)[0]; a["status"] != "done" || a["verdict"] != "FAIL" {
+		t.Fatalf("agent = %v, want done with FAIL", a)
+	}
+	postAgentEvents(t, s, `{"event":"start","session_id":"s-flow","agent_id":"a1","agent_type":"x"}`)
+	agents := flowAgents(t, h, id)
+	a := agents[0]
+	if len(agents) != 1 || a["status"] != "running" || a["live"] == nil {
+		t.Errorf("agents = %v, want a1 running with live", agents)
+	}
+	if v, _ := a["verdict"].(string); v != "" || a["ended_at"] != nil {
+		t.Errorf("agent = %v, want no verdict and no end while it runs", a)
+	}
+	postAgentEvents(t, s, stop)
+	if a := flowAgents(t, h, id)[0]; a["status"] != "done" || a["verdict"] != "FAIL" {
+		t.Errorf("agent = %v, want done again", a)
+	}
+}
+
+func TestReadAgentLive_SeesStepsBeforeALargeLine(t *testing.T) {
+	blob := `{"type":"attachment","data":"` + strings.Repeat("x", 600<<10) + `"}` + "\n"
+	live := readLive(t, liveCall("t1", "Bash", "command", "make")+blob, 0)
+	if live.Current == nil || live.Current.Name != "Bash" {
+		t.Errorf("live = %+v, want the Bash call before the large line", live)
 	}
 }
