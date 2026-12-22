@@ -529,7 +529,7 @@
         </div>
         <div class="form-group">
           <label for="global-model">Model</label>
-          <input id="global-model" type="text" placeholder="claude-3-5-haiku, gpt-4o" bind:value={globalLLM.model} />
+          <input id="global-model" type="text" placeholder="claude-haiku-5-5, gpt-4o" bind:value={globalLLM.model} />
         </div>
       </div>
 

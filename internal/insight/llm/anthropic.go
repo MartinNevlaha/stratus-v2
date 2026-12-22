@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// minAnthropicRequestTokens is the lowest per-request max_tokens sent to Claude. Callers size
+// their limit for the answer alone, but thinking is always on in current models and counts too.
+const minAnthropicRequestTokens = 4096
+
 type AnthropicClient struct {
 	config     Config
 	httpClient *http.Client
@@ -86,9 +90,9 @@ func (c *AnthropicClient) Complete(ctx context.Context, req CompletionRequest) (
 		})
 	}
 
-	maxTokens := req.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = c.config.MaxTokens
+	maxTokens := c.config.MaxTokens
+	if req.MaxTokens > 0 {
+		maxTokens = max(req.MaxTokens, minAnthropicRequestTokens)
 	}
 
 	body := anthropicRequest{

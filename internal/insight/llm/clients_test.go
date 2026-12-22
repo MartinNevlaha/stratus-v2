@@ -1056,6 +1056,35 @@ func TestAnthropicClient_Complete_Effort(t *testing.T) {
 	}
 }
 
+func TestAnthropicClient_Complete_MaxTokensLeavesRoomForThinking(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		request, config int
+		want            float64
+	}{
+		{"small request limit is raised", 16, 16384, 4096},
+		{"large request limit is kept", 100000, 16384, 100000},
+		{"configured limit is kept", 0, 1000, 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got map[string]any
+			srv := httptest.NewServer(captureAnthropicRequest(&got))
+			defer srv.Close()
+
+			client, _ := NewAnthropicClient(Config{Provider: "anthropic", Model: "claude", APIKey: "k", BaseURL: srv.URL, MaxTokens: tc.config})
+			if _, err := client.Complete(context.Background(), CompletionRequest{
+				Messages:  []Message{{Role: "user", Content: "hi"}},
+				MaxTokens: tc.request,
+			}); err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			if got["max_tokens"] != tc.want {
+				t.Errorf("max_tokens = %v, want %v", got["max_tokens"], tc.want)
+			}
+		})
+	}
+}
+
 func TestAnthropicClient_Complete_Refusal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
