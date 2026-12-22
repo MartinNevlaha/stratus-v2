@@ -9,6 +9,8 @@
   let { flowId, lead }: { flowId: string; lead: '' | 'Vedenie' | 'Koordinátor' } = $props()
 
   const POLL_MS = 2000
+  const LOST_MS = 60 * 60_000 // an agent of a killed session never reports its end
+  const ENDED_SHOWN = 6
   const ROLE_COLORS: Record<string, string> = { plan: '#d2a8ff', diagnose: '#ffa657', implement: '#58a6ff', review: '#3fb950' }
 
   let agents = $state<FlowAgent[]>([])
@@ -17,8 +19,11 @@
   let loading = false
   let loadSeq = 0
 
-  let running = $derived(agents.filter(a => a.status === 'running'))
-  let ended = $derived(agents.filter(a => a.status !== 'running'))
+  const lost = (a: FlowAgent) =>
+    a.status === 'running' && now - Math.max(Date.parse(a.last_activity), Date.parse(a.live?.last_write ?? a.last_activity)) > LOST_MS
+  let running = $derived(agents.filter(a => a.status === 'running' && !lost(a)))
+  let ended = $derived(agents.filter(a => a.status !== 'running' || lost(a)))
+  let showAll = $state(false)
 
   async function load() {
     const seq = ++loadSeq
@@ -130,12 +135,15 @@
 
     {#if ended.length > 0}
       <div class="ended">
-        {#each ended as a (a.id)}
-          <span class="ended-agent" class:bad={a.status === 'failed' || a.verdict === 'FAIL'} style="--c: {color(a)}">
-            <b>{a.status === 'failed' ? '✕' : '✓'}</b>
-            {[name(a), work(a), a.status === 'failed' ? 'zlyhal' : (a.verdict ?? ''), lasted(a)].filter(Boolean).join(' · ')}
+        {#each showAll ? ended : ended.slice(-ENDED_SHOWN) as a (a.id)}
+          <span class="ended-agent" class:bad={a.status === 'failed' || a.verdict === 'FAIL'} class:lost={lost(a)} style="--c: {color(a)}">
+            <b>{a.status === 'failed' ? '✕' : lost(a) ? '?' : '✓'}</b>
+            {[name(a), work(a), a.status === 'failed' ? 'zlyhal' : lost(a) ? 'bez odozvy' : (a.verdict ?? ''), lasted(a)].filter(Boolean).join(' · ')}
           </span>
         {/each}
+        {#if ended.length > ENDED_SHOWN && !showAll}
+          <button class="more" onclick={() => { showAll = true }}>Všetci dokončení ({ended.length})</button>
+        {/if}
       </div>
     {/if}
   </div>
@@ -178,6 +186,9 @@
   .ended { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .ended-agent { padding: 2px 10px; font-size: 12px; color: #8b949e; border: 1px solid #30363d; border-radius: 12px; }
   .ended-agent b { color: var(--c); }
+  .ended-agent.lost b { color: #d29922; }
+  .more { padding: 2px 4px; font: inherit; font-size: 12px; color: #58a6ff; background: none; border: 0; cursor: pointer; }
+  .more:hover { text-decoration: underline; }
   .ended-agent.bad, .ended-agent.bad b { color: #f85149; }
 
   /* The motion says what the agent does; a quiet agent stands still. */

@@ -148,3 +148,32 @@ it('should say what the lead does', async () => {
   target = await render([], '')
   expect(text(target)).toBe('')
 })
+
+it('should not count an agent without a sign of life for an hour as running', async () => {
+  const dead = agent({ id: 'd1', last_activity: ago(61 * MIN), live: { steps: [bash], current: bash, quiet: true, last_write: ago(61 * MIN) } })
+  const target = await render([dead])
+  expect(target.querySelector('.agent-row')).toBeNull()
+  expect(text(target.querySelector('.ended-agent'))).toContain('bez odozvy')
+  expect(text(target.querySelector('.lead'))).toContain('bez agentov')
+  const before = getFlowAgents.mock.calls.length
+  await advance(10_000)
+  expect(getFlowAgents.mock.calls.length).toBe(before)
+})
+
+it('should keep a long running step whose transcript or hooks moved within the hour', async () => {
+  const target = await render([
+    agent({ id: 'w1', last_activity: ago(70 * MIN), live: { steps: [bash], current: bash, quiet: false, last_write: ago(50 * MIN) } }),
+    agent({ id: 'w2', last_activity: ago(5 * MIN), live: undefined }),
+  ])
+  expect(target.querySelectorAll('.agent-row')).toHaveLength(2)
+})
+
+it('should show only the newest ended agents until asked for all', async () => {
+  const target = await render(Array.from({ length: 30 }, (_, i) => agent({ id: `e${i}`, tasks: [i + 1], status: 'done', ended_at: ago(0), live: undefined })))
+  expect(target.querySelectorAll('.ended-agent')).toHaveLength(6)
+  expect(text(target.querySelector('.ended'))).toContain('úloha 30')
+  const more = target.querySelector<HTMLButtonElement>('.ended button')!
+  expect(text(more)).toBe('Všetci dokončení (30)')
+  more.click(); flushSync()
+  expect(target.querySelectorAll('.ended-agent')).toHaveLength(30)
+})
