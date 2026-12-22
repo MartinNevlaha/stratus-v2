@@ -2,9 +2,11 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -101,4 +103,36 @@ func readAgentLive(path, root string, now time.Time) (AgentLive, error) {
 	}
 	live.Quiet = now.Sub(live.LastWrite) > quietAfter
 	return live, nil
+}
+
+// handleFlowAgents lists a flow's agents; a running one with a readable transcript also has what
+// it does now ("live").
+func (s *Server) handleFlowAgents(w http.ResponseWriter, r *http.Request) {
+	f, err := s.flows.Get(r.PathValue("id"))
+	if err != nil {
+		flowError(w, "get flow", err)
+		return
+	}
+	agents, err := s.db.ListWorkflowAgents(f.ID)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "list agents failed")
+		return
+	}
+	type row struct {
+		agentRow
+		Live *AgentLive `json:"live,omitempty"`
+	}
+	linked, now := s.agentRoles(), time.Now()
+	rows := make([]row, len(agents))
+	for i, a := range agents {
+		rows[i].agentRow = newAgentRow(a, linked[a.ID])
+		path := subagentTranscriptPath(a.TranscriptPath, a.ID)
+		if a.Status != "running" || path == "" {
+			continue
+		}
+		if live, err := readAgentLive(path, cmp.Or(f.Worktree, s.projectRoot), now); err == nil {
+			rows[i].Live = &live
+		}
+	}
+	json200(w, map[string]any{"agents": rows})
 }

@@ -309,6 +309,7 @@ POST   /api/events/batch                 Batch fetch events by IDs
 POST   /api/flows                        Start a flow (title, steps, reason, session_id)
 GET    /api/flows                        List flows
 GET    /api/flows/{id}                   Get a flow with its steps, plan progress, coordinator, reminders, verify and suggestion
+GET    /api/flows/{id}/agents            The flow's agents; a running one with its last steps and the step it is in (`live`)
 PUT    /api/flows/{id}/steps             Change the steps, with a reason
 POST   /api/flows/{id}/approve           Approve the plan (the user's decision; `coordinator: true` starts the Koordinátor)
 PUT    /api/flows/{id}/tasks/{index}/difficulty   Set the difficulty of a plan task

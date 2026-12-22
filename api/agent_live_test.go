@@ -1,12 +1,16 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/flow"
 )
 
 // liveCall is a transcript line with one tool call, liveResult the line that answers it.
@@ -110,5 +114,95 @@ func TestReadAgentLive_Quiet(t *testing.T) {
 		if live := readLive(t, tc.content, tc.age); live.Quiet != tc.want {
 			t.Errorf("%s: quiet = %v, want %v", tc.name, live.Quiet, tc.want)
 		}
+	}
+}
+
+// flowAgents gets the flow's agents through its route.
+func flowAgents(t *testing.T, h http.Handler, id string) []map[string]any {
+	t.Helper()
+	w := doFlow(h, "GET", "/api/flows/"+id+"/agents", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Agents []map[string]any `json:"agents"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Agents == nil {
+		t.Fatalf("agents is null, want a list: %s", w.Body.String())
+	}
+	return resp.Agents
+}
+
+// startFlowAgent starts a flow led by s-flow with the running agent a1, whose transcript is
+// content; without content the agent has no transcript file.
+func startFlowAgent(t *testing.T, content string) (*Server, http.Handler, string) {
+	t.Helper()
+	s, h := flowTestServer(t)
+	f, err := s.flows.Observe(flow.Observation{SessionID: "s-flow", Kind: "skill", Skill: "superpowers:writing-plans"})
+	if err != nil || f == nil {
+		t.Fatalf("observe: %v %v", f, err)
+	}
+	dir := t.TempDir()
+	if content != "" {
+		sub := filepath.Join(dir, "sess", "subagents")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sub, "agent-a1.jsonl"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	postAgentEvents(t, s, fmt.Sprintf(`{"event":"start","session_id":"s-flow","agent_id":"a1","agent_type":"x","transcript_path":%q}`, filepath.Join(dir, "sess.jsonl")))
+	return s, h, f.ID
+}
+
+func TestHandleFlowAgents_RunningAgentHasItsCurrentStep(t *testing.T) {
+	_, h, id := startFlowAgent(t, liveCall("t1", "Bash", "command", "go test ./..."))
+	agents := flowAgents(t, h, id)
+	if len(agents) != 1 || agents[0]["id"] != "a1" {
+		t.Fatalf("agents = %v", agents)
+	}
+	live, _ := agents[0]["live"].(map[string]any)
+	current, _ := live["current"].(map[string]any)
+	if current["name"] != "Bash" {
+		t.Errorf("live = %v, want the running Bash call", live)
+	}
+}
+
+func TestHandleFlowAgents_MissingTranscriptLeavesLiveOut(t *testing.T) {
+	_, h, id := startFlowAgent(t, "")
+	agents := flowAgents(t, h, id)
+	if _, ok := agents[0]["live"]; ok || len(agents) != 1 {
+		t.Errorf("agents = %v, want one row without live", agents)
+	}
+}
+
+func TestHandleFlowAgents_DoneAgentHasNoLive(t *testing.T) {
+	s, h, id := startFlowAgent(t, liveCall("t1", "Bash", "command", "make"))
+	postAgentEvents(t, s, `{"event":"stop","session_id":"s-flow","agent_id":"a1","last_assistant_message":"done"}`)
+	agents := flowAgents(t, h, id)
+	if _, ok := agents[0]["live"]; ok || agents[0]["status"] != "done" {
+		t.Errorf("agent = %v, want done without live", agents[0])
+	}
+}
+
+func TestHandleFlowAgents_NoAgentsIsAnEmptyList(t *testing.T) {
+	s, h := flowTestServer(t)
+	f, err := s.flows.Observe(flow.Observation{SessionID: "s-flow", Kind: "skill", Skill: "superpowers:writing-plans"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agents := flowAgents(t, h, f.ID); len(agents) != 0 {
+		t.Errorf("agents = %v, want none", agents)
+	}
+}
+
+func TestHandleFlowAgents_UnknownFlowIs404(t *testing.T) {
+	_, h := flowTestServer(t)
+	if w := doFlow(h, "GET", "/api/flows/nope/agents", ""); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "error") {
+		t.Errorf("code = %d %s, want a JSON 404", w.Code, w.Body.String())
 	}
 }

@@ -27,6 +27,7 @@ func (s *Server) registerFlowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/flows/observe", s.handleObserveFlow)
 	mux.HandleFunc("GET /api/flows", s.handleListFlows)
 	mux.HandleFunc("GET /api/flows/{id}", s.handleGetFlow)
+	mux.HandleFunc("GET /api/flows/{id}/agents", s.handleFlowAgents)
 	mux.HandleFunc("PUT /api/flows/{id}/steps", s.handleSetFlowSteps)
 	mux.HandleFunc("POST /api/flows/{id}/close", s.handleCloseFlow)
 	mux.HandleFunc("POST /api/flows/{id}/approve", s.handleApproveFlow)
