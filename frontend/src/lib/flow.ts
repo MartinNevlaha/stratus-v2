@@ -1,4 +1,4 @@
-import type { Difficulty, Flow, FlowStepStatus, SessionCheck, WorkflowAgent } from './types'
+import type { Difficulty, Flow, FlowStepStatus, SessionCheck, TranscriptStep, WorkflowAgent } from './types'
 
 export const STEP_LABELS: Record<string, string> = {
   clarify: 'Ujasnenie',
@@ -64,4 +64,31 @@ export function stepClass(status: FlowStepStatus): string {
 export function taskProgress(flow: Flow): { done: number; total: number } {
   const tasks = flow.tasks ?? []
   return { done: tasks.filter(t => t.status === 'done').length, total: tasks.length }
+}
+
+export type ActivityKind = 'write' | 'read' | 'run' | 'think' | 'use'
+
+const TOOL_ACTIVITY: Record<string, { kind: ActivityKind; verb: string }> = {
+  Write: { kind: 'write', verb: 'upravuje' },
+  Edit: { kind: 'write', verb: 'upravuje' },
+  NotebookEdit: { kind: 'write', verb: 'upravuje' },
+  Read: { kind: 'read', verb: 'číta' },
+  Grep: { kind: 'read', verb: 'číta' },
+  Glob: { kind: 'read', verb: 'číta' },
+  Bash: { kind: 'run', verb: 'spúšťa' },
+}
+
+// What an agent does in a step; without a running step it thinks.
+export function activityOf(step?: TranscriptStep): { kind: ActivityKind; verb: string } {
+  if (!step) return { kind: 'think', verb: 'premýšľa' }
+  if (step.kind === 'text') return { kind: 'think', verb: 'píše' }
+  return TOOL_ACTIVITY[step.name ?? ''] ?? { kind: 'use', verb: 'používa' }
+}
+
+// "48 s", "2 min 17 s", "1 h 5 min".
+export function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  if (s < 60) return `${s} s`
+  const [big, small, units] = s < 3600 ? [Math.floor(s / 60), s % 60, ['min', 's']] : [Math.floor(s / 3600), Math.floor((s % 3600) / 60), ['h', 'min']]
+  return small ? `${big} ${units[0]} ${small} ${units[1]}` : `${big} ${units[0]}`
 }

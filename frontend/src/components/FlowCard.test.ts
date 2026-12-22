@@ -6,11 +6,11 @@ import { reactiveFlowProps } from './flowCardProps.svelte'
 import type { Flow } from '$lib/types'
 import { terminalFocus } from '$lib/terminalFocus.svelte'
 
-const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, setFlowReminders, resolveSuggestion, listTerminals } = vi.hoisted(() => ({
+const { closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, setFlowReminders, resolveSuggestion, listTerminals, getFlowAgents } = vi.hoisted(() => ({
   closeFlow: vi.fn(), setTaskDifficulty: vi.fn(), startCoordinator: vi.fn(), resumeFlow: vi.fn(),
-  getFlowLead: vi.fn(), startFlowLead: vi.fn(), freshContext: vi.fn(), setFlowReminders: vi.fn(), resolveSuggestion: vi.fn(), listTerminals: vi.fn(),
+  getFlowLead: vi.fn(), startFlowLead: vi.fn(), freshContext: vi.fn(), setFlowReminders: vi.fn(), resolveSuggestion: vi.fn(), listTerminals: vi.fn(), getFlowAgents: vi.fn(),
 }))
-vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, setFlowReminders, resolveSuggestion }))
+vi.mock('$lib/api', () => ({ closeFlow, setTaskDifficulty, startCoordinator, resumeFlow, getFlowLead, startFlowLead, freshContext, setFlowReminders, resolveSuggestion, getFlowAgents }))
 vi.mock('$lib/terminals', () => ({ listTerminals }))
 
 const flow = {
@@ -45,11 +45,12 @@ beforeEach(() => {
     { id: 'lead-1', kind: 'lead', session: { session_id: 's1' } },
   ])
   getFlowLead.mockResolvedValue({ session_id: 's1', running: false, terminal_id: '', label: '', transcript: 'ok' })
+  getFlowAgents.mockResolvedValue({ agents: [] })
 })
 
 afterEach(() => {
   vi.restoreAllMocks(); closeFlow.mockReset(); setTaskDifficulty.mockReset(); startCoordinator.mockReset(); resumeFlow.mockReset()
-  getFlowLead.mockReset(); startFlowLead.mockReset(); freshContext.mockReset(); setFlowReminders.mockReset(); resolveSuggestion.mockReset(); listTerminals.mockReset()
+  getFlowLead.mockReset(); startFlowLead.mockReset(); freshContext.mockReset(); setFlowReminders.mockReset(); resolveSuggestion.mockReset(); listTerminals.mockReset(); getFlowAgents.mockReset()
   terminalFocus.id = null
 })
 
@@ -816,5 +817,21 @@ it('should show the error of a failed add on a collapsed card', async () => {
   try {
     buttonOf(target, 'Pridať do CLAUDE.md')!.click()
     await vi.waitFor(() => expect(target.textContent).toContain('Zápis do CLAUDE.md zlyhal.'))
+  } finally { await cleanup() }
+})
+
+it('should show the live agents of a running flow under its lead', async () => {
+  const { target, cleanup } = await render(flow)
+  try {
+    await vi.waitFor(() => expect(target.querySelector('.lead')?.textContent).toContain('Vedenie'))
+    expect(getFlowAgents).toHaveBeenCalledWith('f1')
+  } finally { await cleanup() }
+})
+
+it('should not load agents of an ended flow', async () => {
+  const { cleanup } = await render({ ...flow, status: 'done' } as Flow)
+  try {
+    await new Promise(r => setTimeout(r, 400))
+    expect(getFlowAgents).not.toHaveBeenCalled()
   } finally { await cleanup() }
 })

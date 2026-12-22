@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from './flow'
+import { activityOf, elapsed, DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from './flow'
 import type { Flow } from './types'
 
 const base = { tasks: [] } as unknown as Flow
@@ -46,3 +46,23 @@ describe('DIFFICULTY_LABELS', () => {
   })
 })
 
+
+describe('activityOf', () => {
+  it.each([
+    ['Write', 'write', 'upravuje'], ['Edit', 'write', 'upravuje'], ['NotebookEdit', 'write', 'upravuje'],
+    ['Read', 'read', 'číta'], ['Grep', 'read', 'číta'], ['Glob', 'read', 'číta'],
+    ['Bash', 'run', 'spúšťa'], ['mcp__stratus__retrieve', 'use', 'používa'],
+  ])('should name what %s does', (name, kind, verb) => {
+    expect(activityOf({ kind: 'tool', name })).toEqual({ kind, verb })
+  })
+  it('should tell writing a message from thinking', () => {
+    expect(activityOf({ kind: 'text', text: 'x' })).toEqual({ kind: 'think', verb: 'píše' })
+    expect(activityOf(undefined)).toEqual({ kind: 'think', verb: 'premýšľa' })
+  })
+})
+
+describe('elapsed', () => {
+  it.each([[48_000, '48 s'], [137_000, '2 min 17 s'], [240_000, '4 min'], [3_900_000, '1 h 5 min'], [-5, '0 s']])('should format %i ms', (ms, want) => {
+    expect(elapsed(ms)).toBe(want)
+  })
+})

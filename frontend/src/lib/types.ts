@@ -101,6 +101,18 @@ export interface TranscriptStep {
   text?: string
 }
 
+// What a running agent does now: its last steps and the tool call that has not ended yet.
+export interface AgentLive {
+  steps: TranscriptStep[]
+  current?: TranscriptStep
+  quiet: boolean
+  last_write: string
+}
+
+export interface FlowAgent extends WorkflowAgent {
+  live?: AgentLive
+}
+
 export interface AgentTranscript {
   steps: TranscriptStep[]
   usage: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number } | null

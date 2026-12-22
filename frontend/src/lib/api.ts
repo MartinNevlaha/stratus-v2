@@ -8,6 +8,7 @@ import type {
   WorkflowState,
   WorkflowAgentsResponse,
   AgentTranscript,
+  FlowAgent,
   WorkflowDenial,
   MissionAgent,
   RunComparison,
@@ -196,6 +197,8 @@ export const getRunComparison = (id: string) =>
   get<RunComparison>(`/workflows/${encodeURIComponent(id)}/comparison`)
 export const getAgentTranscript = (workflowId: string, agentId: string) =>
   get<AgentTranscript>(`/workflows/${encodeURIComponent(workflowId)}/agents/${encodeURIComponent(agentId)}/transcript`)
+export const getFlowAgents = (id: string) =>
+  get<{ agents: FlowAgent[] }>(`/flows/${encodeURIComponent(id)}/agents`)
 export const listAllAgents = (params?: Record<string, string>) =>
   get<{ agents: MissionAgent[] }>('/workflow-agents', params)
 export const abortWorkflow = (id: string) =>

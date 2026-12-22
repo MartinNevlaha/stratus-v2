@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FlowAgents from './FlowAgents.svelte'
   import { closeFlow, freshContext, getFlowLead, resolveSuggestion, resumeFlow, setFlowReminders, setTaskDifficulty, startCoordinator, startFlowLead } from '$lib/api'
   import { codeOf, messageOf } from '$lib/apiMessage'
   import { DIFFICULTY_LABELS, STEP_LABELS, stepClass, taskProgress } from '$lib/flow'
@@ -273,6 +274,10 @@
         <span class="step {stepClass(step.status)}">{STEP_LABELS[step.key] ?? step.key}</span>
       {/each}
     </div>
+
+    {#if running}
+      <FlowAgents flowId={flow.id} lead={coordinatorShown ? 'Koordinátor' : leadRunning ? 'Vedenie' : ''} />
+    {/if}
 
     {#if flow.reason}<div class="flow-reason">{flow.reason}</div>{/if}
 
