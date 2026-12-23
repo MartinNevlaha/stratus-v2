@@ -24,7 +24,7 @@ Otvorenie v editore alebo termináli, pravý klik s ponukou, tlačidlo v dashboa
 
 ## Prístupy
 
-1. **Tlačidlo v riadku, otvára okno appky** (vybraté): akcia je viditeľná a nepotrebuje bežiaci server. Použije sa `app.Env.OpenFileManager` z Wails.
+1. **Tlačidlo v riadku, otvára okno appky** (vybraté): akcia je viditeľná a nepotrebuje bežiaci server. Priečinok otvorí `xdg-open`. (Zmenené pri plánovaní: `app.Env.OpenFileManager` z Wails čaká na správcu súborov v hlavnom vlákne okna a po 10 s ho ukončí, takže by okno mohlo zamrznúť a správca súborov sa zavrieť.)
 2. Pravý klik s ponukou: na jednu akciu zbytočne skryté.
 3. Tlačidlo v dashboarde: nie je v ľavom paneli a vyžaduje bežiaci server.
 
