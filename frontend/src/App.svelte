@@ -11,6 +11,7 @@
   import Settings from './routes/Settings.svelte'
   import Wiki from './routes/Wiki.svelte'
   import TerminalTabs from './components/TerminalTabs.svelte'
+  import WeeklyLimit from './components/WeeklyLimit.svelte'
   import ToastStack from './components/ToastStack.svelte'
 
   onMount(() => {
@@ -83,6 +84,8 @@
         {appState.updateInProgress ? 'Updating…' : `↑ v${appState.version.latest}`}
       </button>
     {/if}
+
+    <WeeklyLimit />
 
     <div class="status-dot" class:connected={appState.connected} title={appState.connected ? 'Live' : 'Reconnecting…'}></div>
   </header>

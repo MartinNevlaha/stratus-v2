@@ -1,4 +1,4 @@
-// Helpers for the subscription limits panel on the Tím page.
+// Helpers for the subscription limits panel on the Tím page and the weekly limit in the header.
 
 export type LimitLevel = 'ok' | 'warn' | 'high'
 
