@@ -924,6 +924,40 @@ func TestRestart_UnknownRoot404(t *testing.T) {
 	}
 }
 
+func TestOpenFolder_OpensRegisteredRoot(t *testing.T) {
+	var opened []string
+	e := newEnv(t, func(o *Options) {
+		o.OpenFolder = func(root string) error { opened = append(opened, root); return nil }
+	})
+	resp, body := e.call(t, "POST", "/api/projects/folder", `{"root":`+jsonStr(e.root)+`}`)
+	wantStatus(t, resp, body, http.StatusNoContent)
+	if len(opened) != 1 || opened[0] != e.root {
+		t.Errorf("opened = %v, want [%s]", opened, e.root)
+	}
+	if len(e.servers.ensured) != 0 {
+		t.Error("opening the folder must not start the server")
+	}
+}
+
+func TestOpenFolder_UnknownRoot404(t *testing.T) {
+	called := false
+	e := newEnv(t, func(o *Options) { o.OpenFolder = func(string) error { called = true; return nil } })
+	resp, body := e.call(t, "POST", "/api/projects/folder", `{"root":"/not/registered"}`)
+	wantStatus(t, resp, body, http.StatusNotFound)
+	if called {
+		t.Error("an unregistered root must not be opened")
+	}
+}
+
+func TestOpenFolder_ErrorIs500(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.OpenFolder = func(string) error { return errors.New("no file manager") } })
+	resp, body := e.call(t, "POST", "/api/projects/folder", `{"root":`+jsonStr(e.root)+`}`)
+	wantStatus(t, resp, body, http.StatusInternalServerError)
+	if !strings.Contains(body, "no file manager") {
+		t.Errorf("body = %q", body)
+	}
+}
+
 func TestNewToken_IsRandomHex(t *testing.T) {
 	a, err := NewToken()
 	if err != nil {

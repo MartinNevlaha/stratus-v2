@@ -30,6 +30,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/desktop"
+	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/folder"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/icon"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/lifecycle"
 	"github.com/MartinNevlaha/stratus-v2/cmd/stratus-app/internal/loginenv"
@@ -215,6 +216,7 @@ func runApp(hidden bool) error {
 			}
 			return dir, nil
 		},
+		OpenFolder:     folder.Open,
 		ReadClipboard:  app.Clipboard.Text,
 		WriteClipboard: app.Clipboard.SetText,
 	})

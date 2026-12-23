@@ -63,6 +63,7 @@ type Options struct {
 	Installed      func() string // installed stratus version, "" unknown
 	StratusMissing bool
 	PickFolder     func() (string, error) // "" when cancelled
+	OpenFolder     func(root string) error
 	ReadClipboard  func() (string, bool)
 	WriteClipboard func(string) bool
 
@@ -120,6 +121,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/projects", s.handleAddProject)
 	api.HandleFunc("DELETE /api/projects", s.handleRemoveProject)
 	api.HandleFunc("POST /api/projects/open", s.handleOpenProject)
+	api.HandleFunc("POST /api/projects/folder", s.handleOpenFolder)
 	api.HandleFunc("POST /api/pick-folder", s.handlePickFolder)
 	api.HandleFunc("POST /api/servers/restart", s.handleRestart)
 	api.HandleFunc("GET /api/clipboard", s.handleReadClipboard)
@@ -476,6 +478,20 @@ func (s *Server) handleOpenProject(w http.ResponseWriter, r *http.Request) {
 		"port": port,
 		"url":  fmt.Sprintf("http://127.0.0.1:%d/", port),
 	})
+}
+
+// handleOpenFolder shows the project's folder in the file manager. It leaves
+// the project's server and the last open project alone.
+func (s *Server) handleOpenFolder(w http.ResponseWriter, r *http.Request) {
+	root, ok := s.registeredRoot(w, r)
+	if !ok {
+		return
+	}
+	if err := s.opts.OpenFolder(root); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
