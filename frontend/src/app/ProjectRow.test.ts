@@ -16,9 +16,10 @@ function render(p: ProjectView, props: Record<string, unknown> = {}) {
   document.body.appendChild(target)
   const onSelect = vi.fn()
   const onRemove = vi.fn()
-  const app = mount(ProjectRow, { target, props: { project: p, selected: false, onSelect, onRemove, ...props } })
+  const onOpenFolder = vi.fn()
+  const app = mount(ProjectRow, { target, props: { project: p, selected: false, onSelect, onRemove, onOpenFolder, ...props } })
   flushSync()
-  return { target, app, onSelect, onRemove }
+  return { target, app, onSelect, onRemove, onOpenFolder }
 }
 
 it('should show the waiting badge and subtitle', () => {
@@ -46,6 +47,20 @@ it('should select the project when the row is clicked', () => {
   try {
     ;(target.querySelector('.select') as HTMLButtonElement).click()
     expect(onSelect).toHaveBeenCalledOnce()
+  } finally {
+    unmount(app)
+  }
+})
+
+it('should open the folder without selecting or removing the project', () => {
+  const { target, app, onSelect, onRemove, onOpenFolder } = render(project({ running: false }))
+  try {
+    const btn = target.querySelector('button[aria-label="Otvoriť priečinok"]') as HTMLButtonElement
+    expect(btn.title).toBe('Otvoriť priečinok /p/alfa')
+    btn.click()
+    expect(onOpenFolder).toHaveBeenCalledOnce()
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(onRemove).not.toHaveBeenCalled()
   } finally {
     unmount(app)
   }

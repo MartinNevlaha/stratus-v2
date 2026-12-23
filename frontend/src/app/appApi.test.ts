@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { getState, pickFolder, removeProject, restartServer } from './appApi'
+import { getState, openFolder, pickFolder, removeProject, restartServer } from './appApi'
 
 function reply(status: number, body?: unknown): Response {
   return new Response(body === undefined ? null : JSON.stringify(body), { status })
@@ -30,6 +30,16 @@ describe('appApi', () => {
   it('should throw HTTP status when the error has no text', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(500)))
     await expect(removeProject('/p')).rejects.toThrow('HTTP 500')
+  })
+
+  it('should ask the app to open the project folder', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(204))
+    vi.stubGlobal('fetch', fetchMock)
+    await openFolder('/p/x')
+    const [path, init] = fetchMock.mock.calls[0]
+    expect(path).toBe('/api/projects/folder')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe('{"root":"/p/x"}')
   })
 
   it('should return null from pickFolder on 204', async () => {

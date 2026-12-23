@@ -7,8 +7,9 @@
     selected: boolean
     onSelect: () => void
     onRemove: () => void
+    onOpenFolder: () => void
   }
-  let { project, selected, onSelect, onRemove }: Props = $props()
+  let { project, selected, onSelect, onRemove, onOpenFolder }: Props = $props()
 
   const state = $derived(project.error ? 'error' : project.running ? 'running' : 'stopped')
 
@@ -26,7 +27,18 @@
     </span>
     {#if project.waiting > 0}<span class="badge">{project.waiting}</span>{/if}
   </button>
-  <button type="button" class="remove" aria-label="Odobrať projekt" onclick={remove}>×</button>
+  <button
+    type="button"
+    class="action folder"
+    aria-label="Otvoriť priečinok"
+    title="Otvoriť priečinok {project.root}"
+    onclick={onOpenFolder}
+  >
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+      <path d="M1.75 3.25h4.5l1.5 2h6.5v7.5H1.75z" />
+    </svg>
+  </button>
+  <button type="button" class="action remove" aria-label="Odobrať projekt" onclick={remove}>×</button>
 </div>
 
 <style>
@@ -90,10 +102,9 @@
     border-radius: 10px;
     padding: 0 7px;
   }
-  .remove {
+  .action {
     flex: none;
     width: 24px;
-    margin-right: 4px;
     background: none;
     border: none;
     color: #8b949e;
@@ -101,9 +112,12 @@
     cursor: pointer;
     visibility: hidden;
   }
-  .row:hover .remove,
-  .remove:focus-visible {
+  .row:hover .action,
+  .row:focus-within .action {
     visibility: visible;
   }
+  .folder svg { vertical-align: middle; }
+  .folder:hover { color: #c9d1d9; }
+  .remove { margin-right: 4px; }
   .remove:hover { color: #f85149; }
 </style>

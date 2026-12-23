@@ -73,6 +73,11 @@ export function openProject(root: string): Promise<{ port: number; url: string }
   return json('POST', '/api/projects/open', { root })
 }
 
+/** Shows the project's folder in the file manager. */
+export async function openFolder(root: string): Promise<void> {
+  await request('POST', '/api/projects/folder', { root })
+}
+
 export async function addProject(root: string): Promise<void> {
   await request('POST', '/api/projects', { root })
 }

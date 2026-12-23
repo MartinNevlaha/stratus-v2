@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   getState: vi.fn(),
   subscribe: vi.fn(),
   openProject: vi.fn(),
+  openFolder: vi.fn(),
   removeProject: vi.fn(),
   restartServer: vi.fn(),
   readAppClipboard: vi.fn(),
@@ -73,6 +74,26 @@ describe('App', () => {
     await start(stateOf([project('/p/alfa')]))
     expect(text()).toContain('Vyber projekt vľavo alebo ho pridaj.')
     expect(api.openProject).not.toHaveBeenCalled()
+  })
+
+  it('should open the folder of a stopped project without starting it', async () => {
+    api.openFolder.mockResolvedValue(undefined)
+    await start(stateOf([project('/p/alfa', { running: false })]))
+    ;(target.querySelector('button[aria-label="Otvoriť priečinok"]') as HTMLButtonElement).click()
+    expect(api.openFolder).toHaveBeenCalledWith('/p/alfa')
+    expect(api.openProject).not.toHaveBeenCalled()
+  })
+
+  it('should tell why the folder could not be opened', async () => {
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    try {
+      api.openFolder.mockRejectedValue(new Error('gone'))
+      await start(stateOf([project('/p/alfa')]))
+      ;(target.querySelector('button[aria-label="Otvoriť priečinok"]') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(alert).toHaveBeenCalledWith('Priečinok projektu alfa sa nepodarilo otvoriť: gone'))
+    } finally {
+      alert.mockRestore()
+    }
   })
 
   it('should show the open error and retry', async () => {

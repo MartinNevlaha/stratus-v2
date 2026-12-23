@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { APP_MSG } from '$lib/embed'
   import {
-    getState, subscribe, openProject, removeProject, restartServer, readAppClipboard, writeAppClipboard,
+    getState, subscribe, openProject, openFolder, removeProject, restartServer, readAppClipboard, writeAppClipboard,
     type AppState, type ProjectView,
   } from './appApi'
   import { handleFrameMessage } from './bridge'
@@ -156,6 +156,14 @@
     }
   }
 
+  async function showFolder(p: ProjectView) {
+    try {
+      await openFolder(p.root)
+    } catch (e) {
+      window.alert(`Priečinok projektu ${p.name} sa nepodarilo otvoriť: ${message(e)}`)
+    }
+  }
+
   async function restartAll() {
     restartErrors = []
     for (const p of [...outdated]) {
@@ -222,6 +230,7 @@
           selected={p.root === selectedRoot}
           onSelect={() => select(p.root)}
           onRemove={() => remove(p)}
+          onOpenFolder={() => showFolder(p)}
         />
       {/each}
     </div>
