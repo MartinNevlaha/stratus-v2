@@ -683,7 +683,7 @@ func TestRemind_NamesOpenTasksAndTheWayOut(t *testing.T) {
 	f := remindFlow("done", "done", "pending", "pending")
 	reason, ok := f.Remind("Koordinátorovi", t1)
 	want := "Realizácia ešte nie je hotová: chýbajú úlohy 3, 4. Pokračuj podľa záznamu SDD. " +
-		"Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion. " +
+		"Otvorené body rozhodni sám a rozhodnutie zapíš do záznamu; cez AskUserQuestion sa pýtaj len pred nevratným krokom, zlúčením, pushom alebo nasadením. " +
 		"Ak ťa používateľ požiadal prestať, skonči bez ďalšej práce."
 	if !ok || reason != want {
 		t.Errorf("Remind = %q %v, want %q", reason, ok, want)

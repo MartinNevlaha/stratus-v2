@@ -147,6 +147,16 @@ func TestFlowApprove_AsksForTheCoordinatorOnlyWhenTrue(t *testing.T) {
 	}
 }
 
+func TestFlowApprove_PassesThePlanPath(t *testing.T) {
+	s, rec := flowAPI(t)
+	if _, err := s.tools["flow_approve"].Handler(map[string]any{"flow_id": "flow-1", "summary": "S", "plan_path": "/p/docs/superpowers/plans/x.md"}); err != nil {
+		t.Fatalf("flow_approve: %v", err)
+	}
+	if want := map[string]any{"summary": "S", "plan_path": "/p/docs/superpowers/plans/x.md"}; !reflect.DeepEqual(rec.body, want) {
+		t.Errorf("body = %v, want %v", rec.body, want)
+	}
+}
+
 func TestFlowApprove_PostsToAPI(t *testing.T) {
 	s, rec := flowAPI(t)
 	tool, ok := s.tools["flow_approve"]

@@ -353,7 +353,7 @@ func planFlow(t *testing.T, s *Server, h http.Handler, approved bool) *flow.Flow
 		t.Fatal(err)
 	}
 	if approved {
-		if _, err := s.flows.Approve(id, "Adds the cart"); err != nil {
+		if _, err := s.flows.Approve(id, "Adds the cart", ""); err != nil {
 			t.Fatal(err)
 		}
 	}

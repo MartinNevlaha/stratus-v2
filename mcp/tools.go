@@ -212,6 +212,7 @@ func RegisterTools(s *Server, apiBase string, httpClient *http.Client) {
 			opt("flow_id", "string", "ID of the flow, as flow_start returned it"),
 			opt("session_id", "string", "The session_id from the \"Stratus comms\" context line; used when flow_id is not given"),
 			req("summary", "string", "One sentence on what the plan does and how many tasks it has"),
+			opt("plan_path", "string", "Absolute path of the plan file in docs/superpowers/plans/; pass it every time, so Stratus reads the plan however it was written"),
 			opt("coordinator", "boolean", "true only when the user asked for the Koordinátor to carry out the plan in its own tab; without it you carry out the approved plan yourself"),
 		),
 		Meta: map[string]any{"anthropic/requiresUserInteraction": true},
@@ -228,6 +229,9 @@ func RegisterTools(s *Server, apiBase string, httpClient *http.Client) {
 				}
 			}
 			body := map[string]any{"summary": args["summary"]}
+			if p, _ := args["plan_path"].(string); p != "" {
+				body["plan_path"] = p
+			}
 			if args["coordinator"] == true {
 				body["coordinator"] = true
 			}

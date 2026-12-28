@@ -375,6 +375,25 @@ func TestHandleApproveFlow_NoPlanBadRequest(t *testing.T) {
 	}
 }
 
+func TestHandleApproveFlow_ReadsThePlanPath(t *testing.T) {
+	_, h := flowTestServer(t)
+	f := decodeFlow(t, doFlow(h, "POST", "/api/flows", `{"title":"Add search","reason":"x","session_id":"s1","steps":["plan"]}`))
+	plan := filepath.Join(t.TempDir(), "docs/superpowers/plans/x.md")
+	if err := os.MkdirAll(filepath.Dir(plan), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plan, []byte("### Task 1: One\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := doFlow(h, "POST", "/api/flows/"+f.ID+"/approve", `{"summary":"ok","plan_path":"`+plan+`"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
+	}
+	if got := decodeFlow(t, w); got.Approval == nil || got.Approval.Tasks != 1 {
+		t.Errorf("approval = %+v", got.Approval)
+	}
+}
+
 func TestHandleSetTaskDifficulty_Updates(t *testing.T) {
 	_, h := flowTestServer(t)
 	f := startFlowWithPlan(t, h)

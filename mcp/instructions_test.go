@@ -28,7 +28,7 @@ func TestInstructions_FitTheLimit(t *testing.T) {
 
 func TestInstructions_LeadGetsTheFlowGuideOnce(t *testing.T) {
 	got := Instructions("lead", roles.Default())
-	for _, want := range []string{"flow_start", "flow_approve", "coordinator: true", "superpowers:brainstorming", "retrieve", "**Náročnosť:** jednoduchá|bežná|náročná", "Claude Code asks the user to approve it"} {
+	for _, want := range []string{"flow_start", "flow_approve", "coordinator: true", "superpowers:brainstorming", "retrieve", "**Náročnosť:** jednoduchá|bežná|náročná", "Claude Code asks the user to approve it", "### Task N:", "plan_path", "without asking"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lead instructions lack %q", want)
 		}

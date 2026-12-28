@@ -219,12 +219,13 @@ type coordinatorOutcome struct {
 func (s *Server) handleApproveFlow(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Summary     string `json:"summary"`
+		PlanPath    string `json:"plan_path"`
 		Coordinator bool   `json:"coordinator"`
 	}
 	if !decodeFlowBody(w, r, &in) {
 		return
 	}
-	f, err := s.flows.Approve(r.PathValue("id"), in.Summary)
+	f, err := s.flows.Approve(r.PathValue("id"), in.Summary, in.PlanPath)
 	if err != nil {
 		flowError(w, "approve flow", err)
 		return

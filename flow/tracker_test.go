@@ -1033,7 +1033,7 @@ func TestTrackerObserve_ImplementWithoutApprovalWarns(t *testing.T) {
 	if !hasWarning(got, warnNoApproval) {
 		t.Fatalf("warnings = %v; want %q", got.Warnings, warnNoApproval)
 	}
-	got, err := tr.Approve(f.ID, "súhlasím")
+	got, err := tr.Approve(f.ID, "súhlasím", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1055,16 +1055,49 @@ func TestTrackerObserve_ImplementWithoutApprovalWarns(t *testing.T) {
 	}
 }
 
+// A plan written through Bash sends no file event, so the approval names the file itself.
+func TestTrackerApprove_ReadsTheNamedPlan(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Plán z Bashu", "s1", "plan", "implement")
+	plan := filepath.Join(t.TempDir(), "docs/superpowers/plans/x.md")
+	writeFile(t, plan, approvalPlan)
+	got, err := tr.Approve(f.ID, "ok", plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Approval == nil || got.Approval.Tasks != 2 || got.PlanPath != plan {
+		t.Fatalf("approved = %+v", got)
+	}
+	// The plan changed unseen: naming it again renews the approval instead of a conflict.
+	writeFile(t, plan, approvalPlan+"\n### Task 3: Three\n")
+	if got, err = tr.Approve(f.ID, "ok", plan); err != nil || got.Approval.Tasks != 3 || got.Approval.Stale {
+		t.Fatalf("approved again = %+v, %v", got, err)
+	}
+}
+
+func TestTrackerApprove_RejectsABadPlanPath(t *testing.T) {
+	tr, _, _, _ := newTestTracker(t)
+	f := mustStart(t, tr, "Zlá cesta", "s1", "plan")
+	root := t.TempDir()
+	other := filepath.Join(root, "notes.md")
+	writeFile(t, other, approvalPlan)
+	for _, p := range []string{"docs/superpowers/plans/x.md", other, filepath.Join(root, "docs/superpowers/plans/none.md")} {
+		if _, err := tr.Approve(f.ID, "ok", p); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "plan_path") {
+			t.Errorf("plan_path %q: err = %v, want ErrInvalid naming plan_path", p, err)
+		}
+	}
+}
+
 func TestTrackerApprove_ClosedFlowInvalid(t *testing.T) {
 	tr, _, _, _ := newTestTracker(t)
 	f := mustStart(t, tr, "Zatvorený", "s1", "plan")
 	if _, err := tr.Close(f.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tr.Approve(f.ID, "x"); !errors.Is(err, ErrInvalid) {
+	if _, err := tr.Approve(f.ID, "x", ""); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("closed err = %v", err)
 	}
-	if _, err := tr.Approve("flow-none", "x"); !errors.Is(err, ErrNotFound) {
+	if _, err := tr.Approve("flow-none", "x", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown err = %v", err)
 	}
 }
@@ -1073,12 +1106,12 @@ func TestTrackerApprove_ValidatesSummary(t *testing.T) {
 	tr, _, _, _ := newTestTracker(t)
 	f := mustStart(t, tr, "Súhrn", "s1", "plan")
 	for _, sum := range []string{"", "   ", strings.Repeat("š", 501)} {
-		if _, err := tr.Approve(f.ID, sum); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "summary") {
+		if _, err := tr.Approve(f.ID, sum, ""); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "summary") {
 			t.Errorf("summary len %d err = %v", len(sum), err)
 		}
 	}
 	// No plan yet: valid summary, but nothing to approve.
-	if _, err := tr.Approve(f.ID, "ok"); !errors.Is(err, ErrInvalid) {
+	if _, err := tr.Approve(f.ID, "ok", ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("no plan err = %v", err)
 	}
 }
@@ -1111,7 +1144,7 @@ func TestTrackerSetDifficulty_BadKeyInvalid(t *testing.T) {
 	if st := storedFlow(t, s, f.ID); st.DifficultyOverrides[2] != Hard {
 		t.Fatalf("stored overrides = %v", st.DifficultyOverrides)
 	}
-	if _, err := tr.Approve(f.ID, "ok"); err != nil {
+	if _, err := tr.Approve(f.ID, "ok", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tr.SetDifficulty(f.ID, 1, "simple"); !errors.Is(err, ErrConflict) {
@@ -1643,7 +1676,7 @@ func TestTrackerRemind_OnlyWhileTasksOpen(t *testing.T) {
 	partial := coordinatedFlow(t, tr, "Task 1: complete (commits aaaaaaa..bbbbbbb)\nTask 2: complete (commits bbbbbbb..ccccccc)\n")
 	reason, ok, err := tr.Remind(partial.ID, "Koordinátorovi")
 	want := "Realizácia ešte nie je hotová: chýbajú úlohy 3. Pokračuj podľa záznamu SDD. " +
-		"Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion. " +
+		"Otvorené body rozhodni sám a rozhodnutie zapíš do záznamu; cez AskUserQuestion sa pýtaj len pred nevratným krokom, zlúčením, pushom alebo nasadením. " +
 		"Ak ťa používateľ požiadal prestať, skonči bez ďalšej práce."
 	if err != nil || !ok || reason != want {
 		t.Fatalf("2 of 3 done: Remind = %q %v %v, want %q", reason, ok, err, want)
@@ -1817,7 +1850,7 @@ func TestTrackerStart_PreFlowStepStartsWhenItsSkillRan(t *testing.T) {
 func TestHandOverLead_MovesTheLeadAndKeepsTheApproval(t *testing.T) {
 	tr, s, _, notified := newTestTracker(t)
 	f := coordinatedFlow(t, tr, "")
-	if _, err := tr.Approve(f.ID, "súhlasím"); err != nil {
+	if _, err := tr.Approve(f.ID, "súhlasím", ""); err != nil {
 		t.Fatal(err)
 	}
 	before := storedFlow(t, s, f.ID)

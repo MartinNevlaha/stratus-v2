@@ -221,8 +221,10 @@ func (t *Tracker) SetSteps(id string, steps []string, reason string) (*Flow, err
 }
 
 // Approve records the user's approval of the flow's plan. Only a running flow
-// can be approved; summary must be 1 to 500 characters.
-func (t *Tracker) Approve(id, summary string) (*Flow, error) {
+// can be approved; summary must be 1 to 500 characters. planPath, unless "", is
+// the absolute path of the plan file, read first: a plan written through Bash
+// sends no file event, and the approval would fail after the user agreed.
+func (t *Tracker) Approve(id, summary, planPath string) (*Flow, error) {
 	summary = strings.TrimSpace(summary)
 	if err := checkText("summary", summary, 500); err != nil {
 		return nil, err
@@ -235,6 +237,18 @@ func (t *Tracker) Approve(id, summary string) (*Flow, error) {
 	}
 	if f.Status != "running" {
 		return nil, fmt.Errorf("%w: flow %s has already ended", ErrInvalid, id)
+	}
+	if planPath != "" {
+		kind, rel := ClassifyPath(planPath)
+		if kind != PathPlan || !filepath.IsAbs(planPath) {
+			return nil, fmt.Errorf("%w: plan_path must be the absolute path of a docs/superpowers/plans/*.md file", ErrInvalid)
+		}
+		if _, err := t.stat(planPath); errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: plan_path: no file %s", ErrInvalid, rel)
+		}
+		if err := t.applyFiles(f, []string{planPath}); err != nil {
+			return nil, fmt.Errorf("approve plan of flow %s: %w", id, err)
+		}
 	}
 	at := t.stamp()
 	if err := f.Approve(summary, at); err != nil {

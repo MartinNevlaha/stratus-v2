@@ -408,7 +408,7 @@ func (f *Flow) ApplyLedger(path, content string, mtime int64) {
 // (ErrConflict); a stale approval can be given again.
 func (f *Flow) Approve(summary, at string) error {
 	if f.PlanContent == "" || len(f.Tasks) == 0 {
-		return fmt.Errorf("%w: approve: the flow has no plan with tasks", ErrInvalid)
+		return fmt.Errorf("%w: approve: the flow has no plan with tasks (pass plan_path; task headings are `### Task N: <title>`)", ErrInvalid)
 	}
 	if f.Approval != nil && !f.Approval.Stale {
 		return fmt.Errorf("%w: approve: the plan is already approved", ErrConflict)
@@ -536,7 +536,7 @@ func (f *Flow) Remind(who, at string) (string, bool) {
 		Change: fmt.Sprintf("Pripomienka %s (%d/%d)", who, f.Reminders.Count, MaxNudges)})
 	f.UpdatedAt = at
 	return "Realizácia ešte nie je hotová: chýbajú úlohy " + strings.Join(open, ", ") +
-		". Pokračuj podľa záznamu SDD. Ak potrebuješ rozhodnutie používateľa, opýtaj sa cez AskUserQuestion." +
+		". Pokračuj podľa záznamu SDD. Otvorené body rozhodni sám a rozhodnutie zapíš do záznamu; cez AskUserQuestion sa pýtaj len pred nevratným krokom, zlúčením, pushom alebo nasadením." +
 		" Ak ťa používateľ požiadal prestať, skonči bez ďalšej práce.", true
 }
 
