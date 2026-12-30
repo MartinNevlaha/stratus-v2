@@ -47,6 +47,8 @@
     Promise.all([loadPeers(), loadMessages()]).finally(() => (loading = false))
     const offs = [
       wsClient.on('peer_updated', refreshPeers.call),
+      // A restarted server sends no comms_paused: the notice comes with the peers.
+      wsClient.on('connected', refreshPeers.call),
       wsClient.on('message_sent', refreshMessages.call),
       wsClient.on('comms_paused', (msg) => (paused = (msg.payload as { paused: boolean }).paused)),
     ]

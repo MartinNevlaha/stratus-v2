@@ -58,3 +58,24 @@ it('should show the pause notice when the server reports it and follow comms_pau
     expect(target.textContent).toContain(PAUSED)
   } finally { await unmount(app); target.remove(); vi.restoreAllMocks() }
 })
+
+it('should load the pause notice again when the WebSocket connects', async () => {
+  let paused = true
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), 'http://localhost').pathname
+    if (path === '/api/peers') return new Response(JSON.stringify({ peers: [], auto_paused: paused }))
+    if (path === '/api/messages') return new Response(JSON.stringify({ messages: [] }))
+    return new Response(JSON.stringify({}), { status: 500 })
+  }))
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const app = mount(Team, { target })
+  try {
+    await vi.waitFor(() => expect(target.textContent).toContain(PAUSED))
+    // A restarted server counts from zero and sends no comms_paused for it.
+    paused = false
+    ;(wsClient as unknown as { emit(m: { type: string }): void }).emit({ type: 'connected' })
+    await vi.waitFor(() => expect(target.textContent).not.toContain(PAUSED))
+  } finally { await unmount(app); target.remove(); vi.restoreAllMocks() }
+})
