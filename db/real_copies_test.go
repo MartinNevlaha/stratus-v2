@@ -12,13 +12,13 @@ import (
 )
 
 // keptTables are the tables of kept features whose rows the migration must keep. The
-// schema const deletes two kinds of rows of removed features on purpose; deletedWhere
+// schema const deletes one kind of row of a removed feature on purpose; deletedWhere
 // repeats its predicate so the test expects exactly those rows to go.
 var keptTables = []struct{ name, deletedWhere string }{
 	{"workflows", ""},
 	{"wiki_pages", ""},
-	{"events", "type = 'codex_activity'"},      // the Codex adapter's activity log
-	{"peers", "session_key LIKE 'opencode:%'"}, // OpenCode sessions
+	{"events", "type = 'codex_activity'"}, // the Codex adapter's activity log
+	{"peers", ""},
 	{"messages", ""},
 }
 

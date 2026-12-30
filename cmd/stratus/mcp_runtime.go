@@ -13,11 +13,13 @@ func parseMCPRuntime(args []string) (mcp.RuntimeOptions, error) {
 			o.Runtime = args[i]
 		} else if args[i] == "--runtime=codex" {
 			o.Runtime = "codex"
+		} else if args[i] == "--runtime=opencode" {
+			o.Runtime = "opencode"
 		} else {
 			return o, fmt.Errorf("unknown MCP option %q", args[i])
 		}
 	}
-	if o.Runtime != "" && o.Runtime != "codex" {
+	if o.Runtime != "" && o.Runtime != "codex" && o.Runtime != "opencode" {
 		return o, fmt.Errorf("unsupported runtime %q", o.Runtime)
 	}
 	return o, nil

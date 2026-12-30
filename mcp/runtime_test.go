@@ -1,9 +1,11 @@
 package mcp
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	neturl "net/url"
+	"slices"
 	"testing"
 )
 
@@ -33,6 +35,23 @@ func TestCodexRuntime_RegistersOnlyCommsTools(t *testing.T) {
 	}
 	if got := s.instructionsText(); got != commsInstructions {
 		t.Errorf("instructions = %q, want commsInstructions", got)
+	}
+}
+
+// An OpenCode session only sends and receives messages, under its own peer key.
+func TestRegisterToolsForRuntime_OpenCode(t *testing.T) {
+	var calls []recordedCall
+	s := commsServer(t, "opencode", `{}`, &calls)
+	want := []string{"message_inbox", "message_send", "message_wait", "peer_rename", "peers_list"}
+	if got := slices.Sorted(maps.Keys(s.tools)); !slices.Equal(got, want) {
+		t.Errorf("tools = %v, want %v", got, want)
+	}
+	if got := s.instructionsText(); got != commsInstructions {
+		t.Errorf("instructions = %q, want commsInstructions", got)
+	}
+	callTool(t, s, "message_inbox", map[string]any{"session_id": "ses_a"})
+	if calls[0].Path != "/api/peers/opencode:ses_a/inbox/claim" {
+		t.Errorf("path = %s", calls[0].Path)
 	}
 }
 

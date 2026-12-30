@@ -15,3 +15,11 @@ func TestMCPRuntimeFlag_LegacyDefault(t *testing.T) {
 		t.Fatal("unknown accepted")
 	}
 }
+
+func TestParseMCPRuntime_OpenCode(t *testing.T) {
+	for _, args := range [][]string{{"--runtime", "opencode"}, {"--runtime=opencode"}} {
+		if o, err := parseMCPRuntime(args); err != nil || o.Runtime != "opencode" {
+			t.Errorf("parseMCPRuntime(%v) = %+v, %v", args, o, err)
+		}
+	}
+}

@@ -17,11 +17,12 @@ const tableFetchTimeout = time.Second
 
 type RuntimeOptions struct{ Runtime string }
 
-// RegisterToolsForRuntime registers the tool set of a runtime. A Codex session only
-// sends and receives messages: it gets the comms tools and nothing else.
+// RegisterToolsForRuntime registers the tool set of a runtime. A Codex or OpenCode
+// session only sends and receives messages: it gets the comms tools and nothing else.
 func RegisterToolsForRuntime(s *Server, base string, h *http.Client, opts RuntimeOptions) {
-	if opts.Runtime == "codex" {
-		registerCommsTools(s, base, h, codexSession)
+	mappers := map[string]sessionMapper{"codex": codexSession, "opencode": opencodeSession}
+	if mapSession, ok := mappers[opts.Runtime]; ok {
+		registerCommsTools(s, base, h, mapSession)
 		s.SetInstructions(func() string { return commsInstructions })
 		return
 	}

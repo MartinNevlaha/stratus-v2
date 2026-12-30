@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/db"
 )
 
 // message_wait stays under the hosts' MCP tool timeout (Codex defaults to 60 s): a
@@ -22,7 +24,7 @@ const (
 var waitTimeoutGrace = 10 * time.Second
 
 // commsInstructions is appended to the server instructions.
-const commsInstructions = "- Comms: peers_list, message_send, message_inbox and message_wait let this session talk to other agent sessions (Claude Code, Codex) and the user. Pass the session_id from the \"Stratus comms\" context line."
+const commsInstructions = "- Comms: peers_list, message_send, message_inbox and message_wait let this session talk to other agent sessions (Claude Code, Codex, OpenCode) and the user. Pass the session_id from the \"Stratus comms\" context line."
 
 // sessionMapper turns the session_id an agent passes into the peer session key.
 type sessionMapper func(sessionID string) (string, error)
@@ -43,6 +45,16 @@ func codexSession(id string) (string, error) {
 		return "", fmt.Errorf("invalid native Codex session identity")
 	}
 	return "codex:" + native, nil
+}
+
+// opencodeSession maps a native OpenCode session id (ses_...) to its peer key. An
+// unexpanded "${...}" placeholder means the agent never saw the real one.
+func opencodeSession(id string) (string, error) {
+	native := strings.TrimPrefix(id, db.OpenCodeKeyPrefix)
+	if strings.TrimSpace(native) == "" || strings.Contains(native, "${") {
+		return "", fmt.Errorf("invalid native OpenCode session identity")
+	}
+	return db.OpenCodeKeyPrefix + native, nil
 }
 
 func registerCommsTools(s *Server, apiBase string, httpClient *http.Client, mapSession sessionMapper) {
@@ -117,7 +129,7 @@ func registerCommsTools(s *Server, apiBase string, httpClient *http.Client, mapS
 	s.Register(Tool{
 		Name: "message_send",
 		Description: "Send a message to another agent session or the user. " +
-			"`to` is a peer handle (see peers_list), a runtime name (claude-code or codex: every active session of that runtime except you), '*' (all active sessions except you) or 'user' (shown in the dashboard only). " +
+			"`to` is a peer handle (see peers_list), a runtime name (claude-code, codex or opencode: every active session of that runtime except you), '*' (all active sessions except you) or 'user' (shown in the dashboard only). " +
 			"`kind` is text (default), done (you finished what was asked), or question (you need an answer). " +
 			"Replies arrive in the recipient's inbox; use message_inbox or message_wait to read yours.",
 		InputSchema: obj(sessionField,

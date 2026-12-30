@@ -289,6 +289,19 @@ func TestCodexSession_RejectsUnusableIDs(t *testing.T) {
 	}
 }
 
+func TestOpenCodeSession(t *testing.T) {
+	for _, in := range []string{"ses_a", "opencode:ses_a"} {
+		if got, err := opencodeSession(in); err != nil || got != "opencode:ses_a" {
+			t.Errorf("opencodeSession(%q) = %q, %v; want opencode:ses_a", in, got, err)
+		}
+	}
+	for _, in := range []string{"", "   ", "opencode:", "${x}", "opencode:${x}"} {
+		if got, err := opencodeSession(in); err == nil {
+			t.Errorf("opencodeSession(%q) = %q, want an error", in, got)
+		}
+	}
+}
+
 func TestInstructions_MentionComms(t *testing.T) {
 	if !strings.Contains(Instructions("", roles.Default()), "message_send") {
 		t.Error("default instructions do not mention comms tools")

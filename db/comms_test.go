@@ -66,6 +66,9 @@ func TestUpsertPeer_InfersRuntimeFromKey(t *testing.T) {
 	if p := mustPeer(t, d, "codex:abc", ""); p.Runtime != "codex" {
 		t.Fatalf("runtime = %s", p.Runtime)
 	}
+	if p := mustPeer(t, d, "opencode:ses_a", ""); p.Runtime != "opencode" || !strings.HasPrefix(p.Handle, "opencode-") {
+		t.Fatalf("runtime = %s, handle = %s", p.Runtime, p.Handle)
+	}
 	if p := mustPeer(t, d, "plain", ""); p.Runtime != "claude-code" {
 		t.Fatalf("runtime = %s", p.Runtime)
 	}

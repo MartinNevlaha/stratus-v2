@@ -14,7 +14,7 @@ import (
 // bare RegisterTools list of newTestServer misses them.
 func runtimeServers() map[string]*Server {
 	servers := map[string]*Server{}
-	for name, opts := range map[string]RuntimeOptions{"default": {}, "codex": {Runtime: "codex"}} {
+	for name, opts := range map[string]RuntimeOptions{"default": {}, "codex": {Runtime: "codex"}, "opencode": {Runtime: "opencode"}} {
 		s := &Server{tools: make(map[string]Tool)}
 		RegisterToolsForRuntime(s, "http://127.0.0.1:1", http.DefaultClient, opts)
 		servers[name] = s
@@ -47,7 +47,6 @@ var removedToolNames = []string{
 // use. Matching is case-insensitive.
 var removedInstructionWords = []string{
 	"guardian",
-	"OpenCode",
 	"swarm",
 	"shared_task",
 	"e2e",

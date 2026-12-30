@@ -58,6 +58,17 @@ func TestHandleRegisterPeer_Validation(t *testing.T) {
 	}
 }
 
+func TestRegisterPeer_OpenCode(t *testing.T) {
+	s := commsTestServer(t)
+	if p := registerTestPeer(t, s, "opencode:ses_a", "opencode"); p.Runtime != "opencode" || !strings.HasPrefix(p.Handle, "opencode-") {
+		t.Fatalf("peer = %+v", p)
+	}
+	w := commsDo(t, s.handleRegisterPeer, "POST", "/api/peers", `{"session_key":"x","runtime":"cursor"}`, nil)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "runtime must be claude-code, codex or opencode") {
+		t.Fatalf("unknown runtime: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestHandleSendMessage_StatusCodes(t *testing.T) {
 	s := commsTestServer(t)
 	a := registerTestPeer(t, s, "s1", "claude-code")

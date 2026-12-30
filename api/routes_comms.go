@@ -11,7 +11,7 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/db"
 )
 
-// Comms: messages between Claude Code and Codex sessions.
+// Comms: messages between Claude Code, Codex and OpenCode sessions.
 
 const (
 	defaultWaitSeconds = 50
@@ -44,7 +44,7 @@ func (s *Server) commsError(w http.ResponseWriter, op string, err error, caller 
 		}
 		jsonErrCode(w, http.StatusNotFound, "UNKNOWN_RECIPIENT", msg, map[string]any{
 			"active_peers": handles,
-			"hint":         "address a handle, a runtime (claude-code, codex), '*' or 'user'",
+			"hint":         "address a handle, a runtime (claude-code, codex, opencode), '*' or 'user'",
 		})
 	case errors.Is(err, db.ErrPeerNotFound):
 		jsonErr(w, http.StatusNotFound, err.Error())
@@ -77,7 +77,7 @@ func (s *Server) handleRegisterPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Runtime != "" && db.NormalizeRuntime(body.Runtime) == "" {
-		jsonErr(w, http.StatusBadRequest, "runtime must be claude-code or codex")
+		jsonErr(w, http.StatusBadRequest, "runtime must be claude-code, codex or opencode")
 		return
 	}
 	var p *db.Peer

@@ -14,8 +14,11 @@ import (
 )
 
 // Comms: messages between agent sessions of different runtimes
-// (Claude Code, Codex). A peer is one session, keyed by its session key:
-// the raw Claude Code session id or "codex:<native>".
+// (Claude Code, Codex, OpenCode). A peer is one session, keyed by its session key:
+// the raw Claude Code session id, "codex:<native>" or "opencode:<native>".
+
+// OpenCodeKeyPrefix starts the session key of an OpenCode session.
+const OpenCodeKeyPrefix = "opencode:"
 
 // UserKey is the sender/recipient key of the human using the dashboard.
 const UserKey = "user"
@@ -51,10 +54,11 @@ var MessageKinds = []string{"text", "done", "question"}
 
 var runtimeAliases = map[string]string{
 	"claude-code": "claude-code", "claude": "claude-code",
-	"codex": "codex",
+	"codex":    "codex",
+	"opencode": "opencode",
 }
 
-var handlePrefix = map[string]string{"claude-code": "claude", "codex": "codex"}
+var handlePrefix = map[string]string{"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
 
 var handleRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,31}$`)
 
@@ -105,6 +109,8 @@ func RuntimeForKey(key string) string {
 	switch {
 	case strings.HasPrefix(key, "codex:"):
 		return "codex"
+	case strings.HasPrefix(key, OpenCodeKeyPrefix):
+		return "opencode"
 	default:
 		return "claude-code"
 	}

@@ -350,8 +350,6 @@ CREATE TABLE IF NOT EXISTS peers (
     last_seen_at TEXT NOT NULL,
     ended_at     TEXT
 );
--- OpenCode support was removed: forget its sessions.
-DELETE FROM peers WHERE session_key LIKE 'opencode:%';
 
 CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 )
 
@@ -87,10 +88,9 @@ func TestMigrate_DropsRemovedFeatureTables(t *testing.T) {
 	}
 }
 
-// TestMigrate_DeletesOpenCodePeers requires that the next Open deletes the peers of
-// OpenCode sessions ("opencode:<id>") and keeps those of Claude Code sessions, which
-// are keyed by the raw session id.
-func TestMigrate_DeletesOpenCodePeers(t *testing.T) {
+// TestMigrate_KeepsOpenCodePeers requires that the next Open keeps the peers of
+// OpenCode sessions ("opencode:<id>"): the schema runs at every start, and they are live.
+func TestMigrate_KeepsOpenCodePeers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	first, err := Open(path)
 	if err != nil {
@@ -110,7 +110,7 @@ func TestMigrate_DeletesOpenCodePeers(t *testing.T) {
 		t.Fatalf("second open: %v", err)
 	}
 	defer second.Close()
-	rows, err := second.sql.Query(`SELECT session_key FROM peers`)
+	rows, err := second.sql.Query(`SELECT session_key FROM peers ORDER BY session_key`)
 	if err != nil {
 		t.Fatalf("list peers: %v", err)
 	}
@@ -123,8 +123,8 @@ func TestMigrate_DeletesOpenCodePeers(t *testing.T) {
 		}
 		keys = append(keys, key)
 	}
-	if len(keys) != 1 || keys[0] != "0b7c1f52-claude-session" {
-		t.Errorf("peers after migration = %v, want only the Claude peer", keys)
+	if want := []string{"0b7c1f52-claude-session", "opencode:a"}; !slices.Equal(keys, want) {
+		t.Errorf("peers after migration = %v, want %v", keys, want)
 	}
 }
 
