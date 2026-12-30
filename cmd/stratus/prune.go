@@ -20,7 +20,7 @@ import (
 // can delete what they installed.
 var assetRoots = map[string]string{
 	"skills": ".claude/skills", "agents": ".claude/agents", "rules": ".claude/rules",
-	"mods": ".claude/skills", "codex-assets": ".codex/stratus",
+	"mods": ".claude/skills", "codex-assets": ".codex/stratus", opencodeRoot: ".opencode/plugins",
 	"agents-opencode": ".opencode/agents", "commands-opencode": ".opencode/commands",
 	"plugins-opencode": ".opencode/plugin", "prompts-opencode": ".opencode/prompts",
 }
@@ -45,6 +45,7 @@ func shippedAssets() map[string]bool {
 		{agentsFS, "agents"},
 		{rulesFS, "rules"},
 		{modsFS, "mods"},
+		{opencodeFS, opencodeRoot},
 	} {
 		// A walk error means the root does not match its embed (a typo or a rename).
 		// Carrying on would drop the whole tree from the list, and pruneRemovedAssets
@@ -128,7 +129,9 @@ func removeEmptyDirs(dir, stop string) {
 func removeEmptyRoots(projectRoot string, touched map[string]bool, shipped map[string]bool) {
 	live := make(map[string]bool) // folders of roots that still ship something
 	for key := range shipped {
-		if root, _, ok := strings.Cut(key, "/"); ok {
+		// The OpenCode plugin is installed only where OpenCode is, so its folder is no
+		// reason to keep an empty .opencode.
+		if root, _, ok := strings.Cut(key, "/"); ok && root != opencodeRoot {
 			if folder, known := assetRoots[root]; known {
 				live[folder] = true
 			}

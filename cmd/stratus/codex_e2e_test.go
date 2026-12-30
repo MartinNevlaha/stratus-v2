@@ -61,7 +61,8 @@ func newCodexE2E(t *testing.T) *e2eFixture {
 	port, _ := strconv.Atoi(u.Port())
 	b, _ := json.Marshal(map[string]any{"port": port, "data_dir": cfg.DataDir})
 	os.WriteFile(filepath.Join(root, ".stratus.json"), b, 0600)
-	env := append(os.Environ(), "STRATUS_PORT="+u.Port(), "STRATUS_DATA_DIR="+cfg.DataDir)
+	// An empty HOME, so that init and refresh do not find the OpenCode of this machine.
+	env := append(os.Environ(), "HOME="+t.TempDir(), "STRATUS_PORT="+u.Port(), "STRATUS_DATA_DIR="+cfg.DataDir)
 	return &e2eFixture{root, bin, env}
 }
 func (f *e2eFixture) command(t *testing.T, args ...string) []byte {

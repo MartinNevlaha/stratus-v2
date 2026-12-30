@@ -65,6 +65,9 @@ var rulesFS embed.FS
 //go:embed all:mods
 var modsFS embed.FS
 
+//go:embed opencode-assets
+var opencodeFS embed.FS
+
 //go:embed static
 var staticFiles embed.FS
 
@@ -661,6 +664,9 @@ func initProject(wd string, force, askPush bool) bool {
 		return false
 	}
 
+	// The last run's hashes, read before --force writes .stratus.json again.
+	stored := storedAssetHashes()
+
 	cfgContent := `{
   "port": 41777,
   "vexor": {
@@ -682,6 +688,14 @@ func initProject(wd string, force, askPush bool) bool {
 
 	allHashes := make(map[string]string)
 	initClaudeCode(wd, allHashes)
+	skipped, err := installOpenCodePlugin(wd, stored, allHashes)
+	if err != nil {
+		log.Printf("warning: %v", err)
+	}
+	reportSkippedPlugin(skipped)
+	if allHashes[opencodePluginKey] != "" {
+		fmt.Printf("OpenCode comms plugin written to %s\n", opencodePluginFile)
+	}
 	if askPush {
 		askGitPush(wd)
 	}
@@ -1072,9 +1086,14 @@ func cmdRefresh() {
 	}
 	if target == "codex" {
 		root, _ := os.Getwd()
-		// A project initialised for Codex only may have no .stratus.json yet: nothing to prune then.
+		// A project initialised for Codex only may have no .stratus.json yet: nothing to prune
+		// or update then.
 		if _, err := os.Stat(filepath.Join(root, ".stratus.json")); err == nil {
-			pruneAssets(root, filepath.Join(root, ".stratus.json"), storedAssetHashes())
+			cfgPath, stored := filepath.Join(root, ".stratus.json"), storedAssetHashes()
+			pruneAssets(root, cfgPath, stored)
+			if err := refreshOpenCodePlugin(root, cfgPath, stored); err != nil {
+				log.Printf("warning: %v", err)
+			}
 		}
 		cleanOpenCodeConfig(root)
 		if err := installCodex(root, true); err != nil {
@@ -1096,6 +1115,11 @@ func cmdRefresh() {
 
 	allHashes := make(map[string]string)
 	allSkipped := refreshClaudeCode(wd, storedHashes, allHashes)
+	skipped, err := installOpenCodePlugin(wd, storedHashes, allHashes)
+	if err != nil {
+		log.Printf("warning: %v", err)
+	}
+	allSkipped = append(allSkipped, skipped...)
 
 	slices.Sort(allSkipped)
 	allSkipped = slices.Compact(allSkipped)

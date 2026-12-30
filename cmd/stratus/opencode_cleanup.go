@@ -20,7 +20,7 @@ func checkTarget(target string) error {
 	case "claude-code", "codex":
 		return nil
 	case "opencode", "both":
-		return errors.New("OpenCode support was removed; use --target claude-code or --target codex")
+		return errors.New("OpenCode needs no target; stratus init and stratus refresh install its plugin when OpenCode is on this machine")
 	default:
 		return fmt.Errorf("unknown target %q", target)
 	}

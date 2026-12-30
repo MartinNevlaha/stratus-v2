@@ -230,6 +230,7 @@ func TestPruneRemovedAssets_MapsEveryRoot(t *testing.T) {
 		{"prompts-opencode/p.md", ".opencode/prompts/p.md"},
 		{"agents-opencode/a.md", ".opencode/agents/a.md"},
 		{"commands-opencode/c.md", ".opencode/commands/c.md"},
+		{"opencode-assets/stratus/index.ts", ".opencode/plugins/stratus/index.ts"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key, func(t *testing.T) {
@@ -249,12 +250,26 @@ func TestPruneRemovedAssets_MapsEveryRoot(t *testing.T) {
 	}
 }
 
+// The plugin is installed only where OpenCode is, so shipping it keeps no empty .opencode.
+func TestPruneRemovedAssets_ShippedPluginKeepsNoEmptyOpenCodeFolder(t *testing.T) {
+	root := t.TempDir()
+	h := writeInstalled(t, root, ".opencode/agents/a.md", "ours")
+
+	if _, err := pruneRemovedAssets(root, map[string]string{"agents-opencode/a.md": h}, shippedAssets()); err != nil {
+		t.Fatal(err)
+	}
+	if exists(root, ".opencode") {
+		t.Fatal(".opencode should be gone once it held only our files")
+	}
+}
+
 func TestShippedAssets_CoversEveryEmbeddedTree(t *testing.T) {
 	got := shippedAssets()
 	for _, key := range []string{
 		"skills/code-review/SKILL.md",
 		"agents/kontrola.md",
 		"mods/stratus/hooks/hooks.json",
+		"opencode-assets/stratus/index.ts",
 	} {
 		if !got[key] {
 			t.Errorf("shippedAssets() lacks %s", key)
@@ -263,7 +278,7 @@ func TestShippedAssets_CoversEveryEmbeddedTree(t *testing.T) {
 	// Every root shippedAssets walks must contribute at least one key; a tree
 	// that goes missing from the list makes prune delete its installed files.
 	// A task that removes a root from the walk removes it here too.
-	for _, root := range []string{"skills", "agents", "rules", "mods"} {
+	for _, root := range []string{"skills", "agents", "rules", "mods", "opencode-assets"} {
 		var found bool
 		for key := range got {
 			if strings.HasPrefix(key, root+"/") {

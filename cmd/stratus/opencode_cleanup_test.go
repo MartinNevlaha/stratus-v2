@@ -127,8 +127,8 @@ func TestCheckTarget_RejectsOpenCode(t *testing.T) {
 		target  string
 		wantErr string // "" means accepted
 	}{
-		{"opencode", "OpenCode support was removed; use --target claude-code or --target codex"},
-		{"both", "OpenCode support was removed; use --target claude-code or --target codex"},
+		{"opencode", "OpenCode needs no target; stratus init and stratus refresh install its plugin when OpenCode is on this machine"},
+		{"both", "OpenCode needs no target; stratus init and stratus refresh install its plugin when OpenCode is on this machine"},
 		{"claude-code", ""},
 		{"codex", ""},
 		{"x", `unknown target "x"`},

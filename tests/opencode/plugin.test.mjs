@@ -1,0 +1,335 @@
+// Tests of the Stratus comms plugin for OpenCode 2: a fake plugin context and a local HTTP
+// server in place of Stratus. Run with `node --test tests/opencode/plugin.test.mjs`.
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
+import { test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
+
+import plugin from "../../cmd/stratus/opencode-assets/stratus/index.ts"
+
+const quiet = 80 // long enough for many retries of retryMs
+
+async function until(condition, what) {
+  for (const deadline = Date.now() + 3000; !condition(); await sleep(2)) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`)
+  }
+}
+
+// stratus is the server: waits answers the waking waits in order and then holds them.
+async function stratus(t, { waits = [], peers = [], holdRegister = false } = {}) {
+  const requests = []
+  const server = createServer(async (req, res) => {
+    let body = ""
+    for await (const chunk of req) body += chunk
+    const url = new URL(req.url, "http://stratus")
+    const request = { method: req.method, path: url.pathname, query: url.searchParams, body, closed: false }
+    res.on("close", () => (request.closed = true))
+    requests.push(request)
+    const send = (status, value) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value))
+
+    if (request.path.endsWith("/inbox/wait")) {
+      const next = waits.shift()
+      if (next === "drop") req.socket.destroy()
+      else if (next) send(next.status ?? 200, next.body ?? {})
+      return
+    }
+    if (request.method === "GET") return send(200, { peers })
+    if (holdRegister) return
+    send(200, { intro: `intro for ${JSON.parse(body).session_key}` })
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  return {
+    port: server.address().port,
+    requests,
+    registrations: () => requests.filter((r) => r.method === "POST" && r.path === "/api/peers"),
+    polls: () => requests.filter((r) => r.path.endsWith("/inbox/wait")),
+  }
+}
+
+function project(t, config) {
+  const dir = mkdtempSync(join(tmpdir(), "shop-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  if (config !== undefined) writeFileSync(join(dir, ".stratus.json"), config)
+  return dir
+}
+
+const answer = (fields) => ({ body: { messages: [], timed_out: false, stopped: false, text: "", ...fields } })
+
+// load runs setup of the plugin in a fake context of OpenCode.
+async function load(t, directory, { sessions, synthetic } = {}) {
+  const hooks = {}
+  const servers = new Map()
+  const delivered = []
+  const ctx = {
+    location: { directory },
+    options: { retryMs: 5 },
+    mcp: { transform: async (edit) => edit({ set: (name, config) => servers.set(name, config) }) },
+    session: {
+      get: async ({ sessionID }) => {
+        const session = sessions ? sessions[sessionID] : { id: sessionID, location: { directory } }
+        if (!session) throw new Error("session not found")
+        return session
+      },
+      synthetic: async (input) => {
+        delivered.push(input)
+        await synthetic?.(input, delivered.length)
+      },
+      hook: async (name, callback) => (hooks[name] = callback),
+    },
+  }
+  const cleanup = await plugin.setup(ctx)
+  t.after(() => cleanup?.())
+  return {
+    hooks,
+    servers,
+    delivered,
+    cleanup,
+    prompt: (sessionID) => hooks.prompt({ sessionID, prompt: { text: "hello" } }),
+    system: (sessionID) => {
+      const event = { sessionID, system: [] }
+      hooks.context(event)
+      return event.system
+    },
+  }
+}
+
+async function setup(t, serverOptions, pluginOptions) {
+  const server = await stratus(t, serverOptions)
+  const dir = project(t, JSON.stringify({ port: server.port }))
+  return { server, dir, opencode: await load(t, dir, pluginOptions) }
+}
+
+test("registers once and adds the intro", async (t) => {
+  const { server, dir, opencode } = await setup(t)
+  assert.equal(plugin.id, "stratus")
+  assert.deepEqual(opencode.servers.get("stratus"), {
+    type: "local",
+    command: ["stratus", "mcp-serve", "--runtime", "opencode"],
+    environment: { STRATUS_PORT: String(server.port) },
+  })
+
+  await opencode.prompt("ses_1")
+
+  assert.equal(server.registrations().length, 1)
+  assert.deepEqual(JSON.parse(server.registrations()[0].body), {
+    session_key: "opencode:ses_1",
+    runtime: "opencode",
+    project: basename(dir),
+    project_root: dir,
+    user_prompt: true,
+  })
+  assert.deepEqual(opencode.system("ses_1"), [{ type: "text", text: "intro for opencode:ses_1" }])
+  assert.deepEqual(opencode.system("ses_other"), [])
+
+  await until(() => server.polls().length === 1, "the waiter")
+  const [poll] = server.polls()
+  assert.equal(poll.method, "POST")
+  assert.equal(poll.path, "/api/peers/opencode%3Ases_1/inbox/wait")
+  assert.equal(poll.query.get("wake"), "1")
+  assert.equal(poll.query.get("timeout_s"), "50")
+  assert.equal(poll.body, "")
+
+  // Each prompt of the user says so to the server; the session still has one waiter.
+  await opencode.prompt("ses_1")
+  await sleep(quiet)
+  assert.equal(server.registrations().length, 2)
+  assert.equal(server.polls().length, 1)
+})
+
+test("finds .stratus.json in a folder above", async (t) => {
+  const server = await stratus(t)
+  const dir = join(project(t, JSON.stringify({ port: server.port })), "web", "src")
+  mkdirSync(dir, { recursive: true })
+  const opencode = await load(t, dir)
+  assert.equal(opencode.servers.get("stratus").environment.STRATUS_PORT, String(server.port))
+})
+
+test("uses the default port when .stratus.json names none", async (t) => {
+  // No request may leave: a real server can listen on the default port.
+  const urls = []
+  t.mock.method(globalThis, "fetch", async (url) => {
+    urls.push(String(url))
+    throw new Error("offline")
+  })
+  for (const config of ["{}", "not json", '{"port":"x"}']) {
+    const opencode = await load(t, project(t, config))
+    assert.equal(opencode.servers.get("stratus").environment.STRATUS_PORT, "41777", config)
+  }
+  assert.ok(urls.every((url) => url.startsWith("http://127.0.0.1:41777/")), urls.join(" "))
+})
+
+test("skips subagent sessions", async (t) => {
+  const sessions = {}
+  const { server, dir, opencode } = await setup(t, {}, { sessions })
+  sessions.ses_child = { id: "ses_child", parentID: "ses_1", location: { directory: dir } }
+
+  await opencode.prompt("ses_child")
+  await sleep(quiet)
+
+  assert.equal(server.registrations().length, 0)
+  assert.equal(server.polls().length, 0)
+  assert.deepEqual(opencode.system("ses_child"), [])
+})
+
+test("never fails nor delays a prompt", async (t) => {
+  await t.test("the server does not answer", async (t) => {
+    const { server, opencode } = await setup(t, { holdRegister: true })
+    const started = Date.now()
+    await opencode.prompt("ses_1")
+    assert.ok(Date.now() - started < 1500, `the prompt took ${Date.now() - started} ms`)
+    assert.equal(server.polls().length, 0)
+  })
+  await t.test("OpenCode does not answer about the session", async (t) => {
+    const sessions = { ses_1: new Promise(() => {}) }
+    const { opencode } = await setup(t, {}, { sessions })
+    const started = Date.now()
+    await opencode.prompt("ses_1")
+    assert.ok(Date.now() - started < 1500, `the prompt took ${Date.now() - started} ms`)
+  })
+  await t.test("the session is unknown", async (t) => {
+    const { server, opencode } = await setup(t, {}, { sessions: {} })
+    await opencode.prompt("ses_1")
+    assert.equal(server.registrations().length, 0)
+  })
+  await t.test("the server is down", async (t) => {
+    t.mock.method(globalThis, "fetch", async () => {
+      throw new Error("connection refused")
+    })
+    const opencode = await load(t, project(t, '{"port":1}'))
+    await opencode.prompt("ses_1")
+    assert.deepEqual(opencode.system("ses_1"), [])
+  })
+})
+
+test("delivers a message with synthetic", async (t) => {
+  const waits = [answer({ text: "Stratus comms - 1 new message" }), answer({ timed_out: true })]
+  const { server, opencode } = await setup(t, { waits })
+
+  await opencode.prompt("ses_1")
+
+  await until(() => server.polls().length === 3, "the polls after the delivery")
+  assert.deepEqual(opencode.delivered, [{ sessionID: "ses_1", text: "Stratus comms - 1 new message" }])
+})
+
+test("tries synthetic again when it fails", async (t) => {
+  const synthetic = async (_, call) => {
+    if (call < 3) throw new Error("busy")
+  }
+  const { server, opencode } = await setup(t, { waits: [answer({ text: "hi" })] }, { synthetic })
+  const log = t.mock.method(console, "error", () => {})
+
+  await opencode.prompt("ses_1")
+
+  await until(() => server.polls().length === 2, "the poll after the delivery")
+  assert.equal(opencode.delivered.length, 3)
+  assert.equal(log.mock.callCount(), 0)
+})
+
+test("gives a session up when synthetic keeps failing", async (t) => {
+  const synthetic = async () => {
+    throw new Error("secret text of the message")
+  }
+  const { server, opencode } = await setup(t, { waits: [answer({ text: "secret text of the message" })] }, { synthetic })
+  const log = t.mock.method(console, "error", () => {})
+
+  await opencode.prompt("ses_1")
+  await until(() => log.mock.callCount() === 1, "the log line")
+  await sleep(quiet)
+
+  assert.equal(opencode.delivered.length, 3)
+  assert.equal(server.polls().length, 1, "later messages must stay in the inbox")
+  assert.doesNotMatch(log.mock.calls[0].arguments.join(" "), /secret/)
+
+  await opencode.prompt("ses_1")
+  await until(() => server.polls().length === 2, "a new waiter after the next prompt")
+})
+
+test("stops when told", async (t) => {
+  for (const [name, end] of [
+    ["stopped", answer({ stopped: true })],
+    ["unknown peer", { status: 404, body: { error: "peer not found" } }],
+  ]) {
+    await t.test(name, async (t) => {
+      const { server, opencode } = await setup(t, { waits: [end] })
+
+      await opencode.prompt("ses_1")
+      await until(() => server.polls().length === 1, "the waiter")
+      await sleep(quiet)
+      assert.equal(server.polls().length, 1)
+
+      await opencode.prompt("ses_1")
+      await until(() => server.polls().length === 2, "a new waiter after the next prompt")
+    })
+  }
+})
+
+test("reconnects after a failed poll", async (t) => {
+  const waits = [
+    { status: 500, body: { error: "boom" } },
+    "drop",
+    { body: {} }, // says nothing: counts as a failure too
+    answer({ text: "back again" }),
+  ]
+  const { server, opencode } = await setup(t, { waits })
+
+  await opencode.prompt("ses_1")
+
+  await until(() => server.polls().length === 5, "the polls after the failures")
+  assert.deepEqual(opencode.delivered, [{ sessionID: "ses_1", text: "back again" }])
+})
+
+test("resumes waiters of this location only", async (t) => {
+  const peer = (id, runtime = "opencode") => ({ session_key: `${runtime}:${id}`, runtime, active: true })
+  const server = await stratus(t, {
+    peers: [peer("ses_here"), peer("ses_elsewhere"), peer("ses_unborn"), peer("ses_here", "codex")],
+  })
+  const dir = project(t, JSON.stringify({ port: server.port }))
+  const opencode = await load(t, dir, {
+    sessions: {
+      ses_here: { id: "ses_here", location: { directory: dir } },
+      ses_elsewhere: { id: "ses_elsewhere", location: { directory: join(dir, "other") } },
+    },
+  })
+
+  await until(() => server.polls().length === 1, "the resumed waiter")
+  await sleep(quiet)
+
+  assert.equal(server.requests[0].method, "GET")
+  assert.equal(server.requests[0].query.get("active"), "1")
+  assert.deepEqual(server.polls().map((r) => r.path), ["/api/peers/opencode%3Ases_here/inbox/wait"])
+  assert.equal(server.registrations().length, 0, "a resume is no prompt of the user")
+  assert.deepEqual(opencode.delivered, [])
+})
+
+test("does nothing without .stratus.json", async (t) => {
+  const fetched = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("offline")
+  })
+
+  const opencode = await load(t, project(t))
+
+  assert.deepEqual(Object.keys(opencode.hooks), [])
+  assert.equal(opencode.servers.size, 0)
+  assert.equal(opencode.cleanup, undefined)
+  assert.equal(fetched.mock.callCount(), 0)
+})
+
+test("cleanup aborts the poll", async (t) => {
+  const { server, opencode } = await setup(t)
+  await opencode.prompt("ses_1")
+  await until(() => server.polls().length === 1, "the waiter")
+
+  opencode.cleanup()
+
+  await until(() => server.polls()[0].closed, "the poll to be aborted")
+  await opencode.prompt("ses_1")
+  await sleep(quiet)
+  assert.equal(server.polls().length, 1)
+})
