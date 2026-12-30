@@ -624,6 +624,8 @@ var hookHandlers = map[string]hooks.Handler{
 	"post_tool": hooks.PostTool,
 	"prompt":    hooks.Prompt,
 	"stop":      hooks.Stop,
+	// wait_message is the second Stop entry, in the background (asyncRewake).
+	"wait_message": hooks.WaitMessage,
 
 	"coordinator_stop": hooks.StopCheck,
 	"voice_prompt":     hooks.VoicePrompt,

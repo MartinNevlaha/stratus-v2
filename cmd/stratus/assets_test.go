@@ -478,7 +478,7 @@ func TestInitSummary_ListsWhatShips(t *testing.T) {
 	}
 	for _, want := range []string{
 		"koordinator", "navrh-a-plan", "karpathy-principles",
-		"phase_guard", "post_tool", "session_start", "stop",
+		"phase_guard", "post_tool", "session_start", "stop", "wait_message",
 		"ADRs and architecture docs are indexed for retrieve",
 	} {
 		if !strings.Contains(summary, want) {

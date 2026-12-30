@@ -3,6 +3,7 @@ package hooks
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -31,6 +32,9 @@ type InboxMessage struct {
 	Body        string `json:"body"`
 	CreatedAt   string `json:"created_at"`
 }
+
+// errNotFound marks a 404 answer: the server does not know what the request names.
+var errNotFound = errors.New("not found")
 
 type CommsClient struct {
 	Base string
@@ -63,6 +67,9 @@ func (c *CommsClient) post(path string, body any, out any) error {
 		return fmt.Errorf("post %s: %w", path, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("post %s: %w", path, errNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("post %s: status %d", path, resp.StatusCode)
 	}

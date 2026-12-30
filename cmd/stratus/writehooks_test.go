@@ -255,6 +255,50 @@ func TestPluginHooks_OmitWorkflowGuards(t *testing.T) {
 	}
 }
 
+// wait_message holds the wait of an idle session in the background and wakes it with exit 2
+// (asyncRewake); its timeout keeps it for a day. stop stays in the foreground, where its block
+// holds the session.
+func TestPluginHooks_WaitMessageIsAsyncRewake(t *testing.T) {
+	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
+	if err != nil {
+		t.Fatalf("read plugin hooks.json: %v", err)
+	}
+	var file struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command     string `json:"command"`
+				Timeout     int    `json:"timeout"`
+				Async       bool   `json:"async"`
+				AsyncRewake bool   `json:"asyncRewake"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse plugin hooks.json: %v", err)
+	}
+	found := map[string]int{}
+	for _, g := range file.Hooks["Stop"] {
+		for _, h := range g.Hooks {
+			found[h.Command]++
+			switch h.Command {
+			case "stratus hook wait_message":
+				if !h.AsyncRewake || h.Timeout != 86400 {
+					t.Errorf("wait_message asyncRewake = %v, timeout = %d, want true and 86400", h.AsyncRewake, h.Timeout)
+				}
+			case "stratus hook stop":
+				if h.Async || h.AsyncRewake {
+					t.Errorf("stop async = %v, asyncRewake = %v, want a synchronous hook", h.Async, h.AsyncRewake)
+				}
+			}
+		}
+	}
+	for _, command := range []string{"stratus hook stop", "stratus hook wait_message"} {
+		if found[command] != 1 {
+			t.Errorf("Stop runs %q %d times, want once", command, found[command])
+		}
+	}
+}
+
 // The session state (running, waiting, mode, StopFailure) reaches the server through
 // agent_activity, which the composite hooks of the busy events call first; every event that
 // changes the state has an entry that runs it. SessionStart is the exception, where
@@ -299,7 +343,8 @@ func TestPluginHooks_FeedSessionState(t *testing.T) {
 
 // Each event the plugin registers for the session runs one process: the handlers that used to
 // be separate entries are composed in the binary (hooks/composite.go), so the event costs one
-// start, and the order of their side effects is kept in code.
+// start, and the order of their side effects is kept in code. An asyncRewake entry is not
+// counted: it runs in the background and the event does not wait for it.
 func TestHooksJSON_OneProcessPerEvent(t *testing.T) {
 	data, err := modsFS.ReadFile("mods/stratus/hooks/hooks.json")
 	if err != nil {
@@ -309,9 +354,10 @@ func TestHooksJSON_OneProcessPerEvent(t *testing.T) {
 		Hooks map[string][]struct {
 			Matcher string `json:"matcher"`
 			Hooks   []struct {
-				Command   string `json:"command"`
-				Timeout   int    `json:"timeout"`
-				OnFailure string `json:"onFailure"`
+				Command     string `json:"command"`
+				Timeout     int    `json:"timeout"`
+				OnFailure   string `json:"onFailure"`
+				AsyncRewake bool   `json:"asyncRewake"`
 			} `json:"hooks"`
 		} `json:"hooks"`
 	}
@@ -329,6 +375,15 @@ func TestHooksJSON_OneProcessPerEvent(t *testing.T) {
 		{"SessionEnd", "stratus hook session_end", 0},
 	} {
 		groups := file.Hooks[want.event]
+		if len(groups) == 1 {
+			hs := groups[0].Hooks[:0]
+			for _, h := range groups[0].Hooks {
+				if !h.AsyncRewake {
+					hs = append(hs, h)
+				}
+			}
+			groups[0].Hooks = hs
+		}
 		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
 			t.Errorf("%s = %+v, want exactly one command", want.event, groups)
 			continue

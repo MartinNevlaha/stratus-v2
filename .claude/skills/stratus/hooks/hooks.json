@@ -36,7 +36,10 @@
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook session_end"}]}
     ],
     "Stop": [
-      {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook stop", "timeout": 1860}]}
+      {"matcher": "", "hooks": [
+        {"type": "command", "command": "stratus hook stop", "timeout": 1860},
+        {"type": "command", "command": "stratus hook wait_message", "asyncRewake": true, "timeout": 86400}
+      ]}
     ],
     "StopFailure": [
       {"matcher": "", "hooks": [{"type": "command", "command": "stratus hook agent_activity"}]}
