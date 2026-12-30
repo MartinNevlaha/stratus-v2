@@ -485,11 +485,19 @@ func (d *DB) ClaimInbox(ctx context.Context, key string, f InboxFilter, limit in
 	case err != nil:
 		return nil, err
 	case p.EndedAt == nil && p.LastSeenAt < time.Now().UTC().Add(-heartbeatInterval).Format(commsTSLayout):
-		if _, err := d.sql.Exec(`UPDATE peers SET last_seen_at = ? WHERE session_key = ?`, commsNow(), p.SessionKey); err != nil {
-			return nil, fmt.Errorf("heartbeat peer: %w", err)
+		if err := d.TouchPeer(p.SessionKey); err != nil {
+			return nil, err
 		}
 	}
 	return d.ClaimPending(ctx, p.SessionKey, f, limit)
+}
+
+// TouchPeer records that the session was active just now. key is an exact session key.
+func (d *DB) TouchPeer(key string) error {
+	if _, err := d.sql.Exec(`UPDATE peers SET last_seen_at = ? WHERE session_key = ?`, commsNow(), key); err != nil {
+		return fmt.Errorf("heartbeat peer: %w", err)
+	}
+	return nil
 }
 
 // ClaimPending is ClaimInbox without touching the peer. A waking wait claims with it, so a

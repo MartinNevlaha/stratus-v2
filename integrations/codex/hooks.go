@@ -52,7 +52,9 @@ func Run(kind string, input io.Reader, stdout, stderr io.Writer) int {
 			emit(map[string]any{})
 			return 0
 		}
-		if msgs := commsInbox(newComms(base), h.SessionID); msgs != "" {
+		c := newComms(base)
+		commsPrompt(c, h.SessionID, cfg.ProjectRoot)
+		if msgs := commsInbox(c, h.SessionID); msgs != "" {
 			emit(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "UserPromptSubmit", "additionalContext": msgs}})
 		} else {
 			emit(map[string]any{})

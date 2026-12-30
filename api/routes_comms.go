@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -19,6 +20,7 @@ const (
 	defaultWaitSeconds = 50
 	maxWaitSeconds     = 600
 	waitPollInterval   = time.Second
+	waitBodyLimit      = 64 << 10 // the inbox wait takes no input; clients send at most "{}"
 )
 
 // commsError maps comms sentinel errors to HTTP statuses. Recipient errors list the
@@ -256,6 +258,11 @@ func (s *Server) handleClaimInbox(w http.ResponseWriter, r *http.Request) {
 // arrives, or {timed_out: true} after timeout_s seconds. A client that disconnects
 // stops the wait before anything more is claimed. wake=1 makes it a waking wait (wakeWait).
 func (s *Server) handleWaitInbox(w http.ResponseWriter, r *http.Request) {
+	// net/http notices that a client went away only once the body is read to its end.
+	if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, waitBodyLimit)); err != nil {
+		jsonErr(w, http.StatusBadRequest, "unreadable or too large request body")
+		return
+	}
 	timeout := defaultWaitSeconds
 	if v := r.URL.Query().Get("timeout_s"); v != "" {
 		n, err := strconv.Atoi(v)

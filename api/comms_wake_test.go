@@ -477,3 +477,73 @@ func TestWakeWait_StaleOpenCodePeerStops(t *testing.T) {
 		t.Fatalf("claude-code = %+v", r)
 	}
 }
+
+func TestWakeWait_DeliveryRefreshesLastSeen(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "opencode:b", "opencode")
+	sendTest(t, s, "a", "opencode:b", "still there?")
+	at := ageLastSeen(t, s, "opencode:b", db.PeerActiveWindow-time.Minute)
+
+	if r := startWake(t, s, "opencode:b", 5).reply(t); len(r.Messages) != 1 {
+		t.Fatalf("reply = %+v", r)
+	}
+	if got := lastSeen(t, s, "opencode:b"); got <= at {
+		t.Fatalf("last_seen_at stayed %s after a delivery", got)
+	}
+}
+
+// giveUpThenSend holds a wait over a real connection with the body "{}", as mcp/comms.go
+// posts it, cancels it, sends the session a message and returns what its inbox then holds.
+func giveUpThenSend(t *testing.T, s *Server, query string) []db.Message {
+	t.Helper()
+	registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "b", "claude-code")
+	entered, done := make(chan struct{}), make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/peers/{key}/inbox/wait", func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		close(entered)
+		s.handleWaitInbox(w, r)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", server.URL+"/api/peers/b/inbox/wait?timeout_s=3"+query, strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if resp, err := server.Client().Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-entered
+	time.Sleep(50 * time.Millisecond) // past the first look into the inbox
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond): // the server did not notice the client leave
+	}
+	sendTest(t, s, "a", "b", "kept")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait did not end")
+	}
+	return claimTest(t, s, "b", "")
+}
+
+func TestWakeWait_ClientWithBodyGivesUp(t *testing.T) {
+	if got := giveUpThenSend(t, wakeTestServer(t), "&wake=1"); len(got) != 1 || got[0].Body != "kept" {
+		t.Fatalf("inbox = %+v", got)
+	}
+}
+
+func TestHandleWaitInbox_ClientWithBodyGivesUp(t *testing.T) {
+	if got := giveUpThenSend(t, commsTestServer(t), ""); len(got) != 1 || got[0].Body != "kept" {
+		t.Fatalf("inbox = %+v", got)
+	}
+}

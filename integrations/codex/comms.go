@@ -37,6 +37,13 @@ func commsSessionNotice(c *hooks.CommsClient, sessionID, project string) string 
 	return notice
 }
 
+// commsPrompt tells the API that the user has just written in this session.
+func commsPrompt(c *hooks.CommsClient, sessionID, project string) {
+	if err := c.RegisterPrompt(commsPeerKey(sessionID), "codex", projectName(project), project); err != nil {
+		fmt.Fprintln(os.Stderr, "Stratus Codex comms:", err)
+	}
+}
+
 func projectName(root string) string {
 	if root == "" {
 		return ""

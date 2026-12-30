@@ -2,8 +2,11 @@ package codex
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,11 +16,17 @@ type commsServer struct {
 	mu       sync.Mutex
 	requests []string
 	messages string
+	// registrations are the bodies posted to /api/peers.
+	registrations []string
 }
 
 func (c *commsServer) handler(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	c.requests = append(c.requests, r.Method+" "+r.URL.Path)
+	if r.Method == http.MethodPost && r.URL.Path == "/api/peers" {
+		body, _ := io.ReadAll(r.Body)
+		c.registrations = append(c.registrations, string(body))
+	}
 	msgs := c.messages
 	c.mu.Unlock()
 	switch {
@@ -141,5 +150,37 @@ func TestCodexHook_SessionEndEndsPeer(t *testing.T) {
 	runHook(t, "activity", "SessionEnd", root, "")
 	if !cs.saw("POST /api/peers/codex:s1/end") {
 		t.Fatalf("peer not ended: %v", cs.requests)
+	}
+}
+
+func TestCodexHook_InboxReportsUserPrompt(t *testing.T) {
+	cs := &commsServer{messages: waitingMessage}
+	root := hookRoot(t, cs.handler)
+	runHook(t, "inbox", "UserPromptSubmit", root, "")
+
+	if len(cs.registrations) != 1 {
+		t.Fatalf("registrations = %v", cs.registrations)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(cs.registrations[0]), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["user_prompt"] != true || body["session_key"] != "codex:s1" || body["runtime"] != "codex" || body["project_root"] == "" {
+		t.Fatalf("registration = %v", body)
+	}
+	// Before the claim, so the claim is already made with the limit started again.
+	register, claim := slices.Index(cs.requests, "POST /api/peers"), slices.Index(cs.requests, "POST /api/peers/codex:s1/inbox/claim")
+	if claim < 0 || register > claim {
+		t.Fatalf("requests = %v", cs.requests)
+	}
+}
+
+func TestCodexHook_ActivityIsNoUserPrompt(t *testing.T) {
+	cs := &commsServer{messages: waitingMessage}
+	root := hookRoot(t, cs.handler)
+	runHook(t, "activity", "PostToolUse", root, "")
+	runHook(t, "activity", "SessionEnd", root, "")
+	if len(cs.registrations) != 0 {
+		t.Fatalf("registrations = %v", cs.registrations)
 	}
 }

@@ -88,6 +88,13 @@ func (c *CommsClient) RegisterPeer(key, runtime, project string, root ...string)
 	return &p, nil
 }
 
+// RegisterPrompt registers the session as RegisterPeer does and says that the user has just
+// written in it, which starts the server's count of automatic deliveries again.
+func (c *CommsClient) RegisterPrompt(key, runtime, project, root string) error {
+	return c.post("/api/peers", map[string]any{"session_key": key, "runtime": runtime, "project": project,
+		"project_root": root, "user_prompt": true}, nil)
+}
+
 // EndPeer marks the session ended.
 func (c *CommsClient) EndPeer(key string) error {
 	return c.post("/api/peers/"+url.PathEscape(key)+"/end", nil, nil)
