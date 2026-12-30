@@ -23,7 +23,7 @@ make eval-plugin ARGS="--runs 1 --ablation none --max-cost-usd 5"   # calls the 
 - **Stale UI.** The frontend is embedded at compile time: after a change in `frontend/src`, rebuild it, then `go build`. Only a release commits `cmd/stratus/static/`.
 - **Hooks block with exit 2** and the reason on stderr. Never answer `continue: false`: it stops the agent. Hooks hold no state and fail open on any error, except `phase_guard` and `agent_guard` (`strictHooks` in `hooks/handler.go`), which block when they cannot read their input.
 - **MCP is a proxy.** `mcp/` turns tool calls into HTTP requests to the running server and never touches the database.
-- **The repo tracks its own copies of what `stratus refresh` writes.** A change in `cmd/stratus/rules`, `skills`, `agents` or `mods/stratus/hooks/hooks.json` goes in the same commit into `.claude/rules`, `.claude/skills`, `.claude/agents` and `.claude/skills/stratus/hooks/hooks.json`.
+- **The repo tracks its own copies of what `stratus refresh` writes.** A change in `cmd/stratus/rules`, `skills`, `agents` or `mods/stratus/hooks/hooks.json` goes in the same commit into `.claude/rules`, `.claude/skills`, `.claude/agents` and `.claude/skills/stratus/hooks/hooks.json`; the OpenCode plugin of `cmd/stratus/opencode-assets` into `.opencode/plugins/stratus/index.ts`.
 - **Text budgets are tests.** MCP instructions at most 3 800 UTF-16 units (Claude Code cuts at 4 096), always-loaded shipped rules at most 2 000 B, this file at most 8 000 B. Move text to a path-scoped rule or a doc instead of raising a limit.
 - **A new database column** needs its DDL in `db/schema.go` and a row in `migrations` in `db/db.go`.
 - **Configuration is read once at startup** (defaults, `STRATUS_PORT`/`STRATUS_DATA_DIR`, `.stratus.json`); a change needs a server restart.
@@ -33,6 +33,8 @@ make eval-plugin ARGS="--runs 1 --ablation none --max-cost-usd 5"   # calls the 
 ## Decisions
 
 - **Flows follow Superpowers and gate nothing.** `flow_start` names the steps (`clarify`, `diagnose`, `plan`, `implement`, `finish`); Stratus reads the skills that run and the files under `docs/superpowers/` and `.superpowers/sdd/`. Small changes need no flow.
+- **OpenCode takes part in messages between sessions only:** no flows, roles, agents, commands or guards.
+- **A hook that waits must not run in `claude -p`,** which does not exit before it: `wait_message` waits only when `CLAUDE_CODE_ENTRYPOINT` is `cli`.
 - **Vedenie carries out an approved plan itself.** The Koordinátor (its own tab and worktree) runs only when the user asks for it at the approval (`flow_approve` with `coordinator: true`).
 - **Only the user approves a plan or answers a question.** `phase_guard` blocks a Bash call to `/api/flows/<id>/approve`, `/api/waits/<id>/answer` and `/api/waits/<id>/release`.
 - **A flow belongs to the tab of its Vedenie,** not to one session id: a new session in that tab (`/clear`, fork, a new Vedenie given the plan) takes the flow over.

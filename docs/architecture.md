@@ -4,7 +4,7 @@ How Stratus is put together, written from the code. `CLAUDE.md` holds the short 
 
 ## Architecture
 
-Stratus is a single-binary Claude Code extension framework. `cmd/stratus/main.go` embeds five things with `go:embed`: the Svelte frontend (built to `cmd/stratus/static/`), skills (`cmd/stratus/skills/`), agents (`cmd/stratus/agents/`), governance rules (`cmd/stratus/rules/`) and Claude Code plugins (`cmd/stratus/mods/`: the `stratus` plugin's manifest and hooks, and the `mdview` and `stratus-hud` mods). For Claude Code, `init` and `refresh` write skills to `.claude/skills/`, agents to `.claude/agents/`, rules to `.claude/rules/`, and the plugins into `.claude/skills/<plugin>/` as skills-directory plugins (the `stratus` plugin carries only the hooks).
+Stratus is a single-binary Claude Code extension framework. `cmd/stratus/main.go` embeds six things with `go:embed`: the Svelte frontend (built to `cmd/stratus/static/`), skills (`cmd/stratus/skills/`), agents (`cmd/stratus/agents/`), governance rules (`cmd/stratus/rules/`), Claude Code plugins (`cmd/stratus/mods/`: the `stratus` plugin's manifest and hooks, and the `mdview` and `stratus-hud` mods) and the OpenCode plugin (`cmd/stratus/opencode-assets/`). For Claude Code, `init` and `refresh` write skills to `.claude/skills/`, agents to `.claude/agents/`, rules to `.claude/rules/`, and the plugins into `.claude/skills/<plugin>/` as skills-directory plugins (the `stratus` plugin carries only the hooks). The OpenCode plugin is described under [Comms](#comms).
 
 - **Single binary, no runtime dependencies.** Static assets, skills, agents and rules are embedded at compile time. The frontend must be built (`cd frontend && npm run build`) before `go build`.
 - **MCP server is a thin HTTP proxy.** `mcp/` does not talk to the database; it translates MCP JSON-RPC calls into HTTP requests to the running API server (`http://localhost:41777`). The server's `initialize` reply carries the instructions (see [MCP instructions](#mcp-instructions)).
@@ -31,10 +31,10 @@ Vite builds to `frontend/dist/`, configured to write into `cmd/stratus/static/`,
 | `orchestration` | Phase state machine of the earlier `spec`, `bug` and `e2e` workflows (history; `ValidateTransition`), and the Wiki autodoc pipeline |
 | `api` | HTTP server, all REST routes, WebSocket hub, SPA handler |
 | `mcp` | MCP stdio server (JSON-RPC); proxies tool calls to the HTTP API; builds the instructions per role |
-| `hooks` | Hook handlers: `phase_guard`, `agent_guard`, `session_start`, `agent_activity`, `ask_question`, `session_end` and the composites `post_tool`, `prompt`, `stop` |
+| `hooks` | Hook handlers: `phase_guard`, `agent_guard`, `session_start`, `agent_activity`, `ask_question`, `session_end`, `wait_message` and the composites `post_tool`, `prompt`, `stop` |
 | `roles` | Roles table (model and effort per role agent and difficulty, three layers), the role instruction, the `Stratus: …` launch line parser |
 | `shellcmd` | Reads shell commands for the hooks: whether one calls a Stratus approval endpoint |
-| `terminal` | PTY sessions and WebSocket I/O (`creack/pty`); kinds `lead`, `coordinator` and `shell`; the holder process and its systemd scope |
+| `terminal` | PTY sessions and WebSocket I/O (`creack/pty`); kinds `lead`, `coordinator`, `shell` and `opencode`; the holder process and its systemd scope |
 | `worktree` | The Koordinátor's flow worktree: `git worktree add`, `.worktreeinclude`, `.claude/` copies, dependency setup |
 | `voice` | Voice mode on the server: store of spoken sentences (in memory), reader of the replies in the session transcript, `Speakable` text, the brief-answer instruction |
 | `waits` | What Claude waits for the user for: open questions and permission requests |
@@ -55,7 +55,7 @@ Static guidance reaches a session in one place: the MCP `initialize` reply. `mcp
 - the role instruction (`roles.Instruction`): which role agent replaces `general-purpose` in a Superpowers skill, the `Stratus: task N | tasks N, M | final | difficulty <d>[; raise: reason]` launch line and the model/effort table,
 - the comms tools.
 
-The text stays under 3 800 UTF-16 units (Claude Code truncates at 4 096); a test guards it. A Codex session gets only the comms text.
+The text stays under 3 800 UTF-16 units (Claude Code truncates at 4 096); a test guards it. A Codex or OpenCode session gets only the comms text.
 
 The `session_start` hook carries state, not guidance: the running flow the session takes part in (a Koordinátor gets the flow it carries out, `STRATUS_FLOW_ID`, with its plan and progress), the comms identity, other active sessions and waiting messages. Only when the project's settings disable the Stratus MCP server does it also carry the role instruction, once per fresh context (not on resume or fork), together with the notice that the tools are missing.
 
@@ -108,6 +108,29 @@ When all tasks are done and `verify.command` is set (`PUT /api/config/verify`: o
 
 When a flow ends, Stratus looks through the repeated findings of `kontrola` and the repeated blocked tool calls of the flow and may propose one lesson (`flow.suggestion`; the LLM words it when one is configured, otherwise a plain sentence from the repeats; the kind is `claude_md`, `rule` or `hook`). The flow card shows it; `POST /api/flows/{id}/suggestion` with `{"action": "add"|"dismiss"}` adds the text under `## Poučenia z flowov` in the project's `CLAUDE.md` or dismisses it.
 
+## Comms
+
+Sessions of one project message each other: Claude Code, Codex and OpenCode (runtime, and prefix of the handle, `opencode`; session key `opencode:<session id>`). The store is `db/comms.go`, the routes `api/routes_comms.go`, the tools `peers_list`, `peer_rename`, `message_send`, `message_inbox` and `message_wait`. A message body has at most 8 000 bytes and is delivered with each line quoted. Hooks deliver the inbox of a Claude Code or Codex session while it works.
+
+**Waking wait.** `POST /api/peers/{key}/inbox/wait?wake=1` (`api/comms_wake.go`) is a long poll that a background process of a session holds; a message that arrives ends it, and the process puts the message into the session, which wakes an idle one. The server keeps one waiter per session (a newer one, or a claim by the session's hooks, stops it), and a waking wait claims nothing while the session's own `message_wait` is held. The waiters are:
+
+- Claude Code: the `wait_message` hook on Stop (`asyncRewake`, exit 2 wakes the session). It waits only when `CLAUDE_CODE_ENTRYPOINT` is `cli`, because `claude -p` does not exit before such a hook does.
+- OpenCode: the plugin. A Codex session has none and is not woken.
+
+**Limit.** After 5 automatic deliveries without the user the server stops waking; the messages wait in the inboxes, the sender's tool answer says so and Tím shows a notice (`comms_paused` over the WebSocket). A prompt of the user in any session or a message from the dashboard starts the count again; a message from the dashboard is delivered even while paused. The count is per server, so per project, and not stored.
+
+**OpenCode plugin.** `.opencode/plugins/stratus/index.ts`, one file without dependencies. `init` and `refresh` install it when OpenCode is on the machine (or it is there already) and leave a changed copy alone. It takes the port from `.stratus.json`, because OpenCode runs plugins in a shared background service that gets no terminal variables. It registers the session of a prompt of the user as a peer (a subagent session is none), adds the MCP server `stratus` (`mcp-serve --runtime opencode`), puts the comms intro into the system text and holds the waking wait, delivering through `ctx.session.synthetic`. The user's `opencode.json` is never written.
+
+**OpenCode terminal.** Terminal kind `opencode` runs `opencode --session <id>` with an id derived from the terminal id, so the server registers the peer when the tab opens; OpenCode creates that session with the first prompt. Closing the tab ends the peer.
+
+**Known limits.**
+
+- A session started in the tab with `/new` does not end when the tab closes; it stays reachable for 6 hours from its last activity.
+- A Claude Code session without a single turn (new or just resumed) and an OpenCode session without one cannot be woken; the message arrives with the first prompt.
+- The Claude Code waiter ends after 2 minutes without a server; the next turn starts a new one. The OpenCode plugin keeps retrying.
+- After `opencode serve` was restarted, messages wait until OpenCode has loaded the project again, as a prompt or a client's request for the project's MCP servers does; a request that only reads a session does not.
+- OpenCode runs one `stratus mcp-serve` per project, and it runs one call at a time: while a session's `message_wait` is held (at most 50 s), the Stratus tool calls of the project's other OpenCode sessions wait for it.
+
 ## Role agents and rules
 
 The agents in `cmd/stratus/agents/` are four roles plus Explore (Haiku): `navrh-a-plan` (design, ADRs, plan; writes Markdown under `docs/` only), `diagnostika` (root cause in its own worktree), `implementacia` (one plan task, tests, commit) and `kontrola` (review; writes nothing). `koordinator` is the session agent of the Koordinátor (`claude --agent koordinator`); it sets no model, effort, tools or permission mode, so the command line decides them.
@@ -139,7 +162,7 @@ Approving a plan with `coordinator: true` (`POST /api/flows/{id}/approve`, from 
 
 ## Hooks
 
-`cmd/stratus/mods/stratus/hooks/hooks.json` (copied to `.claude/skills/stratus/hooks/hooks.json`) registers one process per event, so an event costs one `stratus hook <name>` start:
+`cmd/stratus/mods/stratus/hooks/hooks.json` (copied to `.claude/skills/stratus/hooks/hooks.json`) registers one process per event, so an event costs one `stratus hook <name>` start; Stop has a second entry, `wait_message`, that stays in the background:
 
 | Event | Hook | What it does |
 |-------|------|--------------|
@@ -151,6 +174,7 @@ Approving a plan with `coordinator: true` (`POST /api/flows/{id}/approve`, from 
 | SessionStart | `session_start` | registers the session; state context (flow, comms) |
 | SessionEnd | `session_end` | reports the end (the server reads the session's usage) and marks the session's peer ended, concurrently |
 | Stop | `stop` | reports the stop first, then runs the reminder/verify check (`StopCheck`) |
+| Stop (`asyncRewake`) | `wait_message` | waits for a message to the idle session and wakes it with exit 2 (see [Comms](#comms)) |
 | PermissionRequest, Notification, PostToolUseFailure, SubagentStart, SubagentStop, StopFailure, PostModelSwitch | `agent_activity` | reports session and agent state to the dashboard and feeds the flow tracker |
 
 A composite combines its handlers' decisions: the first block wins, otherwise the contexts are joined. A handler that panics yields an allow. The older single hooks `watcher`, `inbox`, `coordinator_stop` and `voice_prompt` stay handled for a project whose `hooks.json` `refresh` has not rewritten yet. The hooks that run a command or talk to the API have short limits (`stop` has the longest: the verify run).

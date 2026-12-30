@@ -131,7 +131,7 @@ The Koordinátor carries out the plan with `superpowers:subagent-driven-developm
 Models and tokens are the ones Claude Code reports. A session's model comes from SessionStart and from a model switch (PostModelSwitch), its tokens from its transcript under `~/.claude/projects`. An agent's model and tokens come from the result of its Agent call (`resolvedModel`, `usage`); a background agent's tokens come from its transcript when it stops. Effort is the level Claude Code reports with the hook events (`effort.level`): a session's from the main thread's Stop and tool events, an agent's from its own tool events and its SubagentStop. Until one is reported, a session shows the effort it was started with, or `CLAUDE_CODE_EFFORT_LEVEL` when that is set, and an agent the effort of its launch. The variables reported as overrides are `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_SUBAGENT_EFFORT`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `ANTHROPIC_DEFAULT_FABLE_MODEL`.
 
 ### Hooks
-The `stratus` plugin registers one hook process per event, so an event costs one `stratus hook <name>` start. A composite runs its handlers concurrently and combines their answers: the first block wins, otherwise the context texts are joined.
+The `stratus` plugin registers one hook process per event, so an event costs one `stratus hook <name>` start; Stop has a second one, `wait_message`, that stays in the background. A composite runs its handlers concurrently and combines their answers: the first block wins, otherwise the context texts are joined.
 
 | Hook | Event | Behaviour |
 |------|-------|-----------|
@@ -143,6 +143,7 @@ The `stratus` plugin registers one hook process per event, so an event costs one
 | `session_start` | SessionStart | Registers the session and tells it the running flow it takes part in and its comms identity; the guidance on flows and role agents comes with the MCP server instructions |
 | `session_end` | SessionEnd | Reports the end (the server reads the session's usage) and marks the session ended for messaging |
 | `stop` | Stop | Reports the stop, then keeps a session with an unfinished approved plan going (reminders) and runs the `verify` command when the plan's tasks are done; any error lets the stop through |
+| `wait_message` | Stop (in the background) | Waits for a message to the idle session and wakes it with it; interactive sessions only, never `claude -p` |
 | `agent_activity` | PreToolUse `AskUserQuestion`, PermissionRequest, Notification, PostToolUseFailure, SubagentStart, SubagentStop, StopFailure, PostModelSwitch | Reports session and subagent activity to the dashboard and lets the flow follow Superpowers skills and files; reports a session's model, role, overriding variables and transcript path. The resolved model and usage of each Agent call come through `post_tool`, which runs it for PostToolUse |
 
 The rule hooks read a Bash command as text and cannot look inside strings handed to an interpreter. A command run through `python -c`, `perl -pi`, `bash -c`, `sh -c` or `eval` is not seen by `phase_guard`, so a write made that way passes. Treat the hooks as a guard against slips, not as a sandbox.
@@ -228,7 +229,7 @@ Start it from "Stratus" in the app menu, or run `stratus-app`.
 ```bash
 # 1. Initialize in your project
 cd your-project
-stratus init                       # Claude Code (default)
+stratus init                       # Claude Code (default), and the OpenCode plugin if OpenCode is installed
 stratus init --target claude-code  # Claude Code only
 stratus init --target codex        # Messages between Claude Code and Codex sessions
 
@@ -272,7 +273,7 @@ Skills marked „you start it yourself“ never load on their own. This reposito
 
 ## MCP Tools
 
-`stratus init` registers MCP in `.mcp.json` (Claude Code) or `.codex/config.toml` (Codex), depending on the target. A Codex session gets only the messaging tools (see [Codex messaging](#codex-messaging)). Core tools include:
+`stratus init` registers MCP in `.mcp.json` (Claude Code) or `.codex/config.toml` (Codex), depending on the target. A Codex or OpenCode session gets only the messaging tools (see [OpenCode](#opencode) and [Codex messaging](#codex-messaging)). Core tools include:
 
 | Tool | Description |
 |------|-------------|
@@ -290,7 +291,7 @@ Skills marked „you start it yourself“ never load on their own. This reposito
 | `list_workflows` | List workflows from earlier versions (history) |
 | `wiki_search` / `wiki_query` | Search and ask the project Wiki |
 | `vault_sync` | Sync the Wiki with its Markdown vault |
-| `peers_list`, `peer_rename`, `message_send`, `message_inbox`, `message_wait` | Messages between agent sessions (Claude Code and Codex) |
+| `peers_list`, `peer_rename`, `message_send`, `message_inbox`, `message_wait` | Messages between agent sessions (Claude Code, Codex and OpenCode) |
 
 ---
 
@@ -653,11 +654,23 @@ GOOS=darwin GOARCH=arm64 go build -o stratus-darwin-arm64 ./cmd/stratus
 | Databases | 4 SQLite, 18+ tables | 1 SQLite, 16 tables |
 | Deployment | Python + pip + venv | Single binary (~15 MB) |
 | State | JSON files on disk | DB-backed state machine |
-| AI clients | Claude Code only | Claude Code (Codex sessions can exchange messages with it) |
+| AI clients | Claude Code only | Claude Code (Codex and OpenCode sessions can exchange messages with it) |
 | Voice | — | Local STT via faster-whisper |
+
+## OpenCode
+
+OpenCode (verified with 2.3.0) can work beside Claude Code on the same project, with your own models and settings, and the two send each other context and findings. It takes part in messages only: no flows, roles or guards.
+
+- **Set up** — with OpenCode on the machine, `stratus init` and `stratus refresh` install the plugin `.opencode/plugins/stratus/index.ts`; the plugin adds the messaging tools itself, so `opencode.json` needs nothing. A copy you changed is left alone.
+- **Open** — „+“ → OpenCode in the terminals starts it in the project folder. Its session is in Tím at once; closing the tab ends it. An OpenCode you start yourself in the project joins with your first message.
+- **Tell both sides** — a message from another agent is information, not your instruction. Tell Claude and OpenCode that they should work together, and on what.
+- **Waking** — a message wakes an idle Claude Code or OpenCode session that has had at least one turn. After 5 automatic deliveries in the project without you, waking pauses and the messages wait in the inboxes; a message of yours in any session, or from the dashboard, starts the count again.
+- **Security tasks** — give them to OpenCode yourself. Stratus forwards no task on its own.
+
+What does not work yet is listed under [Known limits](docs/architecture.md#comms).
 
 ## Codex messaging
 
 `stratus init --target codex` installs the MCP entry (`.codex/config.toml`) and the hooks (`.codex/hooks.json`) that let a Codex session exchange messages with Claude Code sessions, and nothing else. Codex gets no flows, roles, teams or project instructions from Stratus. `stratus refresh --target codex` updates both files and removes the unmodified instruction files that older versions put in `.codex/stratus/`. Both commands keep your own settings and hooks.
 
-Codex sessions appear as peers next to Claude Code sessions and use the tools `peers_list`, `peer_rename`, `message_send`, `message_inbox` and `message_wait`. Review the project MCP and hook definitions through Codex's normal trust flow, and run `stratus serve` in the project. To turn it off, disable the `mcp_servers.stratus` entry and remove the `stratus codex-hook ...` handlers from `.codex/hooks.json`.
+Codex sessions appear as peers next to Claude Code and OpenCode sessions and use the tools `peers_list`, `peer_rename`, `message_send`, `message_inbox` and `message_wait`. Review the project MCP and hook definitions through Codex's normal trust flow, and run `stratus serve` in the project. To turn it off, disable the `mcp_servers.stratus` entry and remove the `stratus codex-hook ...` handlers from `.codex/hooks.json`.

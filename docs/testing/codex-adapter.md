@@ -109,10 +109,8 @@ was observed. Checked-in payloads are contract fixtures, not captured live event
 
 ## User-owned activation and recovery
 
-After reviewing/installing the current binary in a chosen project, refresh an
-existing OpenCode plugin with `stratus refresh --target opencode` before installing
-Codex. A customized plugin produces an explicit prerequisite conflict: review its
-changes instead of overwriting it. Run `stratus init --target codex`, start the
+After reviewing/installing the current binary in a chosen project, run
+`stratus init --target codex`, start the
 project server, and open a fresh Codex session. Review the project through its
 normal trust flow and use `/hooks` to review the generated definitions. Installation
 alone does not prove activation. Do not change disabled user settings to make a

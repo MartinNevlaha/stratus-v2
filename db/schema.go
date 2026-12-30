@@ -340,7 +340,7 @@ CREATE TABLE IF NOT EXISTS workflow_logs (
 
 CREATE INDEX IF NOT EXISTS idx_workflow_logs_workflow ON workflow_logs(workflow_id, id);
 CREATE INDEX IF NOT EXISTS idx_workflow_logs_session ON workflow_logs(session_id, id);
--- Comms: cross-runtime agent messaging (Claude Code, Codex)
+-- Comms: cross-runtime agent messaging (Claude Code, Codex, OpenCode)
 CREATE TABLE IF NOT EXISTS peers (
     session_key  TEXT PRIMARY KEY,
     runtime      TEXT NOT NULL,

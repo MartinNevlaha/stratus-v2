@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Comms client shared by the Claude Code and Codex hooks: registers the session as a
+// Comms client of the Claude Code and Codex hooks: registers the session as a
 // peer and pulls its unread messages so they can be injected as additional context.
 
 // PeerInfo mirrors db.Peer as served by /api/peers.
