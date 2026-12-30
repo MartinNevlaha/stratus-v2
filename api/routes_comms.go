@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MartinNevlaha/stratus-v2/db"
+	"github.com/MartinNevlaha/stratus-v2/hooks"
 )
 
 // Comms: messages between Claude Code, Codex and OpenCode sessions.
@@ -67,6 +69,8 @@ func (s *Server) handleRegisterPeer(w http.ResponseWriter, r *http.Request) {
 		Runtime     string `json:"runtime"`
 		Project     string `json:"project"`
 		ProjectRoot string `json:"project_root"`
+		// UserPrompt says the registration comes with a prompt of the user.
+		UserPrompt bool `json:"user_prompt"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		jsonErr(w, http.StatusBadRequest, "invalid JSON body")
@@ -92,7 +96,34 @@ func (s *Server) handleRegisterPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.BroadcastJSON("peer_updated", p)
-	json200(w, p)
+	if !body.UserPrompt {
+		json200(w, p)
+		return
+	}
+	s.noteUserPrompt()
+	intro, err := s.commsIntro(p)
+	if err != nil {
+		s.commsError(w, "register peer", err)
+		return
+	}
+	json200(w, struct {
+		*db.Peer
+		Intro string `json:"intro"`
+	}{p, intro})
+}
+
+// commsIntro is the text that tells a session who it is and who else of its project is online.
+func (s *Server) commsIntro(self *db.Peer) (string, error) {
+	peers, err := s.db.ListPeersForSession(self.SessionKey, true)
+	if err != nil {
+		return "", fmt.Errorf("list peers: %w", err)
+	}
+	others := make([]hooks.PeerInfo, len(peers))
+	for i, p := range peers {
+		others[i] = hooks.PeerInfo{SessionKey: p.SessionKey, Runtime: p.Runtime, Handle: p.Handle, Active: p.Active}
+	}
+	return hooks.CommsIntro(&hooks.PeerInfo{SessionKey: self.SessionKey, Runtime: self.Runtime, Handle: self.Handle},
+		others, strings.TrimPrefix(self.SessionKey, self.Runtime+":")), nil
 }
 
 func (s *Server) handleListPeers(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +138,7 @@ func (s *Server) handleListPeers(w http.ResponseWriter, r *http.Request) {
 		s.commsError(w, "list peers", err)
 		return
 	}
-	json200(w, map[string]any{"peers": peers})
+	json200(w, map[string]any{"peers": peers, "auto_paused": s.wake.paused()})
 }
 
 func (s *Server) handleEndPeer(w http.ResponseWriter, r *http.Request) {
@@ -160,11 +191,17 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.BroadcastJSON("message_sent", m)
+	if body.From == db.UserKey {
+		s.noteUserPrompt()
+	}
 	out := map[string]any{"message": m, "recipients": len(recipients)}
 	if len(recipients) == 1 {
 		if p, err := s.db.GetPeer(recipients[0]); err == nil && p.EndedAt != nil {
 			out["note"] = "recipient session " + p.Handle + " has ended; the message waits in its inbox in case the session resumes"
 		}
+	}
+	if _, ended := out["note"]; !ended && len(recipients) > 0 && s.wake.paused() {
+		out["note"] = pausedNote
 	}
 	json200(w, out)
 }
@@ -196,13 +233,18 @@ func (s *Server) inboxFilter(w http.ResponseWriter, r *http.Request) (db.InboxFi
 }
 
 // handleClaimInbox returns and marks delivered the session's unread messages.
-// register=1 (used by hooks) registers a missing or ended session first.
+// register=1 (used by hooks) registers a missing or ended session first, and stops the
+// session's waking wait: the session is at work.
 func (s *Server) handleClaimInbox(w http.ResponseWriter, r *http.Request) {
 	filter, ok := s.inboxFilter(w, r)
 	if !ok {
 		return
 	}
-	msgs, err := s.db.ClaimInbox(r.Context(), r.PathValue("key"), filter, queryInt(r, "limit", 50), r.URL.Query().Get("register") == "1")
+	register := r.URL.Query().Get("register") == "1"
+	if register {
+		s.wake.cancel(r.PathValue("key"))
+	}
+	msgs, err := s.db.ClaimInbox(r.Context(), r.PathValue("key"), filter, queryInt(r, "limit", 50), register)
 	if err != nil {
 		s.commsError(w, "claim inbox", err)
 		return
@@ -212,7 +254,7 @@ func (s *Server) handleClaimInbox(w http.ResponseWriter, r *http.Request) {
 
 // handleWaitInbox long-polls the inbox: it returns as soon as a matching message
 // arrives, or {timed_out: true} after timeout_s seconds. A client that disconnects
-// stops the wait before anything more is claimed.
+// stops the wait before anything more is claimed. wake=1 makes it a waking wait (wakeWait).
 func (s *Server) handleWaitInbox(w http.ResponseWriter, r *http.Request) {
 	timeout := defaultWaitSeconds
 	if v := r.URL.Query().Get("timeout_s"); v != "" {
@@ -225,6 +267,10 @@ func (s *Server) handleWaitInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, ok := s.inboxFilter(w, r)
 	if !ok {
+		return
+	}
+	if r.URL.Query().Get("wake") == "1" {
+		s.wakeWait(w, r, filter, time.Duration(timeout)*time.Second)
 		return
 	}
 	key := r.PathValue("key")

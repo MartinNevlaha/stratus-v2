@@ -657,3 +657,23 @@ func TestEffortLevel_MainThreadToSessionAgentToAgentEvent(t *testing.T) {
 		t.Errorf("no level: agent payload = %v, want no effort", got)
 	}
 }
+
+func TestSessionEvent_AutomaticPrompt(t *testing.T) {
+	prompt := func(text string) map[string]any {
+		got, ok := sessionEvent(HookEvent{HookEventName: "UserPromptSubmit", SessionID: "s1", Prompt: text}, "")
+		if !ok || got["event"] != "prompt" {
+			t.Fatalf("got %v ok=%v", got, ok)
+		}
+		return got
+	}
+	for _, text := range []string{"<task-notification>\n<status>done</status>", "\n  <task-notification>\n"} {
+		if got := prompt(text); got["automatic"] != true {
+			t.Errorf("%q: automatic = %v", text, got["automatic"])
+		}
+	}
+	for _, text := range []string{"fix it", "why is there a <task-notification>?"} {
+		if got := prompt(text); got["automatic"] != nil {
+			t.Errorf("%q: automatic = %v", text, got["automatic"])
+		}
+	}
+}

@@ -1,0 +1,421 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MartinNevlaha/stratus-v2/db"
+)
+
+type wakeReply struct {
+	Messages []db.Message `json:"messages"`
+	TimedOut bool         `json:"timed_out"`
+	Stopped  bool         `json:"stopped"`
+	Text     string       `json:"text"`
+}
+
+// wakeCall is a waking wait running in the background; w is read only after done is closed.
+type wakeCall struct {
+	w      *httptest.ResponseRecorder
+	done   chan struct{}
+	cancel context.CancelFunc
+}
+
+func (c *wakeCall) reply(t *testing.T) wakeReply {
+	t.Helper()
+	select {
+	case <-c.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("waking wait did not return")
+	}
+	var r wakeReply
+	if err := json.Unmarshal(c.w.Body.Bytes(), &r); err != nil || c.w.Code != http.StatusOK {
+		t.Fatalf("waking wait: %d %q %v", c.w.Code, c.w.Body, err)
+	}
+	return r
+}
+
+// stillWaiting lets the wait poll a few times and fails if it returned.
+func (c *wakeCall) stillWaiting(t *testing.T) {
+	t.Helper()
+	select {
+	case <-c.done:
+		t.Fatalf("waking wait returned: %s", c.w.Body)
+	case <-time.After(60 * time.Millisecond):
+	}
+}
+
+func wakeTestServer(t *testing.T) *Server {
+	t.Helper()
+	s := commsTestServer(t)
+	s.wakePollEvery = 5 * time.Millisecond
+	return s
+}
+
+func wakerOf(s *Server, key string) chan struct{} {
+	s.wake.mu.Lock()
+	defer s.wake.mu.Unlock()
+	return s.wake.waiters[key]
+}
+
+// startWake starts a waking wait and returns once the server holds it (or it has answered).
+func startWake(t *testing.T, s *Server, key string, timeoutS int) *wakeCall {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &wakeCall{w: httptest.NewRecorder(), done: make(chan struct{}), cancel: cancel}
+	target := "/api/peers/" + key + "/inbox/wait?wake=1&timeout_s=" + strconv.Itoa(timeoutS)
+	req := httptest.NewRequest("POST", target, nil).WithContext(ctx)
+	req.SetPathValue("key", key)
+	before := wakerOf(s, key)
+	go func() {
+		defer close(c.done)
+		s.handleWaitInbox(c.w, req)
+	}()
+	t.Cleanup(func() { cancel(); <-c.done })
+	for deadline := time.Now().Add(3 * time.Second); wakerOf(s, key) == before; time.Sleep(time.Millisecond) {
+		select {
+		case <-c.done:
+			return c
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("waking wait did not start")
+		}
+	}
+	return c
+}
+
+func sendTest(t *testing.T, s *Server, from, to, body string) map[string]any {
+	t.Helper()
+	in, _ := json.Marshal(map[string]string{"from": from, "to": to, "body": body})
+	w := commsDo(t, s.handleSendMessage, "POST", "/api/messages", string(in), nil)
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("send %s to %s: %d %s", from, to, w.Code, w.Body)
+	}
+	return out
+}
+
+func claimTest(t *testing.T, s *Server, key, query string) []db.Message {
+	t.Helper()
+	w := commsDo(t, s.handleClaimInbox, "POST", "/api/peers/"+key+"/inbox/claim"+query, ``, map[string]string{"key": key})
+	var out struct{ Messages []db.Message }
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("claim %s: %d %s", key, w.Code, w.Body)
+	}
+	return out.Messages
+}
+
+func autoPaused(t *testing.T, s *Server) bool {
+	t.Helper()
+	w := commsDo(t, s.handleListPeers, "GET", "/api/peers", "", nil)
+	var out struct {
+		AutoPaused *bool `json:"auto_paused"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.AutoPaused == nil {
+		t.Fatalf("list peers without auto_paused: %d %s", w.Code, w.Body)
+	}
+	return *out.AutoPaused
+}
+
+// useUpWakes wakes the two sessions in turn until the limit is reached.
+func useUpWakes(t *testing.T, s *Server, a, b string) {
+	t.Helper()
+	for i := range autoWakeLimit {
+		from, to := a, b
+		if i%2 == 1 {
+			from, to = b, a
+		}
+		sendTest(t, s, from, to, "ping")
+		if r := startWake(t, s, to, 5).reply(t); len(r.Messages) != 1 {
+			t.Fatalf("delivery %d: %+v", i+1, r)
+		}
+	}
+}
+
+func mustPostSessionEvent(t *testing.T, s *Server, body string) {
+	t.Helper()
+	if w := postSessionEvent(s, body); w.Code != http.StatusOK {
+		t.Fatalf("session event %s: %d %s", body, w.Code, w.Body)
+	}
+}
+
+func TestWakeWait_DeliversWithText(t *testing.T) {
+	s := wakeTestServer(t)
+	a := registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "opencode:b", "opencode")
+
+	wait := startWake(t, s, "opencode:b", 5)
+	wait.stillWaiting(t)
+	sendTest(t, s, "a", "opencode:b", "port 80 is open")
+
+	r := wait.reply(t)
+	if r.TimedOut || r.Stopped || len(r.Messages) != 1 || r.Messages[0].Body != "port 80 is open" {
+		t.Fatalf("reply = %+v", r)
+	}
+	if !strings.Contains(r.Text, a.Handle) || !strings.Contains(r.Text, "  | port 80 is open") {
+		t.Fatalf("text = %q", r.Text)
+	}
+	if wakerOf(s, "opencode:b") != nil {
+		t.Fatal("the answered wait is still held")
+	}
+}
+
+func TestWakeWait_NewerWaitSupersedes(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "b", "claude-code")
+
+	older := startWake(t, s, "b", 5)
+	newer := startWake(t, s, "b", 5)
+	if r := older.reply(t); !r.Stopped || r.TimedOut || r.Messages == nil || len(r.Messages) != 0 || r.Text != "" {
+		t.Fatalf("older = %+v", r)
+	}
+	sendTest(t, s, "a", "b", "once")
+	if r := newer.reply(t); r.Stopped || len(r.Messages) != 1 {
+		t.Fatalf("newer = %+v", r)
+	}
+}
+
+func TestWakeWait_HookClaimCancels(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "a", "claude-code")
+
+	wait := startWake(t, s, "a", 5)
+	claimTest(t, s, "a", "") // message_inbox leaves the wait alone
+	wait.stillWaiting(t)
+	claimTest(t, s, "a", "?register=1")
+	if r := wait.reply(t); !r.Stopped || len(r.Messages) != 0 {
+		t.Fatalf("reply = %+v", r)
+	}
+}
+
+func TestWakeWait_EndedPeerStops(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "a", "claude-code")
+	b := registerTestPeer(t, s, "b", "claude-code")
+	if w := commsDo(t, s.handleEndPeer, "POST", "/api/peers/b/end", ``, map[string]string{"key": "b"}); w.Code != http.StatusOK {
+		t.Fatalf("end: %d %s", w.Code, w.Body)
+	}
+	sendTest(t, s, "a", b.Handle, "later")
+
+	if r := startWake(t, s, "b", 5).reply(t); !r.Stopped || len(r.Messages) != 0 {
+		t.Fatalf("reply = %+v", r)
+	}
+	if got := claimTest(t, s, "b", ""); len(got) != 1 || got[0].Body != "later" {
+		t.Fatalf("inbox = %+v", got)
+	}
+}
+
+func TestWakeWait_DisconnectKeepsMessage(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "b", "claude-code")
+
+	wait := startWake(t, s, "b", 5)
+	wait.cancel()
+	<-wait.done
+	sendTest(t, s, "a", "b", "kept")
+
+	// A request that is already cancelled when it finds the message claims and counts nothing.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range autoWakeLimit + 1 {
+		req := httptest.NewRequest("POST", "/api/peers/b/inbox/wait?wake=1&timeout_s=5", nil).WithContext(ctx)
+		req.SetPathValue("key", "b")
+		s.handleWaitInbox(httptest.NewRecorder(), req)
+	}
+	if autoPaused(t, s) {
+		t.Fatal("cancelled waits were counted")
+	}
+	if got := claimTest(t, s, "b", ""); len(got) != 1 || got[0].Body != "kept" {
+		t.Fatalf("inbox = %+v", got)
+	}
+}
+
+func TestWakeWait_PausesAfterFive(t *testing.T) {
+	s := wakeTestServer(t)
+	events := &wsClient{send: make(chan Message, 256)}
+	s.hub.clients[events] = struct{}{}
+	registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "b", "claude-code")
+
+	// Two messages in one delivery count once.
+	sendTest(t, s, "a", "b", "one")
+	sendTest(t, s, "a", "b", "two")
+	if r := startWake(t, s, "b", 5).reply(t); len(r.Messages) != 2 {
+		t.Fatalf("delivery 1: %+v", r)
+	}
+	for i := 2; i <= autoWakeLimit; i++ {
+		from, to := "b", "a"
+		if i%2 == 1 {
+			from, to = "a", "b"
+		}
+		if out := sendTest(t, s, from, to, "ping"); out["note"] != nil {
+			t.Fatalf("delivery %d: note before the pause: %v", i, out["note"])
+		}
+		if autoPaused(t, s) {
+			t.Fatalf("paused before delivery %d", i)
+		}
+		if r := startWake(t, s, to, 5).reply(t); len(r.Messages) != 1 {
+			t.Fatalf("delivery %d: %+v", i, r)
+		}
+	}
+
+	if !autoPaused(t, s) {
+		t.Fatal("auto_paused = false after five deliveries")
+	}
+	out := sendTest(t, s, "a", "b", "sixth")
+	if out["note"] != "automatic delivery is paused after 5 messages without the user; the message waits until the user writes in a session" {
+		t.Fatalf("note = %v", out["note"])
+	}
+	if out := sendTest(t, s, "a", db.UserKey, "report"); out["note"] != nil {
+		t.Fatalf("a message to the user waits for nobody: %v", out["note"])
+	}
+	if r := startWake(t, s, "b", 1).reply(t); !r.TimedOut || r.Stopped || len(r.Messages) != 0 || r.Text != "" {
+		t.Fatalf("sixth wait = %+v", r)
+	}
+	if got := claimTest(t, s, "b", ""); len(got) != 1 || got[0].Body != "sixth" {
+		t.Fatalf("inbox = %+v", got)
+	}
+
+	s.noteUserPrompt()
+	s.noteUserPrompt()
+	var changes []string
+	for len(events.send) > 0 {
+		if m := <-events.send; m.Type == "comms_paused" {
+			b, _ := json.Marshal(m.Payload)
+			changes = append(changes, string(b))
+		}
+	}
+	if got := strings.Join(changes, " "); got != `{"paused":true} {"paused":false}` {
+		t.Fatalf("comms_paused events = %s", got)
+	}
+}
+
+func TestWakeWait_ConcurrentWaitsKeepLimit(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "sender", "claude-code")
+	const sessions = 8
+	var waits []*wakeCall
+	for i := range sessions {
+		key := "s" + strconv.Itoa(i)
+		registerTestPeer(t, s, key, "claude-code")
+		waits = append(waits, startWake(t, s, key, 5))
+	}
+	sendTest(t, s, "sender", "*", "all at once")
+
+	answered := func() (n int) {
+		for _, w := range waits {
+			select {
+			case <-w.done:
+				n++
+			default:
+			}
+		}
+		return n
+	}
+	for deadline := time.Now().Add(3 * time.Second); answered() < autoWakeLimit; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("delivered %d", answered())
+		}
+	}
+	time.Sleep(100 * time.Millisecond) // the other three keep polling
+	if n := answered(); n != autoWakeLimit {
+		t.Fatalf("delivered %d, want %d", n, autoWakeLimit)
+	}
+	left := 0
+	for i, w := range waits {
+		w.cancel()
+		<-w.done
+		left += len(claimTest(t, s, "s"+strconv.Itoa(i), ""))
+	}
+	if left != sessions-autoWakeLimit {
+		t.Fatalf("left in the inboxes: %d", left)
+	}
+}
+
+func TestWakeWait_UserPromptResets(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "opencode:ses_b", "opencode")
+	useUpWakes(t, s, "a", "opencode:ses_b")
+
+	sendTest(t, s, "a", "opencode:ses_b", "waiting")
+	wait := startWake(t, s, "opencode:ses_b", 5)
+	wait.stillWaiting(t)
+	mustPostSessionEvent(t, s, `{"event":"prompt","session_id":"a","automatic":true}`)
+	wait.stillWaiting(t)
+	mustPostSessionEvent(t, s, `{"event":"prompt","session_id":"a"}`)
+	if r := wait.reply(t); len(r.Messages) != 1 || r.Messages[0].Body != "waiting" {
+		t.Fatalf("after a prompt: %+v", r)
+	}
+
+	// The count started again at zero: that delivery is the first of the next five.
+	for i := range autoWakeLimit - 1 {
+		sendTest(t, s, "a", "opencode:ses_b", "more")
+		if r := startWake(t, s, "opencode:ses_b", 5).reply(t); len(r.Messages) != 1 {
+			t.Fatalf("delivery %d after the reset: %+v", i+2, r)
+		}
+	}
+	sendTest(t, s, "a", "opencode:ses_b", "waiting again")
+	wait = startWake(t, s, "opencode:ses_b", 5)
+	wait.stillWaiting(t)
+
+	body, _ := json.Marshal(map[string]any{"session_key": "opencode:ses_b", "runtime": "opencode",
+		"project": "p", "project_root": s.projectRoot, "user_prompt": true})
+	w := commsDo(t, s.handleRegisterPeer, "POST", "/api/peers", string(body), nil)
+	var out struct {
+		db.Peer
+		Intro string `json:"intro"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("register: %d %s", w.Code, w.Body)
+	}
+	if out.SessionKey != "opencode:ses_b" || !strings.Contains(out.Intro, `you are "`+out.Handle+`" (opencode)`) ||
+		!strings.Contains(out.Intro, `Pass session_id "ses_b"`) || !strings.Contains(out.Intro, "(claude-code)") {
+		t.Fatalf("register reply = %s", w.Body)
+	}
+	if r := wait.reply(t); len(r.Messages) != 1 || r.Messages[0].Body != "waiting again" {
+		t.Fatalf("after user_prompt: %+v", r)
+	}
+}
+
+func TestWakeWait_DashboardMessageAlwaysWakes(t *testing.T) {
+	s := wakeTestServer(t)
+	for _, key := range []string{"a", "b", "c"} {
+		registerTestPeer(t, s, key, "claude-code")
+	}
+
+	// Sent while paused: it is delivered and the limit starts again.
+	useUpWakes(t, s, "a", "c")
+	wait := startWake(t, s, "b", 5)
+	wait.stillWaiting(t)
+	if out := sendTest(t, s, db.UserKey, "b", "stop that"); out["note"] != nil {
+		t.Fatalf("note on the user's message: %v", out["note"])
+	}
+	if r := wait.reply(t); len(r.Messages) != 1 || r.Messages[0].Body != "stop that" {
+		t.Fatalf("reply = %+v", r)
+	}
+	if autoPaused(t, s) {
+		t.Fatal("still paused after the user's message")
+	}
+
+	// Still in the inbox when the agents used up the limit again: it wakes, alone.
+	sendTest(t, s, db.UserKey, "b", "from the dashboard")
+	useUpWakes(t, s, "a", "c")
+	sendTest(t, s, "a", "b", "from an agent")
+	r := startWake(t, s, "b", 5).reply(t)
+	if len(r.Messages) != 1 || r.Messages[0].Body != "from the dashboard" {
+		t.Fatalf("reply while paused = %+v", r)
+	}
+	if autoPaused(t, s) {
+		t.Fatal("delivering the user's message did not reset the limit")
+	}
+}

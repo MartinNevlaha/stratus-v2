@@ -74,6 +74,11 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 		p["model"] = event.ToModel
 	case "UserPromptSubmit":
 		p["event"] = "prompt"
+		// A background task that ends, such as a waking wait, prompts the session by
+		// itself; that is not the user writing.
+		if strings.HasPrefix(strings.TrimSpace(event.Prompt), "<task-notification>") {
+			p["automatic"] = true
+		}
 	case "PreToolUse":
 		w, ok := waitingEvent(event)
 		if !ok {
