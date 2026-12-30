@@ -526,3 +526,21 @@ it('should say so when the microphone cannot be turned on', async () => {
     vi.restoreAllMocks()
   }
 })
+
+it('should offer an OpenCode block between Vedenie and Terminál that posts kind opencode', async () => {
+  stubFetch([lead()], { postBody: { id: 'oc-1', label: 'OpenCode', warnings: [] } })
+  const { target, app } = await render()
+  try {
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="Nová záložka"]')).not.toBeNull())
+    openMenu(target)
+    await vi.waitFor(() => expect(target.querySelector('.menu')).not.toBeNull())
+    const blocks = [...target.querySelectorAll('.menu .menu-block')] as HTMLElement[]
+    expect(blocks.map((b) => b.querySelector('.menu-title')?.textContent)).toEqual(['Vedenie', 'OpenCode', 'Terminál'])
+    expect(blocks[1].querySelector('.menu-line')?.textContent).toBe('tvoje modely a nastavenia z OpenCode')
+    blocks[1].click()
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(JSON.parse(calls.find((c) => c.method === 'POST')!.body!)).toEqual({ kind: 'opencode' })
+  } finally {
+    await unmount(app)
+  }
+})

@@ -14,6 +14,7 @@
 
   let peers = $state<Peer[]>([])
   let messages = $state<CommsMessage[]>([])
+  let paused = $state(false)
   let selected = $state<string | null>(null)
   let showEnded = $state(false)
   let loading = $state(true)
@@ -28,7 +29,10 @@
       error = e instanceof Error ? e.message : 'Failed to load comms data'
     }
   }
-  const loadPeers = () => load(listPeers, (v) => (peers = v))
+  const loadPeers = () => load(listPeers, (v) => {
+    peers = v.peers
+    paused = v.auto_paused
+  })
   const loadMessages = () => load(() => listCommsMessages(selected ?? undefined), (v) => (messages = v))
 
   const refreshPeers = debounce(loadPeers, 200)
@@ -44,6 +48,7 @@
     const offs = [
       wsClient.on('peer_updated', refreshPeers.call),
       wsClient.on('message_sent', refreshMessages.call),
+      wsClient.on('comms_paused', (msg) => (paused = (msg.payload as { paused: boolean }).paused)),
     ]
     return () => {
       offs.forEach((off) => off())
@@ -59,6 +64,9 @@
   <UsageTable />
   <UsageTools />
   {#if error}<div class="error-banner" role="alert">{error}</div>{/if}
+  {#if paused}
+    <div class="paused-banner" role="status">Automatické správy sú pozastavené: agenti si vymenili 5 správ bez teba. Napíš do ktorejkoľvek relácie a budú pokračovať.</div>
+  {/if}
   {#if loading}
     <div class="loading">Loading…</div>
   {:else}
@@ -74,6 +82,7 @@
   .grid { flex: 1; min-height: 360px; display: grid; grid-template-columns: minmax(220px, 1fr) minmax(320px, 2fr); gap: 14px; }
   .loading { text-align: center; padding: 48px; color: #8b949e; }
   .error-banner { padding: 8px 14px; margin-bottom: 12px; background: rgba(248,81,73,0.1); border: 1px solid #f85149; border-radius: 6px; color: #f85149; font-size: 13px; }
+  .paused-banner { padding: 8px 14px; margin-bottom: 12px; background: rgba(210,153,34,0.1); border: 1px solid #d29922; border-radius: 6px; color: #d29922; font-size: 13px; }
   @media (max-width: 900px) {
     .grid { grid-template-columns: 1fr; grid-auto-rows: minmax(320px, auto); overflow-y: auto; }
   }

@@ -1,6 +1,6 @@
 import type { Peer } from './types'
 
-export const RUNTIMES = ['claude-code', 'codex'] as const
+export const RUNTIMES = ['claude-code', 'codex', 'opencode'] as const
 export const MESSAGE_KINDS = ['text', 'done', 'question'] as const
 
 /** Highlight classes: done and question stand out from plain text; any other kind (old task_* messages too) is plain. */

@@ -523,7 +523,7 @@ export interface OnboardingResult {
 export type Language = 'sk' | 'en'
 
 // Comms: cross-runtime agent messaging
-export type CommsRuntime = 'claude-code' | 'codex'
+export type CommsRuntime = 'claude-code' | 'codex' | 'opencode'
 
 export interface Peer {
   session_key: string
@@ -546,6 +546,12 @@ export interface CommsMessage {
   body: string
   created_at: string
   recipients?: string[]
+}
+
+// GET /api/peers
+export interface PeersState {
+  peers: Peer[]
+  auto_paused: boolean // automatic wake-ups hit the limit and wait for the user
 }
 
 export interface SendMessageResult {

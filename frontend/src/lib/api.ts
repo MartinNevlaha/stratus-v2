@@ -33,6 +33,7 @@ import type {
   WikiConfig,
   OnboardingProgress,
   Peer,
+  PeersState,
   CommsMessage,
   VexorIndexStatus,
   SendMessageResult,
@@ -394,8 +395,7 @@ async function commsRequest<T>(method: string, path: string, body?: unknown): Pr
   throw new CommsApiError(data.error ?? `request failed (${res.status})`, res.status, data.code)
 }
 
-export const listPeers = async (): Promise<Peer[]> =>
-  (await commsRequest<{ peers: Peer[] }>('GET', '/peers')).peers
+export const listPeers = () => commsRequest<PeersState>('GET', '/peers')
 
 export const renamePeer = (key: string, handle: string) =>
   commsRequest<Peer>('PATCH', `/peers/${encodeURIComponent(key)}`, { handle })

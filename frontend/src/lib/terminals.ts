@@ -34,7 +34,7 @@ export interface SessionInfo {
 
 export interface TerminalInfo {
   id: string
-  kind: 'lead' | 'coordinator' | 'shell'
+  kind: 'lead' | 'coordinator' | 'shell' | 'opencode'
   label: string
   permission_mode: string
   created_at: string
@@ -119,7 +119,7 @@ export async function listTerminals(): Promise<TerminalInfo[]> {
 }
 
 export async function createTerminal(
-  kind: 'lead' | 'shell',
+  kind: 'lead' | 'shell' | 'opencode',
   mode?: PermissionMode,
 ): Promise<{ id: string; label: string; warnings: string[] }> {
   const res = await fetch('/api/terminals', {

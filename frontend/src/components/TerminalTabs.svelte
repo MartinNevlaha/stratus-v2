@@ -221,7 +221,7 @@
     if (e.key === 'Escape') menuOpen = false
   }
 
-  async function launch(kind: 'lead' | 'shell', mode?: PermissionMode) {
+  async function launch(kind: 'lead' | 'shell' | 'opencode', mode?: PermissionMode) {
     if (launching) return
     launching = true
     error = null
@@ -343,6 +343,10 @@
           {/if}
           <button class="primary" disabled={launching} onclick={() => launch('lead', menuMode)}>Spustiť Vedenie</button>
         </div>
+        <button class="menu-block shell-block" disabled={launching} onclick={() => launch('opencode')}>
+          <span class="menu-title">OpenCode</span>
+          <span class="menu-line">tvoje modely a nastavenia z OpenCode</span>
+        </button>
         <button class="menu-block shell-block" disabled={launching} onclick={() => launch('shell')}>
           <span class="menu-title">Terminál</span>
           <span class="menu-line">obyčajný shell v priečinku projektu</span>

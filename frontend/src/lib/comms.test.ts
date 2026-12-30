@@ -21,7 +21,8 @@ describe('kindClass', () => {
 
 describe('toOptions', () => {
   it('should list active handles, runtimes and wildcard when peers include ended ones', () => {
-    expect(toOptions([peer('codex-aa', true), peer('old-one', false)])).toEqual(['codex-aa', 'claude-code', 'codex', '*'])
+    expect(toOptions([])).toEqual(['claude-code', 'codex', 'opencode', '*'])
+    expect(toOptions([peer('codex-aa', true), peer('old-one', false)])).toEqual(['codex-aa', 'claude-code', 'codex', 'opencode', '*'])
   })
 })
 
