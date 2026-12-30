@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 const DEFAULT_PORT = 41777
 const KEY_PREFIX = "opencode:"
 const PROMPT_LIMIT_MS = 700 // a prompt of the user is never held longer
+const REGISTER_LIMIT_MS = 10_000 // a slow registration goes on behind the prompt
 const POLL_SECONDS = 50
 const REQUEST_LIMIT_MS = (POLL_SECONDS + 20) * 1000
 const RETRY_MS = 5000
@@ -54,12 +55,14 @@ export default {
 
     const pause = () => sleep(retryMs, undefined, { signal: closing.signal })
 
+    // deliver puts a claimed message into the session; nothing else holds it any more, so
+    // a plugin that unloads tries once more instead of pausing.
     async function deliver(sessionID: string, text: string) {
-      for (let attempt = 1; attempt < DELIVERY_TRIES; attempt++) {
+      for (let attempt = 1; attempt < DELIVERY_TRIES && !closing.signal.aborted; attempt++) {
         try {
           return await ctx.session.synthetic({ sessionID, text })
         } catch {
-          await pause()
+          await pause().catch(() => {}) // rejects when the plugin unloads
         }
       }
       await ctx.session.synthetic({ sessionID, text })
@@ -86,9 +89,7 @@ export default {
             await deliver(sessionID, answer.text)
           } catch {
             // Without a waiter the later messages stay in the inbox.
-            if (!closing.signal.aborted) {
-              console.error(`stratus: cannot deliver a message to session ${sessionID}; no longer waiting for it`)
-            }
+            console.error(`stratus: cannot deliver a message to session ${sessionID}; no longer waiting for it`)
             return
           }
         } else if (answer?.stopped) {
@@ -109,7 +110,7 @@ export default {
     async function register(sessionID: string) {
       const session = await ctx.session.get({ sessionID })
       if (session.parentID) return
-      const response = await request("/api/peers", PROMPT_LIMIT_MS, {
+      const response = await request("/api/peers", REGISTER_LIMIT_MS, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -125,11 +126,24 @@ export default {
       startWaiter(sessionID)
     }
 
-    // resume restarts the waiters this location had before the plugin was loaded again.
+    async function activePeers(): Promise<any[] | undefined> {
+      try {
+        const response = await request("/api/peers?active=1", REQUEST_LIMIT_MS)
+        if (response.ok) return JSON.parse(response.body).peers
+      } catch {
+        // no answer: the server is down or restarting
+      }
+    }
+
+    // resume restarts the waiters this location had before the plugin was loaded again. It
+    // asks until Stratus answers, or idle sessions would wait for the user to write.
     async function resume() {
-      const response = await request("/api/peers?active=1", REQUEST_LIMIT_MS)
-      if (!response.ok) return
-      for (const peer of JSON.parse(response.body).peers) {
+      let peers = await activePeers()
+      while (!peers) {
+        await pause() // rejects when the plugin unloads, which ends the resume
+        peers = await activePeers()
+      }
+      for (const peer of peers) {
         if (peer.runtime !== "opencode") continue
         const sessionID = peer.session_key.slice(KEY_PREFIX.length)
         try {

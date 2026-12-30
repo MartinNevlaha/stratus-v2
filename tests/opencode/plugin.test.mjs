@@ -18,9 +18,11 @@ async function until(condition, what) {
   }
 }
 
-// stratus is the server: waits answers the waking waits in order and then holds them.
-async function stratus(t, { waits = [], peers = [], holdRegister = false } = {}) {
+// stratus is the server: waits answers the waking waits in order and then holds them, lists
+// answers the peer lists in order before they succeed, and release answers a held registration.
+async function stratus(t, { waits = [], lists = [], peers = [], holdRegister = false } = {}) {
   const requests = []
+  const held = []
   const server = createServer(async (req, res) => {
     let body = ""
     for await (const chunk of req) body += chunk
@@ -36,9 +38,14 @@ async function stratus(t, { waits = [], peers = [], holdRegister = false } = {})
       else if (next) send(next.status ?? 200, next.body ?? {})
       return
     }
-    if (request.method === "GET") return send(200, { peers })
-    if (holdRegister) return
-    send(200, { intro: `intro for ${JSON.parse(body).session_key}` })
+    if (request.method === "GET") {
+      const next = lists.shift()
+      if (next === "drop") return req.socket.destroy()
+      return next ? send(next.status ?? 200, next.body ?? {}) : send(200, { peers })
+    }
+    const register = () => send(200, { intro: `intro for ${JSON.parse(body).session_key}` })
+    if (holdRegister) return held.push(register)
+    register()
   })
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   t.after(() => {
@@ -48,6 +55,8 @@ async function stratus(t, { waits = [], peers = [], holdRegister = false } = {})
   return {
     port: server.address().port,
     requests,
+    release: () => held.splice(0).forEach((register) => register()),
+    lists: () => requests.filter((r) => r.method === "GET"),
     registrations: () => requests.filter((r) => r.method === "POST" && r.path === "/api/peers"),
     polls: () => requests.filter((r) => r.path.endsWith("/inbox/wait")),
   }
@@ -63,13 +72,13 @@ function project(t, config) {
 const answer = (fields) => ({ body: { messages: [], timed_out: false, stopped: false, text: "", ...fields } })
 
 // load runs setup of the plugin in a fake context of OpenCode.
-async function load(t, directory, { sessions, synthetic } = {}) {
+async function load(t, directory, { sessions, synthetic, retryMs = 5 } = {}) {
   const hooks = {}
   const servers = new Map()
   const delivered = []
   const ctx = {
     location: { directory },
-    options: { retryMs: 5 },
+    options: { retryMs },
     mcp: { transform: async (edit) => edit({ set: (name, config) => servers.set(name, config) }) },
     session: {
       get: async ({ sessionID }) => {
@@ -161,6 +170,7 @@ test("uses the default port when .stratus.json names none", async (t) => {
   for (const config of ["{}", "not json", '{"port":"x"}']) {
     const opencode = await load(t, project(t, config))
     assert.equal(opencode.servers.get("stratus").environment.STRATUS_PORT, "41777", config)
+    opencode.cleanup() // the retries must end while fetch is still the fake one
   }
   assert.ok(urls.every((url) => url.startsWith("http://127.0.0.1:41777/")), urls.join(" "))
 })
@@ -205,7 +215,21 @@ test("never fails nor delays a prompt", async (t) => {
     const opencode = await load(t, project(t, '{"port":1}'))
     await opencode.prompt("ses_1")
     assert.deepEqual(opencode.system("ses_1"), [])
+    opencode.cleanup()
   })
+})
+
+test("keeps a slow registration after the prompt has gone on", async (t) => {
+  const { server, opencode } = await setup(t, { holdRegister: true })
+
+  await opencode.prompt("ses_1")
+  assert.deepEqual(opencode.system("ses_1"), [])
+  await sleep(quiet) // past the time the prompt was held for
+  assert.equal(server.registrations()[0].closed, false, "the request must outlive the prompt")
+  server.release()
+
+  await until(() => server.polls().length === 1, "the waiter")
+  assert.deepEqual(opencode.system("ses_1"), [{ type: "text", text: "intro for opencode:ses_1" }])
 })
 
 test("delivers a message with synthetic", async (t) => {
@@ -348,4 +372,56 @@ test("cleanup aborts the poll", async (t) => {
   await opencode.prompt("ses_1")
   await sleep(quiet)
   assert.equal(server.polls().length, 1)
+})
+
+test("resumes once the server is back, and no more", async (t) => {
+  const peers = [{ session_key: "opencode:ses_here", runtime: "opencode", active: true }]
+  const lists = ["drop", { status: 500, body: { error: "boom" } }, { body: "not a peer list" }]
+  const { server } = await setup(t, { lists, peers })
+
+  await until(() => server.polls().length === 1, "the resumed waiter")
+  await sleep(quiet)
+
+  assert.equal(server.lists().length, 4)
+  assert.equal(server.polls().length, 1)
+})
+
+test("cleanup ends the retries of a resume", async (t) => {
+  const lists = Array.from({ length: 1000 }, () => ({ status: 500 }))
+  const { server, opencode } = await setup(t, { lists })
+  await until(() => server.lists().length > 2, "the retries")
+
+  opencode.cleanup()
+  await sleep(quiet)
+  const seen = server.lists().length
+  await sleep(quiet)
+
+  assert.equal(server.lists().length, seen)
+})
+
+test("makes a last try when unloaded between two tries", async (t) => {
+  for (const [name, failures, lines] of [
+    ["that delivers", 1, 0],
+    ["that fails", 2, 1],
+  ]) {
+    await t.test(name, async (t) => {
+      const synthetic = async (_, call) => {
+        if (call <= failures) throw new Error("secret text of the message")
+      }
+      // The pause is longer than the test: only the unload ends it.
+      const options = { synthetic, retryMs: 60_000 }
+      const { opencode } = await setup(t, { waits: [answer({ text: "hi" })] }, options)
+      const log = t.mock.method(console, "error", () => {})
+      await opencode.prompt("ses_1")
+      await until(() => opencode.delivered.length === 1, "the first try")
+
+      opencode.cleanup()
+
+      await until(() => opencode.delivered.length === 2, "the last try")
+      await sleep(quiet)
+      assert.equal(opencode.delivered.length, 2)
+      assert.equal(log.mock.callCount(), lines)
+      for (const call of log.mock.calls) assert.doesNotMatch(call.arguments.join(" "), /secret/)
+    })
+  }
 })
