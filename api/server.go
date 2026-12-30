@@ -65,10 +65,10 @@ type Server struct {
 	rolesFailErr  string
 	rolesFailedAt time.Time
 
-	// wake holds the waking waits of idle sessions and their limit; wakePollEvery is how often
-	// one looks into the inbox, 0 means waitPollInterval (a test seam).
-	wake          wakeControl
-	wakePollEvery time.Duration
+	// wake holds what the inbox waits share and the limit of the waking ones; inboxPollEvery is
+	// how often a wait looks into the inbox, 0 means waitPollInterval (a test seam).
+	wake           wakeControl
+	inboxPollEvery time.Duration
 
 	// roleLaunches are the newest allowed launches of role agents, oldest first.
 	roleLaunchesMu sync.Mutex

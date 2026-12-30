@@ -80,6 +80,8 @@ export default {
           // no answer: the server is down or restarting
         }
         if (answer?.text) {
+          // Known before the delivery: a session resumed after a reload had no prompt yet.
+          if (answer.intro) intros.set(sessionID, answer.intro)
           try {
             await deliver(sessionID, answer.text)
           } catch {

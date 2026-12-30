@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ type wakeReply struct {
 	TimedOut bool         `json:"timed_out"`
 	Stopped  bool         `json:"stopped"`
 	Text     string       `json:"text"`
+	Intro    *string      `json:"intro"` // nil when the answer has none
 }
 
 // wakeCall is a waking wait running in the background; w is read only after done is closed.
@@ -54,7 +56,7 @@ func (c *wakeCall) stillWaiting(t *testing.T) {
 func wakeTestServer(t *testing.T) *Server {
 	t.Helper()
 	s := commsTestServer(t)
-	s.wakePollEvery = 5 * time.Millisecond
+	s.inboxPollEvery = 5 * time.Millisecond
 	return s
 }
 
@@ -86,6 +88,45 @@ func startWake(t *testing.T, s *Server, key string, timeoutS int) *wakeCall {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("waking wait did not start")
+		}
+	}
+	return c
+}
+
+func plainWaits(s *Server, key string) int {
+	s.wake.mu.Lock()
+	defer s.wake.mu.Unlock()
+	return s.wake.plain[key]
+}
+
+func autoUsed(s *Server) int {
+	s.wake.mu.Lock()
+	defer s.wake.mu.Unlock()
+	return s.wake.used
+}
+
+// startPlain starts a wait without wake=1, as message_wait does, and returns once the server
+// holds it (or it has answered).
+func startPlain(t *testing.T, s *Server, key, query string) *wakeCall {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &wakeCall{w: httptest.NewRecorder(), done: make(chan struct{}), cancel: cancel}
+	req := httptest.NewRequest("POST", "/api/peers/"+key+"/inbox/wait?timeout_s=5"+query, nil).WithContext(ctx)
+	req.SetPathValue("key", key)
+	before := plainWaits(s, key)
+	go func() {
+		defer close(c.done)
+		s.handleWaitInbox(c.w, req)
+	}()
+	t.Cleanup(func() { cancel(); <-c.done })
+	for deadline := time.Now().Add(3 * time.Second); plainWaits(s, key) == before; time.Sleep(time.Millisecond) {
+		select {
+		case <-c.done:
+			return c
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("plain wait did not start")
 		}
 	}
 	return c
@@ -545,5 +586,95 @@ func TestWakeWait_ClientWithBodyGivesUp(t *testing.T) {
 func TestHandleWaitInbox_ClientWithBodyGivesUp(t *testing.T) {
 	if got := giveUpThenSend(t, commsTestServer(t), ""); len(got) != 1 || got[0].Body != "kept" {
 		t.Fatalf("inbox = %+v", got)
+	}
+}
+
+func TestWakeWait_PlainWaitTakesTheMessage(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "opencode:ses_b", "opencode")
+
+	// The plain wait looks less often than the waking one, which would otherwise be first.
+	s.inboxPollEvery = 100 * time.Millisecond
+	plain := startPlain(t, s, "opencode:ses_b", "")
+	s.inboxPollEvery = 5 * time.Millisecond
+	waking := startWake(t, s, "opencode:ses_b", 5)
+	sendTest(t, s, "a", "opencode:ses_b", "for the tool")
+
+	if r := plain.reply(t); len(r.Messages) != 1 || r.Messages[0].Body != "for the tool" {
+		t.Fatalf("plain wait = %+v", r)
+	}
+	waking.stillWaiting(t)
+	if used := autoUsed(s); used != 0 {
+		t.Fatalf("automatic deliveries = %d after a plain wait took the message", used)
+	}
+
+	sendTest(t, s, "a", "opencode:ses_b", "for the waker")
+	if r := waking.reply(t); len(r.Messages) != 1 || r.Messages[0].Body != "for the waker" {
+		t.Fatalf("waking wait = %+v", r)
+	}
+	if used := autoUsed(s); used != 1 {
+		t.Fatalf("automatic deliveries = %d, want 1", used)
+	}
+}
+
+func TestWakeWait_HeldBackUntilEveryPlainWaitEnds(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "b", "claude-code")
+
+	// The plain waits ask for another kind, so neither takes the message.
+	first := startPlain(t, s, "b", "&kind=done")
+	second := startPlain(t, s, "b", "&kind=done")
+	waking := startWake(t, s, "b", 5)
+	sendTest(t, s, "a", "b", "later")
+	waking.stillWaiting(t)
+
+	first.cancel()
+	<-first.done
+	waking.stillWaiting(t)
+
+	second.cancel()
+	<-second.done
+	if r := waking.reply(t); len(r.Messages) != 1 || r.Messages[0].Body != "later" {
+		t.Fatalf("waking wait = %+v", r)
+	}
+}
+
+func TestWakeWait_PlainWaitStartedBeforeTheClaimWins(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "b", "claude-code")
+	waking := startWake(t, s, "b", 5)
+
+	// Holding the lock keeps the waking claim from beginning.
+	s.wake.claim.Lock()
+	unlock := sync.OnceFunc(s.wake.claim.Unlock)
+	defer unlock()
+	sendTest(t, s, "a", "b", "for the tool")
+	time.Sleep(30 * time.Millisecond) // several polls: the waking wait has come to the lock
+	startPlain(t, s, "b", "&kind=done")
+	unlock()
+
+	waking.stillWaiting(t)
+}
+
+func TestWakeWait_DeliveryIntroducesTheSession(t *testing.T) {
+	s := wakeTestServer(t)
+	a := registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "opencode:ses_b", "opencode")
+	sendTest(t, s, "a", "opencode:ses_b", "hello")
+
+	r := startWake(t, s, "opencode:ses_b", 5).reply(t)
+
+	if r.Intro == nil || !strings.Contains(*r.Intro, `session_id "ses_b"`) || !strings.Contains(*r.Intro, a.Handle) {
+		t.Fatalf("intro = %v", r.Intro)
+	}
+
+	// An answer without messages introduces nobody.
+	older := startWake(t, s, "opencode:ses_b", 5)
+	startWake(t, s, "opencode:ses_b", 5)
+	if r := older.reply(t); !r.Stopped || r.Intro != nil {
+		t.Fatalf("stopped wait = %+v", r)
 	}
 }

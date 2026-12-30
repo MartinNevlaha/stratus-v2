@@ -254,9 +254,17 @@ func (s *Server) handleClaimInbox(w http.ResponseWriter, r *http.Request) {
 	json200(w, map[string]any{"messages": msgs})
 }
 
+func (s *Server) pollEvery() time.Duration {
+	if s.inboxPollEvery > 0 {
+		return s.inboxPollEvery
+	}
+	return waitPollInterval
+}
+
 // handleWaitInbox long-polls the inbox: it returns as soon as a matching message
 // arrives, or {timed_out: true} after timeout_s seconds. A client that disconnects
-// stops the wait before anything more is claimed. wake=1 makes it a waking wait (wakeWait).
+// stops the wait before anything more is claimed. wake=1 makes it a waking wait (wakeWait);
+// without it, it is the session's own wait and goes before a waking one.
 func (s *Server) handleWaitInbox(w http.ResponseWriter, r *http.Request) {
 	// net/http notices that a client went away only once the body is read to its end.
 	if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, waitBodyLimit)); err != nil {
@@ -283,8 +291,10 @@ func (s *Server) handleWaitInbox(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	deadline := time.NewTimer(time.Duration(timeout) * time.Second)
 	defer deadline.Stop()
-	tick := time.NewTicker(waitPollInterval)
+	tick := time.NewTicker(s.pollEvery())
 	defer tick.Stop()
+	// After the ticker: a test changes the seam once it sees the wait.
+	defer s.wake.enterPlain(key)()
 	for {
 		msgs, err := s.db.ClaimInbox(r.Context(), key, filter, 50, false)
 		if r.Context().Err() != nil {

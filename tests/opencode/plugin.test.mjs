@@ -308,6 +308,22 @@ test("resumes waiters of this location only", async (t) => {
   assert.deepEqual(opencode.delivered, [])
 })
 
+test("introduces a session woken by a resumed waiter", async (t) => {
+  const waits = [answer({ text: "Stratus comms - 1 new message", intro: "intro of ses_here" })]
+  const peers = [{ session_key: "opencode:ses_here", runtime: "opencode", active: true }]
+  const server = await stratus(t, { waits, peers })
+  const systems = []
+  const opencode = await load(t, project(t, JSON.stringify({ port: server.port })), {
+    synthetic: async ({ sessionID }) => systems.push(opencode.system(sessionID)),
+  })
+
+  await until(() => server.polls().length === 2, "the poll after the delivery")
+
+  assert.equal(server.registrations().length, 0)
+  assert.equal(opencode.delivered.length, 1)
+  assert.deepEqual(systems, [[{ type: "text", text: "intro of ses_here" }]], "known before the delivery")
+})
+
 test("does nothing without .stratus.json", async (t) => {
   const fetched = t.mock.method(globalThis, "fetch", async () => {
     throw new Error("offline")
