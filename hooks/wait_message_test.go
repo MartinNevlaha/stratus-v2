@@ -16,20 +16,42 @@ import (
 	"time"
 )
 
+// newServerPeers is the peer list of a server that ends older waits and limits waking;
+// answering it is how such a server is told from an older one.
+const newServerPeers = `{"peers":[],"auto_paused":false}`
+
+// answerCheck answers the question about the server, so that a handler sees the polls only.
+func answerCheck(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet || r.URL.Path != "/api/peers" {
+		return false
+	}
+	_, _ = io.WriteString(w, newServerPeers)
+	return true
+}
+
 // waitServer answers the waking wait with the replies in order, the last one again and again,
-// and records the requests it got.
+// and records the polls it got and, apart from them, the checks of the server.
 type waitServer struct {
 	*httptest.Server
 	mu       sync.Mutex
+	peers    string // answer to the check
+	checks   []string
 	requests []string
 }
 
 func newWaitServer(t *testing.T, replies ...func(http.ResponseWriter)) *waitServer {
 	t.Helper()
-	s := &waitServer{}
+	s := &waitServer{peers: newServerPeers}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
+		if r.Method == http.MethodGet {
+			s.checks = append(s.checks, r.Method+" "+r.URL.Path)
+			peers := s.peers
+			s.mu.Unlock()
+			_, _ = io.WriteString(w, peers)
+			return
+		}
 		n := len(s.requests)
 		s.requests = append(s.requests, strings.TrimSpace(r.Method+" "+r.URL.RequestURI()+" "+string(body)))
 		s.mu.Unlock()
@@ -37,6 +59,12 @@ func newWaitServer(t *testing.T, replies ...func(http.ResponseWriter)) *waitServ
 	}))
 	t.Cleanup(s.Close)
 	return s
+}
+
+func (s *waitServer) checked() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.checks
 }
 
 func (s *waitServer) got() []string {
@@ -250,6 +278,9 @@ func TestWaitMessage_ParentGoneDuringPollCancels(t *testing.T) {
 			var gone atomic.Bool
 			ended := make(chan bool, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if answerCheck(w, r) {
+					return
+				}
 				// The server notices a client that left only once the body is read.
 				_, _ = io.Copy(io.Discard, r.Body)
 				gone.Store(true)
@@ -322,8 +353,8 @@ func TestWaitMessage_GivesUpWhenServerStaysDown(t *testing.T) {
 func TestWaitMessage_AnswerStartsGiveUpTimeAgain(t *testing.T) {
 	s := newWaitServer(t, replyTimedOut, replyMessage)
 	failures := giveUpPauses - 4
-	// Down, one answer, down again: longer than the limit together, shorter each time.
-	client := flakyClient(s.URL, func(n int) bool { return n != failures+1 && n != 2*failures+2 })
+	// Down, the check and one answer, down again: longer than the limit together, shorter each time.
+	client := flakyClient(s.URL, func(n int) bool { return n != failures+1 && n != failures+2 && n != 2*failures+3 })
 	d, pauses := runWait(t, client, stopEvent, interactive(&fakeClock{}))
 	if d.Continue || pauses != 2*failures {
 		t.Errorf("decision %+v after %d pauses, want the message after %d", d, pauses, 2*failures)
@@ -335,11 +366,12 @@ func TestWaitMessage_AnswerStartsGiveUpTimeAgain(t *testing.T) {
 func TestWaitMessage_BrokenHeldPollStartsGiveUpTimeAgain(t *testing.T) {
 	s := newWaitServer(t, replyMessage)
 	clock := &fakeClock{}
+	// The first request is the check of the server.
 	client := flakyClient(s.URL, func(n int) bool {
-		if n == 2 {
+		if n == 3 {
 			clock.pass(8 * time.Minute)
 		}
-		return n <= 2
+		return n == 2 || n == 3
 	})
 	d, pauses := runWait(t, client, stopEvent, interactive(clock))
 	if d.Continue || pauses != 2 {
@@ -362,6 +394,9 @@ func TestWaitMessage_EmptyAnswerPausesAndGivesUp(t *testing.T) {
 func TestWaitMessage_ClientTimeoutEndsWait(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerCheck(w, r) {
+			return
+		}
 		_, _ = io.Copy(io.Discard, r.Body)
 		requests.Add(1)
 		select {
@@ -380,6 +415,9 @@ func TestWaitMessage_ClientTimeoutEndsWait(t *testing.T) {
 func TestWaitMessage_EndsAtItsLimit(t *testing.T) {
 	cancelled := make(chan bool, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerCheck(w, r) {
+			return
+		}
 		_, _ = io.Copy(io.Discard, r.Body)
 		select {
 		case <-r.Context().Done():
@@ -403,6 +441,50 @@ func TestWaitMessage_EndsAtItsLimit(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the server saw no request end")
+	}
+}
+
+// A server from before the waking wait ignores wake=1: it ends no older wait and counts
+// nothing, so two sessions could wake each other without end. Nothing waits on it.
+func TestWaitMessage_OldServerEndsWithoutPoll(t *testing.T) {
+	s := newWaitServer(t, replyMessage)
+	s.peers = `{"peers":[]}`
+	d, pauses := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, interactive(&fakeClock{}))
+	if !d.Continue || pauses != 0 || len(s.checked()) != 1 || len(s.got()) != 0 {
+		t.Errorf("decision %+v after %d pauses, checks %v, polls %v; want allow after one check and no poll",
+			d, pauses, s.checked(), s.got())
+	}
+}
+
+func TestWaitMessage_ChecksTheServerOnce(t *testing.T) {
+	s := newWaitServer(t, replyTimedOut, replyMessage)
+	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, interactive(&fakeClock{}))
+	if d.Continue || d.Reason != wakeText {
+		t.Errorf("decision %+v, want the message", d)
+	}
+	if len(s.checked()) != 1 || len(s.got()) != 2 {
+		t.Errorf("checks %v and polls %v, want 1 and 2", s.checked(), s.got())
+	}
+}
+
+// The check follows the retry rule of the polls, and only a check that was answered ends it.
+func TestWaitMessage_ChecksAgainUntilTheServerAnswers(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch n := requests.Add(1); {
+		case n <= 2 && r.Method == http.MethodGet:
+			w.WriteHeader(http.StatusInternalServerError)
+		case n == 3 && answerCheck(w, r):
+		case n == 4 && r.Method == http.MethodPost:
+			replyMessage(w)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	d, pauses := runWait(t, NewCommsClient(server.URL, time.Second), stopEvent, interactive(&fakeClock{}))
+	if d.Continue || d.Reason != wakeText || pauses != 2 {
+		t.Errorf("decision %+v after %d pauses and %d requests, want the message after 2 failed checks", d, pauses, requests.Load())
 	}
 }
 

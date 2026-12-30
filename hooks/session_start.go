@@ -59,7 +59,9 @@ func commsContext(event HookEvent) string {
 	}
 	peers, _ := client.ActivePeers(event.SessionID)
 	parts := []string{CommsIntro(self, peers, event.SessionID)}
-	if msgs, err := client.ClaimInbox(event.SessionID); err == nil && len(msgs) > 0 {
+	// SessionStart also fires after /compact, which no Stop follows: the claim must not end
+	// the waking wait, or nothing would wait any more.
+	if msgs, err := client.claimRegistered(event.SessionID); err == nil && len(msgs) > 0 {
 		parts = append(parts, FormatInbox(msgs))
 	}
 	return strings.Join(parts, "\n\n")

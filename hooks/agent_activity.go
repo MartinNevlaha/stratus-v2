@@ -75,8 +75,9 @@ func sessionEvent(event HookEvent, terminalID string) (map[string]any, bool) {
 	case "UserPromptSubmit":
 		p["event"] = "prompt"
 		// A background task that ends, such as a waking wait, prompts the session by
-		// itself; that is not the user writing.
-		if strings.HasPrefix(strings.TrimSpace(event.Prompt), "<task-notification>") {
+		// itself, and an agent may have started a `claude -p`; neither is the user writing.
+		if strings.HasPrefix(strings.TrimSpace(event.Prompt), "<task-notification>") ||
+			os.Getenv("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" {
 			p["automatic"] = true
 		}
 	case "PreToolUse":

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -58,6 +59,11 @@ func (c *CommsClient) post(path string, body any, out any) error {
 
 // postContext is post that ctx can cancel; the server then sees the client disconnect.
 func (c *CommsClient) postContext(ctx context.Context, path string, body any, out any) error {
+	return c.do(ctx, http.MethodPost, path, body, out)
+}
+
+func (c *CommsClient) do(ctx context.Context, method, path string, body any, out any) error {
+	verb := strings.ToLower(method)
 	var rd *bytes.Reader
 	if body == nil {
 		rd = bytes.NewReader(nil)
@@ -68,21 +74,21 @@ func (c *CommsClient) postContext(ctx context.Context, path string, body any, ou
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Base+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, c.Base+path, rd)
 	if err != nil {
-		return fmt.Errorf("post %s: %w", path, err)
+		return fmt.Errorf("%s %s: %w", verb, path, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("post %s: %w", path, err)
+		return fmt.Errorf("%s %s: %w", verb, path, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("post %s: %w", path, errNotFound)
+		return fmt.Errorf("%s %s: %w", verb, path, errNotFound)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("post %s: status %d", path, resp.StatusCode)
+		return fmt.Errorf("%s %s: status %d", verb, path, resp.StatusCode)
 	}
 	if out == nil {
 		return nil
@@ -119,12 +125,23 @@ func (c *CommsClient) EndPeer(key string) error {
 }
 
 // ClaimInbox returns the session's unread messages and marks them delivered. Hooks
-// see real session activity, so the claim (re)registers a missing or ended session.
+// see real session activity, so the claim (re)registers a missing or ended session
+// and ends its waking wait.
 func (c *CommsClient) ClaimInbox(key string) ([]InboxMessage, error) {
+	return c.claim(key, "?register=1")
+}
+
+// claimRegistered is ClaimInbox for a session that was just registered and is not said to
+// be at work, so its waking wait stays.
+func (c *CommsClient) claimRegistered(key string) ([]InboxMessage, error) {
+	return c.claim(key, "")
+}
+
+func (c *CommsClient) claim(key, query string) ([]InboxMessage, error) {
 	var out struct {
 		Messages []InboxMessage `json:"messages"`
 	}
-	if err := c.post("/api/peers/"+url.PathEscape(key)+"/inbox/claim?register=1", nil, &out); err != nil {
+	if err := c.post("/api/peers/"+url.PathEscape(key)+"/inbox/claim"+query, nil, &out); err != nil {
 		return nil, err
 	}
 	return out.Messages, nil
@@ -197,6 +214,9 @@ func CommsIntro(self *PeerInfo, peers []PeerInfo, sessionID string) string {
 			others = append(others, p.Handle+" ("+p.Runtime+")")
 		}
 	}
+	// Sorted, so the text does not change with who was active last: OpenCode sends it with
+	// every model call, and a change drops the provider's prompt cache.
+	slices.Sort(others)
 	online := "none"
 	if len(others) > 0 {
 		online = strings.Join(others, ", ")

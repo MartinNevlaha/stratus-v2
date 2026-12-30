@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -34,7 +35,8 @@ const (
 // with asyncRewake: it stays in the background, and its block (exit 2) wakes the session with
 // the message. It waits only in an interactive session, because `claude -p` does not exit
 // before such a hook does. It gives up when the server stays down: only the server ends an older
-// wait, so without one every Stop would leave another process behind.
+// wait, so without one every Stop would leave another process behind. For the same reason it does
+// not wait on a server from before the waking wait.
 func WaitMessage(event HookEvent) Decision {
 	client := NewCommsClient("http://localhost:"+getPort(), waitHTTPTimeout)
 	return waitMessage(event, client, waitEnv{
@@ -90,6 +92,9 @@ func waitMessage(event HookEvent, client *CommsClient, env waitEnv) Decision {
 		}
 	}()
 	var failingSince time.Time // zero while the server answers
+	// Whether the server is known to know waking waits. An older one ignores wake=1: it ends no
+	// older wait and counts no delivery, so two sessions could wake each other without end.
+	wakes := false
 	for ctx.Err() == nil && env.lineage() == started {
 		var out struct {
 			Messages []InboxMessage `json:"messages"`
@@ -97,7 +102,21 @@ func waitMessage(event HookEvent, client *CommsClient, env waitEnv) Decision {
 			TimedOut bool           `json:"timed_out"`
 		}
 		asked := env.now()
-		err := client.postContext(ctx, path, nil, &out)
+		var err error
+		if wakes {
+			err = client.postContext(ctx, path, nil, &out)
+		} else {
+			var peers struct {
+				AutoPaused *bool `json:"auto_paused"` // nil from an older server
+			}
+			if err = client.do(ctx, http.MethodGet, "/api/peers?active=1", nil, &peers); err == nil {
+				if peers.AutoPaused == nil {
+					return allow
+				}
+				wakes, failingSince = true, time.Time{}
+				continue
+			}
+		}
 		var netErr net.Error
 		switch {
 		case errors.Is(err, errNotFound), err != nil && ctx.Err() != nil:

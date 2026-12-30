@@ -678,3 +678,41 @@ func TestWakeWait_DeliveryIntroducesTheSession(t *testing.T) {
 		t.Fatalf("stopped wait = %+v", r)
 	}
 }
+
+// A claim without register=1, as SessionStart makes it, is no sign that the session is at work.
+func TestWakeWait_PlainClaimKeepsTheWaiter(t *testing.T) {
+	s := wakeTestServer(t)
+	s.inboxPollEvery = time.Hour // only the claim may see what is in the inbox
+	registerTestPeer(t, s, "a", "claude-code")
+	wait := startWake(t, s, "a", 30)
+
+	claimTest(t, s, "a", "")
+
+	wait.stillWaiting(t)
+}
+
+// The intro is part of the system text of every model call of an OpenCode session. Listed by
+// last activity it would change with each prompt elsewhere and drop the prompt cache.
+func TestCommsIntro_ListsHandlesInOrder(t *testing.T) {
+	s := wakeTestServer(t)
+	self := registerTestPeer(t, s, "self", "opencode")
+	for i, handle := range []string{"mike", "zulu", "alpha"} {
+		registerTestPeer(t, s, handle+"-key", "claude-code")
+		if _, err := s.db.RenamePeer(handle+"-key", handle); err != nil {
+			t.Fatal(err)
+		}
+		// alpha is the one seen longest ago.
+		ageLastSeen(t, s, handle+"-key", time.Duration(i)*time.Minute)
+	}
+	const want = "Other active sessions: alpha (claude-code), mike (claude-code), zulu (claude-code)."
+
+	for _, seen := range []string{"mike-key", "alpha-key"} {
+		if err := s.db.TouchPeer(seen); err != nil {
+			t.Fatal(err)
+		}
+		intro, err := s.commsIntro(&self)
+		if err != nil || !strings.HasSuffix(intro, want) {
+			t.Errorf("after %s was seen: intro %q, %v; want it to end with %q", seen, intro, err, want)
+		}
+	}
+}

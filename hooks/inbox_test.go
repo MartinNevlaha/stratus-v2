@@ -16,7 +16,8 @@ import (
 type commsAPI struct {
 	mu       sync.Mutex
 	requests []string
-	inbox    string // JSON body served by inbox/claim
+	claims   []string // query of each inbox claim
+	inbox    string   // JSON body served by inbox/claim
 }
 
 func (f *commsAPI) seen() []string {
@@ -25,12 +26,21 @@ func (f *commsAPI) seen() []string {
 	return append([]string(nil), f.requests...)
 }
 
+func (f *commsAPI) claimed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.claims...)
+}
+
 func startCommsAPI(t *testing.T, inbox string) *commsAPI {
 	t.Helper()
 	f := &commsAPI{inbox: inbox}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/inbox/claim") {
+			f.claims = append(f.claims, r.URL.RawQuery)
+		}
 		f.mu.Unlock()
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/inbox/claim"):
@@ -156,5 +166,30 @@ func TestSessionStart_AddsCommsIntroAndWaitingMessages(t *testing.T) {
 	}
 	if !registered {
 		t.Errorf("requests = %v, want the peer registration", api.seen())
+	}
+}
+
+// register=1 ends the session's waking wait. SessionStart also fires after /compact, which no
+// Stop follows, so its claim must leave the wait alone; a prompt or a tool call is work, and
+// the Stop after it waits again.
+func TestInboxClaim_OnlyPromptAndToolHooksEndTheWakingWait(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hook  func(HookEvent) Decision
+		event HookEvent
+		want  string
+	}{
+		"session start after compact": {SessionStart, HookEvent{HookEventName: "SessionStart", Source: "compact", SessionID: "s1", Cwd: "/home/u/projects/shop"}, ""},
+		"prompt":                      {Inbox, HookEvent{HookEventName: "UserPromptSubmit", SessionID: "s1"}, "register=1"},
+		"tool":                        {Inbox, HookEvent{HookEventName: "PostToolUse", SessionID: "s1"}, "register=1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := startCommsAPI(t, oneMessage)
+
+			tc.hook(tc.event)
+
+			if got := api.claimed(); !reflect.DeepEqual(got, []string{tc.want}) {
+				t.Fatalf("claim queries = %q, want [%q]", got, tc.want)
+			}
+		})
 	}
 }

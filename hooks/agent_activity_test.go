@@ -677,3 +677,14 @@ func TestSessionEvent_AutomaticPrompt(t *testing.T) {
 		}
 	}
 }
+
+// An agent may run `claude -p`, so its prompt is not the user writing.
+func TestSessionEvent_HeadlessPromptIsAutomatic(t *testing.T) {
+	for entrypoint, want := range map[string]any{"sdk-cli": true, "cli": nil, "": nil, "sdk-ts": nil} {
+		t.Setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+		got, ok := sessionEvent(HookEvent{HookEventName: "UserPromptSubmit", SessionID: "s1", Prompt: "fix it"}, "")
+		if !ok || got["automatic"] != want {
+			t.Errorf("entrypoint %q: automatic = %v (ok=%v), want %v", entrypoint, got["automatic"], ok, want)
+		}
+	}
+}

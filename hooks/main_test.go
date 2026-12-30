@@ -15,7 +15,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("STRATUS_DATA_DIR", dir)
 	// A Koordinátor or lead session runs `go test` with its own role variables set; the tests that
 	// need them set them themselves.
-	for _, name := range []string{"STRATUS_ROLE", "STRATUS_FLOW_ID", "STRATUS_PROJECT_ROOT"} {
+	for _, name := range []string{"STRATUS_ROLE", "STRATUS_FLOW_ID", "STRATUS_PROJECT_ROOT", "CLAUDE_CODE_ENTRYPOINT"} {
 		os.Unsetenv(name)
 	}
 	code := m.Run()

@@ -52,7 +52,8 @@ type sessionEventInput struct {
 	Effort string `json:"effort"`
 	// Source is why a session_start happened: startup, resume, clear, compact or fork.
 	Source string `json:"source"`
-	// Automatic marks a prompt Claude Code wrote itself, not the user.
+	// Automatic marks a prompt that is not the user writing: one Claude Code wrote itself,
+	// or the one of a headless `claude -p`.
 	Automatic bool `json:"automatic"`
 	// TranscriptPath is the session's transcript, read for its usage on stop and session_end.
 	TranscriptPath string `json:"transcript_path"`
