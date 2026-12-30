@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -60,8 +61,15 @@ var (
 var stopEvent = HookEvent{HookEventName: "Stop", SessionID: "s1"}
 
 // runWait runs the wait of an interactive session, counting the pauses instead of sleeping; a
-// nil lineage keeps the same processes above the hook. It fails the test when the wait does not end.
+// nil lineage keeps the same processes above the hook. The watcher compares them every
+// millisecond, so that it runs beside the polls of every test. It fails the test when the wait
+// does not end.
 func runWait(t *testing.T, client *CommsClient, event HookEvent, entrypoint string, lineage func() [2]int) (Decision, int) {
+	t.Helper()
+	return runWaitEvery(t, time.Millisecond, client, event, entrypoint, lineage)
+}
+
+func runWaitEvery(t *testing.T, every time.Duration, client *CommsClient, event HookEvent, entrypoint string, lineage func() [2]int) (Decision, int) {
 	t.Helper()
 	if lineage == nil {
 		lineage = func() [2]int { return [2]int{100, 50} }
@@ -69,7 +77,7 @@ func runWait(t *testing.T, client *CommsClient, event HookEvent, entrypoint stri
 	pauses := 0
 	done := make(chan Decision, 1)
 	go func() {
-		done <- waitMessage(event, entrypoint, client, func() { pauses++ }, lineage)
+		done <- waitMessage(event, entrypoint, client, func() { pauses++ }, lineage, every)
 	}()
 	select {
 	case d := <-done:
@@ -181,24 +189,93 @@ func TestWaitMessage_UnknownPeerEnds(t *testing.T) {
 
 // Claude Code is the hook's parent, or its grandparent when the shell that runs the hook stays
 // between them; either one getting a new parent means that it is gone.
+var goneLineages = map[string][2]int{"parent is new": {1, 50}, "shell has a new parent": {100, 1}}
+
+// lineageUntil keeps the same processes above the hook until gone is set.
+func lineageUntil(gone *atomic.Bool, after [2]int) func() [2]int {
+	return func() [2]int {
+		if gone.Load() {
+			return after
+		}
+		return [2]int{100, 50}
+	}
+}
+
 func TestWaitMessage_ParentGoneEnds(t *testing.T) {
-	for name, gone := range map[string][2]int{"parent is new": {1, 50}, "shell has a new parent": {100, 1}} {
+	for name, after := range goneLineages {
 		t.Run(name, func(t *testing.T) {
-			s := newWaitServer(t, replyTimedOut)
-			calls := 0
-			// The processes are read at the start and before the first poll; then Claude Code is gone.
-			lineage := func() [2]int {
-				calls++
-				if calls > 2 {
-					return gone
-				}
-				return [2]int{100, 50}
-			}
-			d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, "cli", lineage)
+			var gone atomic.Bool
+			// Claude Code goes while the first poll is answered.
+			s := newWaitServer(t, func(w http.ResponseWriter) {
+				gone.Store(true)
+				replyTimedOut(w)
+			})
+			// The watcher never ticks: the check before each poll has to see it.
+			d, _ := runWaitEvery(t, time.Hour, NewCommsClient(s.URL, time.Second), stopEvent, "cli", lineageUntil(&gone, after))
 			if !d.Continue || len(s.got()) != 1 {
 				t.Errorf("decision %+v after %d requests, want allow after 1", d, len(s.got()))
 			}
 		})
+	}
+}
+
+// A poll that is held when Claude Code goes is cancelled, so the server notices and keeps a
+// later message in the inbox.
+func TestWaitMessage_ParentGoneDuringPollCancels(t *testing.T) {
+	for name, after := range goneLineages {
+		t.Run(name, func(t *testing.T) {
+			var gone atomic.Bool
+			ended := make(chan bool, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// The server notices a client that left only once the body is read.
+				_, _ = io.Copy(io.Discard, r.Body)
+				gone.Store(true)
+				select {
+				case <-r.Context().Done():
+					ended <- true
+				case <-time.After(3 * time.Second):
+					ended <- false
+					replyStopped(w)
+				}
+			}))
+			t.Cleanup(server.Close)
+			d, pauses := runWait(t, NewCommsClient(server.URL, 10*time.Second), stopEvent, "cli", lineageUntil(&gone, after))
+			if !d.Continue || pauses != 0 {
+				t.Errorf("decision %+v after %d pauses, want allow and no pause", d, pauses)
+			}
+			select {
+			case cancelled := <-ended:
+				if !cancelled {
+					t.Error("the request was held to its end, want it cancelled")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the server saw no request end")
+			}
+		})
+	}
+}
+
+// The watcher leaves a held poll alone while the processes above the hook stay.
+func TestWaitMessage_WatcherKeepsHeldPoll(t *testing.T) {
+	var compared atomic.Int32
+	enough := make(chan struct{})
+	lineage := func() [2]int {
+		if compared.Add(1) == 10 {
+			close(enough)
+		}
+		return [2]int{100, 50}
+	}
+	s := newWaitServer(t, func(w http.ResponseWriter) {
+		select {
+		case <-enough:
+			replyMessage(w)
+		case <-time.After(3 * time.Second):
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	d, pauses := runWait(t, NewCommsClient(s.URL, 10*time.Second), stopEvent, "cli", lineage)
+	if d.Continue || d.Reason != wakeText || pauses != 0 || len(s.got()) != 1 {
+		t.Errorf("decision %+v after %d pauses and %d requests, want the message of the one held poll", d, pauses, len(s.got()))
 	}
 }
 

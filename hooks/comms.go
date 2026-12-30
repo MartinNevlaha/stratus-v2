@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,11 @@ func defaultCommsClient() *CommsClient {
 }
 
 func (c *CommsClient) post(path string, body any, out any) error {
+	return c.postContext(context.Background(), path, body, out)
+}
+
+// postContext is post that ctx can cancel; the server then sees the client disconnect.
+func (c *CommsClient) postContext(ctx context.Context, path string, body any, out any) error {
 	var rd *bytes.Reader
 	if body == nil {
 		rd = bytes.NewReader(nil)
@@ -62,7 +68,12 @@ func (c *CommsClient) post(path string, body any, out any) error {
 		}
 		rd = bytes.NewReader(b)
 	}
-	resp, err := c.HTTP.Post(c.Base+path, "application/json", rd)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Base+path, rd)
+	if err != nil {
+		return fmt.Errorf("post %s: %w", path, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("post %s: %w", path, err)
 	}

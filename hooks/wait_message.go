@@ -1,12 +1,14 @@
 package hooks
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,6 +19,8 @@ const (
 	waitHTTPTimeout = (waitPollSeconds + 20) * time.Second
 	// waitRetryPause spaces the polls while the server is down or restarting.
 	waitRetryPause = 5 * time.Second
+	// waitWatchEvery is how often the processes above the hook are compared.
+	waitWatchEvery = 2 * time.Second
 )
 
 // WaitMessage waits for a message to an idle Claude Code session. hooks.json runs it on Stop
@@ -26,10 +30,10 @@ const (
 func WaitMessage(event HookEvent) Decision {
 	client := NewCommsClient("http://localhost:"+getPort(), waitHTTPTimeout)
 	return waitMessage(event, os.Getenv("CLAUDE_CODE_ENTRYPOINT"), client,
-		func() { time.Sleep(waitRetryPause) }, hookLineage)
+		func() { time.Sleep(waitRetryPause) }, hookLineage, waitWatchEvery)
 }
 
-func waitMessage(event HookEvent, entrypoint string, client *CommsClient, pause func(), lineage func() [2]int) Decision {
+func waitMessage(event HookEvent, entrypoint string, client *CommsClient, pause func(), lineage func() [2]int, every time.Duration) Decision {
 	allow := Decision{Continue: true}
 	// Messages belong to the main session; a subagent must not consume them.
 	if entrypoint != "cli" || event.SessionID == "" || event.AgentID != "" {
@@ -37,14 +41,38 @@ func waitMessage(event HookEvent, entrypoint string, client *CommsClient, pause 
 	}
 	path := fmt.Sprintf("/api/peers/%s/inbox/wait?wake=1&timeout_s=%d", url.PathEscape(event.SessionID), waitPollSeconds)
 	// A new process above the hook means that Claude Code is gone, possibly without a SessionEnd.
-	for started := lineage(); lineage() == started; {
+	// The watcher sees that during a held poll and cancels it, so the server notices the
+	// disconnect and a later message stays in the inbox.
+	started := lineage()
+	ctx, cancel := context.WithCancel(context.Background())
+	var watcher sync.WaitGroup
+	defer watcher.Wait()
+	defer cancel()
+	watcher.Add(1)
+	go func() {
+		defer watcher.Done()
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if lineage() != started {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	for ctx.Err() == nil && lineage() == started {
 		var out struct {
 			Messages []InboxMessage `json:"messages"`
 			Stopped  bool           `json:"stopped"`
 		}
-		err := client.post(path, nil, &out)
+		err := client.postContext(ctx, path, nil, &out)
 		switch {
-		case errors.Is(err, errNotFound):
+		case errors.Is(err, errNotFound), err != nil && ctx.Err() != nil:
 			return allow
 		case err != nil:
 			pause()
