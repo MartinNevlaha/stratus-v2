@@ -60,25 +60,35 @@ var (
 
 var stopEvent = HookEvent{HookEventName: "Stop", SessionID: "s1"}
 
-// runWait runs the wait of an interactive session, counting the pauses instead of sleeping; a
-// nil lineage keeps the same processes above the hook. The watcher compares them every
-// millisecond, so that it runs beside the polls of every test. It fails the test when the wait
-// does not end.
-func runWait(t *testing.T, client *CommsClient, event HookEvent, entrypoint string, lineage func() [2]int) (Decision, int) {
-	t.Helper()
-	return runWaitEvery(t, time.Millisecond, client, event, entrypoint, lineage)
+// fakeClock is the time the wait sees: a pause moves it instead of sleeping.
+type fakeClock struct{ passed time.Duration }
+
+func (c *fakeClock) now() time.Time       { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(c.passed) }
+func (c *fakeClock) pass(d time.Duration) { c.passed += d }
+
+// interactive is the environment of an interactive session whose processes above the hook stay.
+// The watcher compares them every millisecond, so that it runs beside the polls of every test.
+func interactive(clock *fakeClock) waitEnv {
+	return waitEnv{
+		entrypoint: "cli",
+		pause:      func() { clock.pass(waitRetryPause) },
+		now:        clock.now,
+		lineage:    func() [2]int { return [2]int{100, 50} },
+		watchEvery: time.Millisecond,
+		limit:      time.Hour,
+	}
 }
 
-func runWaitEvery(t *testing.T, every time.Duration, client *CommsClient, event HookEvent, entrypoint string, lineage func() [2]int) (Decision, int) {
+// runWait runs the wait and counts its pauses. It fails the test when the wait does not end.
+func runWait(t *testing.T, client *CommsClient, event HookEvent, env waitEnv) (Decision, int) {
 	t.Helper()
-	if lineage == nil {
-		lineage = func() [2]int { return [2]int{100, 50} }
+	pauses, pause := 0, env.pause
+	env.pause = func() {
+		pauses++
+		pause()
 	}
-	pauses := 0
 	done := make(chan Decision, 1)
-	go func() {
-		done <- waitMessage(event, entrypoint, client, func() { pauses++ }, lineage, every)
-	}()
+	go func() { done <- waitMessage(event, client, env) }()
 	select {
 	case d := <-done:
 		return d, pauses
@@ -91,7 +101,9 @@ func runWaitEvery(t *testing.T, every time.Duration, client *CommsClient, event 
 func TestWaitMessage_HeadlessReturnsAtOnce(t *testing.T) {
 	for _, entrypoint := range []string{"sdk-cli", ""} {
 		s := newWaitServer(t, replyMessage)
-		d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, entrypoint, nil)
+		env := interactive(&fakeClock{})
+		env.entrypoint = entrypoint
+		d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, env)
 		if !d.Continue || len(s.got()) != 0 {
 			t.Errorf("entrypoint %q: decision %+v, requests %v, want allow and no request", entrypoint, d, s.got())
 		}
@@ -102,7 +114,7 @@ func TestWaitMessage_SubagentReturnsAtOnce(t *testing.T) {
 	s := newWaitServer(t, replyMessage)
 	event := stopEvent
 	event.AgentID = "a1"
-	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), event, "cli", nil)
+	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), event, interactive(&fakeClock{}))
 	if !d.Continue || len(s.got()) != 0 {
 		t.Errorf("decision %+v, requests %v, want allow and no request", d, s.got())
 	}
@@ -110,7 +122,7 @@ func TestWaitMessage_SubagentReturnsAtOnce(t *testing.T) {
 
 func TestWaitMessage_NoSessionReturnsAtOnce(t *testing.T) {
 	s := newWaitServer(t, replyMessage)
-	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), HookEvent{HookEventName: "Stop"}, "cli", nil)
+	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), HookEvent{HookEventName: "Stop"}, interactive(&fakeClock{}))
 	if !d.Continue || len(s.got()) != 0 {
 		t.Errorf("decision %+v, requests %v, want allow and no request", d, s.got())
 	}
@@ -118,7 +130,7 @@ func TestWaitMessage_NoSessionReturnsAtOnce(t *testing.T) {
 
 func TestWaitMessage_MessageWakes(t *testing.T) {
 	s := newWaitServer(t, replyMessage)
-	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, "cli", nil)
+	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, interactive(&fakeClock{}))
 	if d.Continue || d.Reason != wakeText {
 		t.Errorf("decision %+v, want a block with %q", d, wakeText)
 	}
@@ -130,7 +142,7 @@ func TestWaitMessage_MessageWakes(t *testing.T) {
 
 func TestWaitMessage_PollsAgainAfterTimeout(t *testing.T) {
 	s := newWaitServer(t, replyTimedOut, replyMessage)
-	d, pauses := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, "cli", nil)
+	d, pauses := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, interactive(&fakeClock{}))
 	if d.Continue || d.Reason != wakeText {
 		t.Errorf("decision %+v, want the message after the second poll", d)
 	}
@@ -141,28 +153,37 @@ func TestWaitMessage_PollsAgainAfterTimeout(t *testing.T) {
 
 func TestWaitMessage_StoppedEnds(t *testing.T) {
 	s := newWaitServer(t, replyStopped, replyMessage)
-	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, "cli", nil)
+	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, interactive(&fakeClock{}))
 	if !d.Continue || len(s.got()) != 1 {
 		t.Errorf("decision %+v after %d requests, want allow after 1", d, len(s.got()))
 	}
 }
 
-// refuseFirst fails the first n requests as a server that is not listening does.
-type refuseFirst struct{ n int }
+// flaky fails the requests that down picks, counted from 1, as a server that is not listening
+// does; down may move the clock to say how long such a request was held.
+type flaky struct {
+	n    int
+	down func(n int) bool
+}
 
-func (r *refuseFirst) RoundTrip(req *http.Request) (*http.Response, error) {
-	if r.n > 0 {
-		r.n--
+func (f *flaky) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.n++
+	if f.down(f.n) {
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 	}
 	return http.DefaultTransport.RoundTrip(req)
 }
 
+func flakyClient(base string, down func(n int) bool) *CommsClient {
+	client := NewCommsClient(base, time.Second)
+	client.HTTP.Transport = &flaky{down: down}
+	return client
+}
+
 func TestWaitMessage_RetriesUntilServerIsBack(t *testing.T) {
 	s := newWaitServer(t, replyMessage)
-	client := NewCommsClient(s.URL, time.Second)
-	client.HTTP.Transport = &refuseFirst{n: 2}
-	d, pauses := runWait(t, client, stopEvent, "cli", nil)
+	client := flakyClient(s.URL, func(n int) bool { return n <= 2 })
+	d, pauses := runWait(t, client, stopEvent, interactive(&fakeClock{}))
 	if d.Continue || d.Reason != wakeText {
 		t.Errorf("decision %+v, want the message once the server answers", d)
 	}
@@ -173,7 +194,7 @@ func TestWaitMessage_RetriesUntilServerIsBack(t *testing.T) {
 
 func TestWaitMessage_ServerErrorPausesAndRetries(t *testing.T) {
 	s := newWaitServer(t, func(w http.ResponseWriter) { w.WriteHeader(http.StatusInternalServerError) }, replyMessage)
-	d, pauses := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, "cli", nil)
+	d, pauses := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, interactive(&fakeClock{}))
 	if d.Continue || pauses != 1 {
 		t.Errorf("decision %+v after %d pauses, want the message after 1", d, pauses)
 	}
@@ -181,7 +202,7 @@ func TestWaitMessage_ServerErrorPausesAndRetries(t *testing.T) {
 
 func TestWaitMessage_UnknownPeerEnds(t *testing.T) {
 	s := newWaitServer(t, func(w http.ResponseWriter) { w.WriteHeader(http.StatusNotFound) }, replyMessage)
-	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, "cli", nil)
+	d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, interactive(&fakeClock{}))
 	if !d.Continue || len(s.got()) != 1 {
 		t.Errorf("decision %+v after %d requests, want allow after 1", d, len(s.got()))
 	}
@@ -211,7 +232,9 @@ func TestWaitMessage_ParentGoneEnds(t *testing.T) {
 				replyTimedOut(w)
 			})
 			// The watcher never ticks: the check before each poll has to see it.
-			d, _ := runWaitEvery(t, time.Hour, NewCommsClient(s.URL, time.Second), stopEvent, "cli", lineageUntil(&gone, after))
+			env := interactive(&fakeClock{})
+			env.watchEvery, env.lineage = time.Hour, lineageUntil(&gone, after)
+			d, _ := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, env)
 			if !d.Continue || len(s.got()) != 1 {
 				t.Errorf("decision %+v after %d requests, want allow after 1", d, len(s.got()))
 			}
@@ -239,7 +262,9 @@ func TestWaitMessage_ParentGoneDuringPollCancels(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			d, pauses := runWait(t, NewCommsClient(server.URL, 10*time.Second), stopEvent, "cli", lineageUntil(&gone, after))
+			env := interactive(&fakeClock{})
+			env.lineage = lineageUntil(&gone, after)
+			d, pauses := runWait(t, NewCommsClient(server.URL, 10*time.Second), stopEvent, env)
 			if !d.Continue || pauses != 0 {
 				t.Errorf("decision %+v after %d pauses, want allow and no pause", d, pauses)
 			}
@@ -273,9 +298,92 @@ func TestWaitMessage_WatcherKeepsHeldPoll(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	d, pauses := runWait(t, NewCommsClient(s.URL, 10*time.Second), stopEvent, "cli", lineage)
+	env := interactive(&fakeClock{})
+	env.lineage = lineage
+	d, pauses := runWait(t, NewCommsClient(s.URL, 10*time.Second), stopEvent, env)
 	if d.Continue || d.Reason != wakeText || pauses != 0 || len(s.got()) != 1 {
 		t.Errorf("decision %+v after %d pauses and %d requests, want the message of the one held poll", d, pauses, len(s.got()))
+	}
+}
+
+// giveUpPauses is how many pauses fit into the time the requests may fail.
+const giveUpPauses = int(waitGiveUpAfter / waitRetryPause)
+
+// Without a server nothing supersedes an older wait, so each ends by itself.
+func TestWaitMessage_GivesUpWhenServerStaysDown(t *testing.T) {
+	s := newWaitServer(t, replyMessage)
+	client := flakyClient(s.URL, func(int) bool { return true })
+	d, pauses := runWait(t, client, stopEvent, interactive(&fakeClock{}))
+	if !d.Continue || pauses != giveUpPauses {
+		t.Errorf("decision %+v after %d pauses, want allow after %d", d, pauses, giveUpPauses)
+	}
+}
+
+func TestWaitMessage_AnswerStartsGiveUpTimeAgain(t *testing.T) {
+	s := newWaitServer(t, replyTimedOut, replyMessage)
+	failures := giveUpPauses - 4
+	// Down, one answer, down again: longer than the limit together, shorter each time.
+	client := flakyClient(s.URL, func(n int) bool { return n != failures+1 && n != 2*failures+2 })
+	d, pauses := runWait(t, client, stopEvent, interactive(&fakeClock{}))
+	if d.Continue || pauses != 2*failures {
+		t.Errorf("decision %+v after %d pauses, want the message after %d", d, pauses, 2*failures)
+	}
+}
+
+// A poll that the server held until it went away says that the server was there, also when it
+// brought no answer: a second restart must not end the wait at once.
+func TestWaitMessage_BrokenHeldPollStartsGiveUpTimeAgain(t *testing.T) {
+	s := newWaitServer(t, replyMessage)
+	clock := &fakeClock{}
+	client := flakyClient(s.URL, func(n int) bool {
+		if n == 2 {
+			clock.pass(8 * time.Minute)
+		}
+		return n <= 2
+	})
+	d, pauses := runWait(t, client, stopEvent, interactive(clock))
+	if d.Continue || pauses != 2 {
+		t.Errorf("decision %+v after %d pauses, want the message after 2", d, pauses)
+	}
+}
+
+// An answer that says nothing would be polled again at once, so it counts as a failure.
+func TestWaitMessage_EmptyAnswerPausesAndGivesUp(t *testing.T) {
+	s := newWaitServer(t, jsonReply(`{}`))
+	d, pauses := runWait(t, NewCommsClient(s.URL, time.Second), stopEvent, interactive(&fakeClock{}))
+	if !d.Continue || pauses != giveUpPauses || len(s.got()) != giveUpPauses+1 {
+		t.Errorf("decision %+v after %d pauses and %d requests, want allow after %d and %d",
+			d, pauses, len(s.got()), giveUpPauses, giveUpPauses+1)
+	}
+}
+
+// The wait ends at its limit also while a poll is held.
+func TestWaitMessage_EndsAtItsLimit(t *testing.T) {
+	cancelled := make(chan bool, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+			cancelled <- true
+		case <-time.After(3 * time.Second):
+			cancelled <- false
+			replyStopped(w)
+		}
+	}))
+	t.Cleanup(server.Close)
+	env := interactive(&fakeClock{})
+	env.limit = 50 * time.Millisecond
+	d, pauses := runWait(t, NewCommsClient(server.URL, 10*time.Second), stopEvent, env)
+	if !d.Continue || pauses != 0 {
+		t.Errorf("decision %+v after %d pauses, want allow and no pause", d, pauses)
+	}
+	select {
+	case ok := <-cancelled:
+		if !ok {
+			t.Error("the request was held to its end, want it cancelled")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server saw no request end")
 	}
 }
 
