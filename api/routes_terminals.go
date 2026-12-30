@@ -31,10 +31,15 @@ type terminalControl interface {
 }
 
 const (
-	leadLabel  = "Vedenie"
-	shellLabel = "Terminál"
+	leadLabel     = "Vedenie"
+	shellLabel    = "Terminál"
+	openCodeLabel = "OpenCode"
 
-	claudeNotFoundMsg = "claude not found: install Claude Code or put it on PATH"
+	claudeNotFoundMsg   = "claude not found: install Claude Code or put it on PATH"
+	openCodeNotFoundMsg = "opencode not found: install OpenCode or put it on PATH"
+
+	openCodeNoPluginWarning   = "Správy medzi reláciami nebudú fungovať: v projekte chýba plugin pre OpenCode. Spusti stratus refresh."
+	openCodeNoRegisterWarning = "Reláciu OpenCode sa nepodarilo prihlásiť do správ."
 )
 
 // leadModes are the permission modes a lead terminal may start in.
@@ -190,6 +195,54 @@ func newTerminalID(kind string) string {
 	return fmt.Sprintf("%s-%d-%x", kind, time.Now().UnixMilli(), b)
 }
 
+// openCodeSessionID is the id of the OpenCode session in the terminal. OpenCode creates a session
+// of an id it does not know yet with the first prompt, so the peer can be registered before.
+func openCodeSessionID(terminalID string) string {
+	return "ses_stratus" + strings.ReplaceAll(strings.TrimPrefix(terminalID, terminal.KindOpenCode+"-"), "-", "")
+}
+
+// openCodePeerKey is the session key of the peer of an OpenCode terminal.
+func openCodePeerKey(terminalID string) string {
+	return db.OpenCodeKeyPrefix + openCodeSessionID(terminalID)
+}
+
+// joinComms registers the session of a new OpenCode terminal as a peer, so that messages wait
+// for it, and returns the warnings about what keeps them from working.
+func (s *Server) joinComms(terminalID string) []string {
+	var warnings []string
+	if _, err := os.Stat(filepath.Join(s.projectRoot, ".opencode", "plugins", "stratus", "index.ts")); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("terminals: look for the OpenCode plugin: %v", err)
+		}
+		warnings = append(warnings, openCodeNoPluginWarning)
+	}
+	p, err := s.db.UpsertPeerInProject(openCodePeerKey(terminalID), "opencode", filepath.Base(s.projectRoot), s.projectRoot)
+	if err != nil {
+		log.Printf("terminals: register the peer of %s: %v", terminalID, err)
+		return append(warnings, openCodeNoRegisterWarning)
+	}
+	s.hub.BroadcastJSON("peer_updated", p)
+	return warnings
+}
+
+// leaveComms ends the peer of an OpenCode terminal that has gone; one that never registered is
+// no error.
+func (s *Server) leaveComms(terminalID string) {
+	key := openCodePeerKey(terminalID)
+	if err := s.db.EndPeer(key); err != nil {
+		if !errors.Is(err, db.ErrPeerNotFound) {
+			log.Printf("terminals: end the peer of %s: %v", terminalID, err)
+		}
+		return
+	}
+	p, err := s.db.GetPeer(key)
+	if err != nil {
+		log.Printf("terminals: read the peer of %s: %v", terminalID, err)
+		return
+	}
+	s.hub.BroadcastJSON("peer_updated", p)
+}
+
 // defaultLookClaude finds claude on PATH or in the user's ~/.local/bin.
 func defaultLookClaude() (string, error) {
 	home, err := os.UserHomeDir()
@@ -308,7 +361,7 @@ func (s *Server) leadOptions(claude, mode string, live []terminal.Info) (termina
 		Model: lead.Model, Effort: lead.Effort, SessionName: rcName, NoBypass: !lead.BypassAllowed()}, warnings, nil
 }
 
-// handleCreateTerminal starts a lead (Vedenie) or a shell terminal.
+// handleCreateTerminal starts a lead (Vedenie), a shell or an OpenCode terminal.
 func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Kind           string `json:"kind"`
@@ -318,8 +371,8 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid body: "+err.Error())
 		return
 	}
-	if in.Kind != terminal.KindLead && in.Kind != terminal.KindShell {
-		jsonErr(w, http.StatusBadRequest, "kind must be lead or shell")
+	if in.Kind != terminal.KindLead && in.Kind != terminal.KindShell && in.Kind != terminal.KindOpenCode {
+		jsonErr(w, http.StatusBadRequest, "kind must be lead, shell or opencode")
 		return
 	}
 	var opts terminal.CreateOptions
@@ -329,12 +382,20 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "permission_mode must be one of "+strings.Join(leadModes, ", "))
 		return
 	}
-	var claude string
-	if in.Kind == terminal.KindLead {
+	var claude, openCode string
+	switch in.Kind {
+	case terminal.KindLead:
 		var err error
 		if claude, err = s.lookClaude(); err != nil {
 			log.Printf("terminals: %v", err)
 			jsonErr(w, http.StatusInternalServerError, claudeNotFoundMsg)
+			return
+		}
+	case terminal.KindOpenCode:
+		var err error
+		if openCode, err = s.lookOpenCode(); err != nil {
+			log.Printf("terminals: %v", err)
+			jsonErr(w, http.StatusInternalServerError, openCodeNotFoundMsg)
 			return
 		}
 	}
@@ -343,20 +404,29 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	s.terminalsMu.Lock()
 	defer s.terminalsMu.Unlock()
 	live := s.terminals.List()
-	if in.Kind == terminal.KindLead {
+	switch in.Kind {
+	case terminal.KindLead:
 		var err error
 		if opts, warnings, err = s.leadOptions(claude, in.PermissionMode, live); err != nil {
 			jsonErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-	} else {
+	case terminal.KindOpenCode:
+		opts = terminal.CreateOptions{Kind: terminal.KindOpenCode, Label: nextLabel(openCodeLabel, liveOfKind(live, terminal.KindOpenCode))}
+	default:
 		opts = terminal.CreateOptions{Kind: terminal.KindShell, Label: nextLabel(shellLabel, liveOfKind(live, terminal.KindShell))}
 	}
 	id := newTerminalID(opts.Kind)
+	if opts.Kind == terminal.KindOpenCode {
+		opts.Command = []string{openCode, "--session", openCodeSessionID(id)}
+	}
 	if _, err := s.terminals.CreateWith(id, opts); err != nil {
 		log.Printf("terminals: %v", err)
 		jsonErr(w, http.StatusInternalServerError, "create terminal failed")
 		return
+	}
+	if opts.Kind == terminal.KindOpenCode {
+		warnings = s.joinComms(id)
 	}
 	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
 	if warnings == nil {
@@ -394,9 +464,9 @@ func (s *Server) handleTerminalPreflight(w http.ResponseWriter, r *http.Request)
 	json200(w, map[string]any{"warnings": warnings, "next_lead_name": s.leadName(label, s.clock())})
 }
 
-// onTerminalExit ends the sessions of a terminal that has gone, forgets it as a flow's
-// coordinator tab and tells the dashboards. It is idempotent: a repeated call finds no
-// sessions and no coordinator left.
+// onTerminalExit ends the sessions of a terminal that has gone and the peer of an OpenCode one,
+// forgets it as a flow's coordinator tab and tells the dashboards. It is idempotent: a repeated
+// call finds no sessions and no coordinator left, and ends an ended peer again.
 func (s *Server) onTerminalExit(id string) {
 	ended, err := s.db.EndTerminalSessions(id)
 	if err != nil {
@@ -410,6 +480,9 @@ func (s *Server) onTerminalExit(id string) {
 	}
 	if s.waits != nil {
 		s.waits.CloseTerminal(id) // waits whose session row is already gone
+	}
+	if strings.HasPrefix(id, terminal.KindOpenCode+"-") {
+		s.leaveComms(id)
 	}
 	if s.flows != nil {
 		// A flow whose coordinator ran here forgets the tab, so its card offers a new start.

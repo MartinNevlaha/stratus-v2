@@ -17,6 +17,7 @@ const (
 	KindShell = "shell" // the user's shell
 	// KindCoordinator is the Claude Code session that runs an approved plan (Koordinátor).
 	KindCoordinator = "coordinator"
+	KindOpenCode    = "opencode" // an OpenCode session
 )
 
 // defaultLabel is the label of a terminal created without one, and of a
@@ -25,7 +26,7 @@ const defaultLabel = "Terminál"
 
 // CreateOptions says what terminal CreateWith starts.
 type CreateOptions struct {
-	Kind           string   // KindLead, KindCoordinator or KindShell; "" is KindShell
+	Kind           string   // KindLead, KindCoordinator, KindShell or KindOpenCode; "" is KindShell
 	Label          string   // "" is "Terminál"
 	PermissionMode string   // launch mode of a lead
 	Command        []string // nil runs the user's shell

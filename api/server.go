@@ -51,10 +51,12 @@ type Server struct {
 	terminals   terminalControl        // termMgr, or a fake in tests; nil without a manager
 	terminalsMu sync.Mutex             // one terminal create at a time, so labels stay unique
 	lookClaude  func() (string, error) // finds the claude binary for a lead terminal
-	executable  func() (string, error) // the stratus binary a coordinator terminal runs
-	projectRoot string
-	suggestMu   sync.Mutex // serialises resolving a flow's suggestion with its CLAUDE.md write
-	now         func() time.Time // the current time; nil means time.Now (a test seam)
+	// lookOpenCode finds the opencode binary for an OpenCode terminal.
+	lookOpenCode func() (string, error)
+	executable   func() (string, error) // the stratus binary a coordinator terminal runs
+	projectRoot  string
+	suggestMu    sync.Mutex       // serialises resolving a flow's suggestion with its CLAUDE.md write
+	now          func() time.Time // the current time; nil means time.Now (a test seam)
 
 	// rolesCatalog reads the model catalog; nil means asking claude. modelCatalog keeps a
 	// successful answer for an hour and a failed one for a minute.
@@ -177,6 +179,7 @@ func NewServer(
 		cfg:           cfg,
 		vaultSync:     newVaultSyncForConfig(cfg, database),
 		lookClaude:    defaultLookClaude,
+		lookOpenCode:  FindOpenCode,
 		executable:    os.Executable,
 	}
 	if home, err := os.UserHomeDir(); err == nil {

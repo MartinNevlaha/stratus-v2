@@ -96,8 +96,9 @@ func newTerminalsServer(t *testing.T, root string) (*Server, *fakeTerminals) {
 	cfg := config.Default()
 	s := &Server{
 		db: setupTestDB(t), hub: NewHub(), terminals: fake, projectRoot: root, cfg: &cfg,
-		lookClaude: func() (string, error) { return "/fake/claude", nil },
-		now:        func() time.Time { return time.Date(2026, 12, 20, 14, 5, 0, 0, time.Local) },
+		lookClaude:   func() (string, error) { return "/fake/claude", nil },
+		lookOpenCode: func() (string, error) { return "/fake/opencode", nil },
+		now:          func() time.Time { return time.Date(2026, 12, 20, 14, 5, 0, 0, time.Local) },
 	}
 	return s, fake
 }
@@ -440,7 +441,7 @@ func TestNewTerminalID_HasKindTimeAndSuffix(t *testing.T) {
 func TestHandleCreateTerminal_RejectsUnknownKind(t *testing.T) {
 	s, fake := newTerminalsServer(t, "/p/shop")
 	w := doCreateTerminal(s, `{"kind":"other"}`)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "kind must be lead or shell") {
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "kind must be lead, shell or opencode") {
 		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
 	}
 	if len(fake.created) != 0 {
@@ -894,5 +895,169 @@ func TestHandleCreateTerminal_LeadWithoutModeUsesTheDefaultTable(t *testing.T) {
 	}
 	if got := fake.created[0].PermissionMode; got != "default" {
 		t.Errorf("PermissionMode = %q, want default", got)
+	}
+}
+
+const (
+	openCodeNoPlugin   = "Správy medzi reláciami nebudú fungovať: v projekte chýba plugin pre OpenCode. Spusti stratus refresh."
+	openCodeNoRegister = "Reláciu OpenCode sa nepodarilo prihlásiť do správ."
+)
+
+// openCodeProject is a project root with the Stratus plugin for OpenCode.
+func openCodeProject(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	plugin := filepath.Join(root, ".opencode", "plugins", "stratus", "index.ts")
+	if err := os.MkdirAll(filepath.Dir(plugin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plugin, []byte("// plugin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+type createdTerminal struct {
+	ID       string   `json:"id"`
+	Label    string   `json:"label"`
+	Warnings []string `json:"warnings"`
+}
+
+func createOpenCode(t *testing.T, s *Server) createdTerminal {
+	t.Helper()
+	w := doCreateTerminal(s, `{"kind":"opencode"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	var out createdTerminal
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestOpenCodeSessionID_DerivesFromTerminalID(t *testing.T) {
+	if got, want := openCodeSessionID("opencode-1798625521004-a1b2"), "ses_stratus1798625521004a1b2"; got != want {
+		t.Fatalf("openCodeSessionID = %q, want %q", got, want)
+	}
+}
+
+func TestCreateTerminal_OpenCode(t *testing.T) {
+	root := openCodeProject(t)
+	s, fake := newTerminalsServer(t, root)
+	ch := listenHub(s.hub)
+
+	out := createOpenCode(t, s)
+
+	if out.ID != fake.createdID[0] || !strings.HasPrefix(out.ID, "opencode-") || out.Label != "OpenCode" || len(out.Warnings) != 0 {
+		t.Fatalf("response = %+v, terminal id %q", out, fake.createdID[0])
+	}
+	opts := fake.created[0]
+	want := []string{"/fake/opencode", "--session", openCodeSessionID(out.ID)}
+	if opts.Kind != terminal.KindOpenCode || !reflect.DeepEqual(opts.Command, want) {
+		t.Errorf("opts = %+v, want command %q", opts, want)
+	}
+	if opts.Env != nil || opts.Unset != nil || opts.PermissionMode != "" {
+		t.Errorf("opts = %+v, want no env, unset or mode", opts)
+	}
+	key := db.OpenCodeKeyPrefix + openCodeSessionID(out.ID)
+	p, err := s.db.GetPeerBySession(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Active || p.Runtime != "opencode" || p.Project != filepath.Base(root) || p.ProjectRoot != canonical {
+		t.Errorf("peer = %+v", p)
+	}
+	var updated bool
+	for _, m := range drainHub(ch) {
+		updated = updated || m.Type == "peer_updated"
+	}
+	if !updated {
+		t.Error("no peer_updated broadcast")
+	}
+
+	if second := createOpenCode(t, s); second.Label != "OpenCode 2" {
+		t.Errorf("second label = %q, want OpenCode 2", second.Label)
+	}
+}
+
+func TestCreateTerminal_OpenCodeNotFound(t *testing.T) {
+	s, fake := newTerminalsServer(t, openCodeProject(t))
+	s.lookOpenCode = func() (string, error) { return "", errors.New("nope") }
+
+	w := doCreateTerminal(s, `{"kind":"opencode"}`)
+
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "opencode not found: install OpenCode or put it on PATH") {
+		t.Fatalf("code = %d body = %s", w.Code, w.Body.String())
+	}
+	if len(fake.created) != 0 {
+		t.Fatalf("created %d terminals", len(fake.created))
+	}
+	peers, err := s.db.ListPeers(false)
+	if err != nil || len(peers) != 0 {
+		t.Fatalf("peers = %+v, %v; want none", peers, err)
+	}
+}
+
+func TestCreateTerminal_OpenCodeWithoutPlugin(t *testing.T) {
+	s, _ := newTerminalsServer(t, t.TempDir())
+
+	out := createOpenCode(t, s)
+
+	if want := []string{openCodeNoPlugin}; !reflect.DeepEqual(out.Warnings, want) {
+		t.Fatalf("warnings = %q, want %q", out.Warnings, want)
+	}
+}
+
+func TestCreateTerminal_OpenCodeRegistrationFailedKeepsTheTab(t *testing.T) {
+	s, fake := newTerminalsServer(t, filepath.Join(t.TempDir(), "gone")) // no such folder: no project identity
+
+	out := createOpenCode(t, s)
+
+	if want := []string{openCodeNoPlugin, openCodeNoRegister}; !reflect.DeepEqual(out.Warnings, want) {
+		t.Fatalf("warnings = %q, want %q", out.Warnings, want)
+	}
+	if len(fake.created) != 1 {
+		t.Fatalf("created %d terminals", len(fake.created))
+	}
+}
+
+func TestOnTerminalExit_EndsOpenCodePeer(t *testing.T) {
+	s, _ := newTerminalsServer(t, openCodeProject(t))
+	first, second := createOpenCode(t, s), createOpenCode(t, s)
+	active := func(id string) bool {
+		t.Helper()
+		p, err := s.db.GetPeerBySession(db.OpenCodeKeyPrefix + openCodeSessionID(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Active
+	}
+	ch := listenHub(s.hub)
+	peerUpdates := func() int {
+		n := 0
+		for _, m := range drainHub(ch) {
+			if m.Type == "peer_updated" {
+				n++
+			}
+		}
+		return n
+	}
+
+	s.onTerminalExit("shell-1798625521004-a1b2")
+	if n := peerUpdates(); n != 0 || !active(first.ID) || !active(second.ID) {
+		t.Fatalf("after a shell exit: %d peer updates, active = %v %v", n, active(first.ID), active(second.ID))
+	}
+	s.onTerminalExit(first.ID)
+	if n := peerUpdates(); n != 1 || active(first.ID) || !active(second.ID) {
+		t.Fatalf("after the exit: %d peer updates, active = %v %v", n, active(first.ID), active(second.ID))
+	}
+	s.onTerminalExit("opencode-1798625521004-ffff") // a tab whose registration failed has no peer
+	if n := peerUpdates(); n != 0 {
+		t.Fatalf("exit without a peer: %d peer updates", n)
 	}
 }
