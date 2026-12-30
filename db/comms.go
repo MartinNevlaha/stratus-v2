@@ -476,9 +476,6 @@ func (d *DB) ValidateInboxFilter(f InboxFilter) error {
 // (re)registered — hooks use this; tool calls do not, so a wrong id is an error.
 // The common case (nothing pending) only reads, apart from a throttled heartbeat.
 func (d *DB) ClaimInbox(ctx context.Context, key string, f InboxFilter, limit int, register bool) ([]Message, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 100
-	}
 	p, err := findPeerByKey(d.sql, key)
 	switch {
 	case errors.Is(err, ErrPeerNotFound) && register, err == nil && register && p.EndedAt != nil:
@@ -492,8 +489,15 @@ func (d *DB) ClaimInbox(ctx context.Context, key string, f InboxFilter, limit in
 			return nil, fmt.Errorf("heartbeat peer: %w", err)
 		}
 	}
-	key = p.SessionKey
+	return d.ClaimPending(ctx, p.SessionKey, f, limit)
+}
 
+// ClaimPending is ClaimInbox without touching the peer. A waking wait claims with it, so a
+// waiter left behind does not keep its session alive. key is an exact session key.
+func (d *DB) ClaimPending(ctx context.Context, key string, f InboxFilter, limit int) ([]Message, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
 	var pending bool
 	if err := d.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM message_recipients WHERE session_key = ? AND delivered_at IS NULL)`, key).Scan(&pending); err != nil {
 		return nil, fmt.Errorf("probe inbox: %w", err)

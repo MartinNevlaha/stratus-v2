@@ -107,7 +107,9 @@ func (s *Server) broadcastPaused(paused bool) {
 }
 
 // claimWake claims what may wake the session now; while paused only messages of the user
-// may. stopped means the wait is over: it was superseded or cancelled, or the peer ended.
+// may. stopped means the wait is over: it was superseded or cancelled, or the peer ended. An
+// OpenCode session that goes away does not always end its peer, so there a peer older than
+// db.PeerActiveWindow counts as ended. The claim leaves last_seen_at alone.
 func (s *Server) claimWake(ctx context.Context, key string, f db.InboxFilter, stop <-chan struct{}) (msgs []db.Message, stopped bool, err error) {
 	s.wake.claim.Lock()
 	defer s.wake.claim.Unlock()
@@ -120,13 +122,13 @@ func (s *Server) claimWake(ctx context.Context, key string, f db.InboxFilter, st
 	if err != nil {
 		return nil, false, err
 	}
-	if p.EndedAt != nil {
+	if p.EndedAt != nil || (p.Runtime == "opencode" && !p.Active) {
 		return nil, true, nil
 	}
 	if s.wake.paused() {
 		f.From = db.UserKey
 	}
-	msgs, err = s.db.ClaimInbox(ctx, key, f, 50, false)
+	msgs, err = s.db.ClaimPending(ctx, key, f, 50)
 	// A client that gave up is not woken, so it is not counted.
 	if err == nil && ctx.Err() == nil && len(msgs) > 0 {
 		s.countWake(msgs)

@@ -419,3 +419,61 @@ func TestWakeWait_DashboardMessageAlwaysWakes(t *testing.T) {
 		t.Fatal("delivering the user's message did not reset the limit")
 	}
 }
+
+// ageLastSeen moves the peer's last_seen_at back and returns the stored value.
+func ageLastSeen(t *testing.T, s *Server, key string, age time.Duration) string {
+	t.Helper()
+	at := time.Now().UTC().Add(-age).Format("2006-01-02T15:04:05.000Z")
+	if _, err := s.db.SQL().Exec(`UPDATE peers SET last_seen_at = ? WHERE session_key = ?`, at, key); err != nil {
+		t.Fatalf("age %s: %v", key, err)
+	}
+	return at
+}
+
+func lastSeen(t *testing.T, s *Server, key string) string {
+	t.Helper()
+	p, err := s.db.GetPeerBySession(key)
+	if err != nil {
+		t.Fatalf("peer %s: %v", key, err)
+	}
+	return p.LastSeenAt
+}
+
+func TestWakeWait_DoesNotRefreshLastSeen(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "b", "claude-code")
+	at := ageLastSeen(t, s, "b", 2*time.Minute)
+
+	if r := startWake(t, s, "b", 1).reply(t); !r.TimedOut {
+		t.Fatalf("reply = %+v", r)
+	}
+	if got := lastSeen(t, s, "b"); got != at {
+		t.Fatalf("a waking wait moved last_seen_at from %s to %s", at, got)
+	}
+	claimTest(t, s, "b", "") // message_inbox is the session at work
+	if got := lastSeen(t, s, "b"); got == at {
+		t.Fatal("a claim did not refresh last_seen_at")
+	}
+}
+
+func TestWakeWait_StaleOpenCodePeerStops(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "a", "claude-code")
+	registerTestPeer(t, s, "opencode:b", "opencode")
+	registerTestPeer(t, s, "c", "claude-code")
+	sendTest(t, s, "a", "opencode:b", "for opencode")
+	sendTest(t, s, "a", "c", "for claude")
+	ageLastSeen(t, s, "opencode:b", db.PeerActiveWindow+time.Minute)
+	ageLastSeen(t, s, "c", db.PeerActiveWindow+time.Minute)
+
+	if r := startWake(t, s, "opencode:b", 5).reply(t); !r.Stopped || len(r.Messages) != 0 {
+		t.Fatalf("opencode = %+v", r)
+	}
+	if got := claimTest(t, s, "opencode:b", ""); len(got) != 1 || got[0].Body != "for opencode" {
+		t.Fatalf("inbox = %+v", got)
+	}
+	// A Claude Code session ends its peer when it ends, so an old one is only idle.
+	if r := startWake(t, s, "c", 5).reply(t); r.Stopped || len(r.Messages) != 1 {
+		t.Fatalf("claude-code = %+v", r)
+	}
+}
