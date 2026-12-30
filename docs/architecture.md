@@ -112,12 +112,12 @@ When a flow ends, Stratus looks through the repeated findings of `kontrola` and 
 
 Sessions of one project message each other: Claude Code, Codex and OpenCode (runtime, and prefix of the handle, `opencode`; session key `opencode:<session id>`). The store is `db/comms.go`, the routes `api/routes_comms.go`, the tools `peers_list`, `peer_rename`, `message_send`, `message_inbox` and `message_wait`. A message body has at most 8 000 bytes and is delivered with each line quoted. Hooks deliver the inbox of a Claude Code or Codex session while it works.
 
-**Waking wait.** `POST /api/peers/{key}/inbox/wait?wake=1` (`api/comms_wake.go`) is a long poll that a background process of a session holds; a message that arrives ends it, and the process puts the message into the session, which wakes an idle one. The server keeps one waiter per session (a newer one, or a claim by the session's hooks, stops it), and a waking wait claims nothing while the session's own `message_wait` is held. The waiters are:
+**Waking wait.** `POST /api/peers/{key}/inbox/wait?wake=1` (`api/comms_wake.go`) is a long poll that a background process of a session holds; a message that arrives ends it, and the process puts the message into the session, which wakes an idle one. The server keeps one waiter per session (a newer one, or a claim by the session's prompt or tool hooks, stops it; the claim of SessionStart leaves it, because no Stop follows `/compact`), and a waking wait claims nothing while the session's own `message_wait` is held. The waiters are:
 
-- Claude Code: the `wait_message` hook on Stop (`asyncRewake`, exit 2 wakes the session). It waits only when `CLAUDE_CODE_ENTRYPOINT` is `cli`, because `claude -p` does not exit before such a hook does.
+- Claude Code: the `wait_message` hook on Stop (`asyncRewake`, exit 2 wakes the session; verified with Claude Code 2.1.358). It waits only when `CLAUDE_CODE_ENTRYPOINT` is `cli`, because `claude -p` does not exit before such a hook does, and only on a server whose `GET /api/peers` answers `auto_paused`: an older one would neither end an earlier wait nor limit waking.
 - OpenCode: the plugin. A Codex session has none and is not woken.
 
-**Limit.** After 5 automatic deliveries without the user the server stops waking; the messages wait in the inboxes, the sender's tool answer says so and Tím shows a notice (`comms_paused` over the WebSocket). A prompt of the user in any session or a message from the dashboard starts the count again; a message from the dashboard is delivered even while paused. The count is per server, so per project, and not stored.
+**Limit.** After 5 automatic deliveries without the user the server stops waking; the messages wait in the inboxes, the sender's tool answer says so and Tím shows a notice (`comms_paused` over the WebSocket). A prompt of the user in any session or a message from the dashboard starts the count again (the prompt of a headless `claude -p`, entrypoint `sdk-cli`, does not: an agent may have started it); a message from the dashboard is delivered even while paused. The count is per server, so per project, and not stored.
 
 **OpenCode plugin.** `.opencode/plugins/stratus/index.ts`, one file without dependencies. `init` and `refresh` install it when OpenCode is on the machine (or it is there already) and leave a changed copy alone. It takes the port from `.stratus.json`, because OpenCode runs plugins in a shared background service that gets no terminal variables. It registers the session of a prompt of the user as a peer (a subagent session is none), adds the MCP server `stratus` (`mcp-serve --runtime opencode`), puts the comms intro into the system text and holds the waking wait, delivering through `ctx.session.synthetic`. Stratus adds nothing to the project's `opencode.json`; `refresh` only removes the entries earlier versions wrote there, among them `mcp.stratus` (also one added by hand), and deletes the file when nothing but `$schema` is left.
 
@@ -127,6 +127,10 @@ Sessions of one project message each other: Claude Code, Codex and OpenCode (run
 
 - A session started in the tab with `/new` does not end when the tab closes; it stays reachable for 6 hours from its last activity.
 - A Claude Code session without a single turn (new or just resumed) and an OpenCode session without one cannot be woken; the message arrives with the first prompt.
+- A Claude Code session whose turn was interrupted (Esc) or ended with an API error has no waiter until its next completed turn: the waiter starts on Stop, which does not run for such a turn.
+- Only a Claude Code in a terminal (entrypoint `cli`) is woken, not one in an IDE extension.
+- An open OpenCode tab idle for over 6 hours is no longer listed or woken until the next prompt.
+- An OpenCode started outside Stratus stays listed and reachable for 6 hours from its last activity, also after it was closed.
 - The Claude Code waiter ends after 2 minutes without a server; the next turn starts a new one. The OpenCode plugin keeps retrying.
 - The Claude Code waiter also ends after 24 hours; a session idle for longer is not woken before its next turn.
 - After `opencode serve` was restarted, messages wait until OpenCode has loaded the project again, as a prompt or a client's request for the project's MCP servers does; a request that only reads a session does not.
