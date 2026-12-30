@@ -91,7 +91,7 @@ func TestOpenCodeE2E_MessageWakesIdleSession(t *testing.T) {
 
 // openCodeE2E is a project with a running Stratus server and `opencode serve`.
 type openCodeE2E struct {
-	ctx             context.Context // bounds the whole run, so that cleanup always happens
+	ctx             context.Context // bounds the run after the build, so that cleanup always happens
 	dir, project    string
 	port, ocPort    string // of Stratus and of OpenCode
 	opencode, ocLog string
@@ -112,14 +112,12 @@ func newOpenCodeE2E(t *testing.T, model http.Handler) *openCodeE2E {
 	if err != nil {
 		t.Skip(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
 	// A short folder keeps the terminal socket paths of Stratus under their limit.
 	dir, err := os.MkdirTemp("", "stratus-oc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &openCodeE2E{ctx: ctx, dir: dir, project: filepath.Join(dir, "shop"), opencode: opencode,
+	f := &openCodeE2E{dir: dir, project: filepath.Join(dir, "shop"), opencode: opencode,
 		port: freeE2EPort(t), ocPort: freeE2EPort(t)}
 	t.Cleanup(func() { f.stop(t) })
 
@@ -136,10 +134,17 @@ func newOpenCodeE2E(t *testing.T, model http.Handler) *openCodeE2E {
 	if err := os.Symlink(opencode, filepath.Join(bin, "opencode")); err != nil {
 		t.Fatal(err)
 	}
-	build := exec.CommandContext(ctx, "go", "build", "-o", filepath.Join(bin, "stratus"), ".")
+	// The build has its own limit: with a cold cache it takes long. Both limits together stay
+	// under the -timeout of 90 s, so that the cleanup always runs.
+	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancelBuild()
+	build := exec.CommandContext(buildCtx, "go", "build", "-o", filepath.Join(bin, "stratus"), ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	f.ctx = ctx
 	// Built from scratch, so that no key or setting of the user leaks in.
 	f.env = []string{
 		"PATH=" + bin + ":/usr/bin:/bin",
@@ -149,11 +154,13 @@ func newOpenCodeE2E(t *testing.T, model http.Handler) *openCodeE2E {
 		"XDG_STATE_HOME=" + filepath.Join(dir, "state"),
 		"XDG_CACHE_HOME=" + filepath.Join(dir, "cache"),
 		"OPENCODE_DISABLE_AUTOUPDATE=1",
+		"OPENCODE_DISABLE_MODELS_FETCH=1",
 	}
 
 	llm := httptest.NewServer(model)
 	t.Cleanup(llm.Close)
 	config := `{"$schema":"https://opencode.ai/config.json","autoupdate":false,"model":"fake/fake",` +
+		`"enabled_providers":["fake"],` +
 		`"providers":{"fake":{"name":"Fake","package":"@opencode/ai/providers/openai-compatible",` +
 		`"settings":{"baseURL":"` + llm.URL + `/v1","apiKey":"x"},"models":{"fake":{"name":"fake"}}}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config", "opencode", "opencode.json"), []byte(config), 0o600); err != nil {

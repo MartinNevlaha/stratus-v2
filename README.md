@@ -230,7 +230,6 @@ Start it from "Stratus" in the app menu, or run `stratus-app`.
 # 1. Initialize in your project
 cd your-project
 stratus init                       # Claude Code (default), and the OpenCode plugin if OpenCode is installed
-stratus init --target claude-code  # Claude Code only
 stratus init --target codex        # Messages between Claude Code and Codex sessions
 
 # 2. Start the server (dashboard + API on :41777)
