@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -38,13 +39,21 @@ func commsServer(t *testing.T, runtime, resp string, calls *[]recordedCall) *Ser
 	return s
 }
 
+// invoke runs the tool's handler, the blocking one of a tool that waits.
+func invoke(tool Tool, args map[string]any) (any, error) {
+	if tool.Blocking != nil {
+		return tool.Blocking(context.Background(), args)
+	}
+	return tool.Handler(args)
+}
+
 func callTool(t *testing.T, s *Server, name string, args map[string]any) any {
 	t.Helper()
 	tool, ok := s.tools[name]
 	if !ok {
 		t.Fatalf("tool %s not registered", name)
 	}
-	out, err := tool.Handler(args)
+	out, err := invoke(tool, args)
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
@@ -100,7 +109,7 @@ func TestCommsTools_RejectUserAsSessionID(t *testing.T) {
 		} {
 			for _, id := range []string{"user", " User "} {
 				tc.args["session_id"] = id
-				if _, err := s.tools[tc.tool].Handler(tc.args); err == nil {
+				if _, err := invoke(s.tools[tc.tool], tc.args); err == nil {
 					t.Errorf("%s runtime %q accepted session_id %q", tc.tool, rt, id)
 				}
 			}
@@ -187,13 +196,16 @@ func TestMessageWait_DefaultsAndFilters(t *testing.T) {
 	if !strings.Contains(s.tools["message_wait"].Description, "timed_out") {
 		t.Error("description does not mention timed_out")
 	}
+	if !strings.Contains(s.tools["message_wait"].Description, "may end its turn instead of waiting in a loop") {
+		t.Error("description does not say that an idle session is woken")
+	}
 }
 
 func TestMessageWait_RejectsBadTimeout(t *testing.T) {
 	var calls []recordedCall
 	s := commsServer(t, "", `{}`, &calls)
 	for _, n := range []float64{0, -1, 51} {
-		if _, err := s.tools["message_wait"].Handler(map[string]any{"session_id": "me", "timeout_s": n}); err == nil {
+		if _, err := invoke(s.tools["message_wait"], map[string]any{"session_id": "me", "timeout_s": n}); err == nil {
 			t.Errorf("timeout_s=%v accepted", n)
 		}
 	}
@@ -220,7 +232,7 @@ func TestMessageWait_OutlivesSharedClientTimeout(t *testing.T) {
 	if _, err := s.tools["message_inbox"].Handler(map[string]any{"session_id": "me"}); err == nil {
 		t.Fatal("shared client should have timed out on a slow call")
 	}
-	if _, err := s.tools["message_wait"].Handler(map[string]any{"session_id": "me", "timeout_s": float64(1)}); err != nil {
+	if _, err := invoke(s.tools["message_wait"], map[string]any{"session_id": "me", "timeout_s": float64(1)}); err != nil {
 		t.Fatalf("message_wait: %v", err)
 	}
 }

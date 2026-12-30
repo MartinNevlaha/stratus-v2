@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -375,11 +376,16 @@ func (c *apiClient) get(path string, params neturl.Values) (any, error) {
 }
 
 func (c *apiClient) post(path string, body any) (any, error) {
+	return c.postContext(context.Background(), path, body)
+}
+
+// postContext is post that ctx can cancel; the server then sees the client disconnect.
+func (c *apiClient) postContext(ctx context.Context, path string, body any) (any, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodPost, c.base+path, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}

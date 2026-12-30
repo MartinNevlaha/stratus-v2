@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	neturl "net/url"
@@ -166,25 +167,30 @@ func registerCommsTools(s *Server, apiBase string, httpClient *http.Client, mapS
 	s.Register(Tool{
 		Name: "message_wait",
 		Description: "Block until a message arrives in your inbox, then return it. Use it when you must wait for another agent, e.g. the user says \"wait until codex finishes\": filter with from=<handle> and kind=done. " +
-			"Returns {messages, timed_out}; on {timed_out: true} nothing arrived, so call message_wait again if you should keep waiting.",
+			"Returns {messages, timed_out}; on {timed_out: true} nothing arrived, so call message_wait again if you should keep waiting. " +
+			"A message wakes an idle Claude Code (in a terminal) or OpenCode session, so such a session may end its turn instead of waiting in a loop.",
 		InputSchema: obj(sessionField,
 			opt("from", "string", "Only messages from this handle"),
 			opt("kind", "string", "Only messages of this kind, e.g. done"),
 			opt("timeout_s", "integer", fmt.Sprintf("Seconds to wait, 1-%d (default %d); call again to wait longer", maxWaitSeconds, defaultWaitSeconds)),
 		),
-		Handler: withSession(func(key string, args map[string]any) (any, error) {
-			secs := intArg(args, "timeout_s", defaultWaitSeconds)
-			if secs < 1 || secs > maxWaitSeconds {
-				return nil, fmt.Errorf("timeout_s must be between 1 and %d", maxWaitSeconds)
-			}
-			// The shared client has a short timeout; this call needs to outlive the poll.
-			long := &apiClient{base: c.base, http: &http.Client{
-				Transport: c.http.Transport,
-				Timeout:   time.Duration(secs)*time.Second + waitTimeoutGrace,
-			}}
-			extra := neturl.Values{"timeout_s": {strconv.Itoa(secs)}}
-			return long.post(peerPath(key, "/inbox/wait")+inboxQuery(args, extra), map[string]any{})
-		}),
+		// Blocking, so that one session's wait does not hold up the others that share this
+		// process, and ends when its call is cancelled instead of taking the next message.
+		Blocking: func(ctx context.Context, args map[string]any) (any, error) {
+			return withSession(func(key string, args map[string]any) (any, error) {
+				secs := intArg(args, "timeout_s", defaultWaitSeconds)
+				if secs < 1 || secs > maxWaitSeconds {
+					return nil, fmt.Errorf("timeout_s must be between 1 and %d", maxWaitSeconds)
+				}
+				// The shared client has a short timeout; this call needs to outlive the poll.
+				long := &apiClient{base: c.base, http: &http.Client{
+					Transport: c.http.Transport,
+					Timeout:   time.Duration(secs)*time.Second + waitTimeoutGrace,
+				}}
+				extra := neturl.Values{"timeout_s": {strconv.Itoa(secs)}}
+				return long.postContext(ctx, peerPath(key, "/inbox/wait")+inboxQuery(args, extra), map[string]any{})
+			})(args)
+		},
 	})
 }
 

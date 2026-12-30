@@ -130,7 +130,7 @@ Sessions of one project message each other: Claude Code, Codex and OpenCode (run
 - The Claude Code waiter ends after 2 minutes without a server; the next turn starts a new one. The OpenCode plugin keeps retrying.
 - The Claude Code waiter also ends after 24 hours; a session idle for longer is not woken before its next turn.
 - After `opencode serve` was restarted, messages wait until OpenCode has loaded the project again, as a prompt or a client's request for the project's MCP servers does; a request that only reads a session does not.
-- OpenCode runs one `stratus mcp-serve` per project, and it runs one call at a time: while a session's `message_wait` is held (at most 50 s), the Stratus tool calls of the project's other OpenCode sessions wait for it.
+- OpenCode runs one `stratus mcp-serve` per project. It runs `message_wait` beside the other calls (and ends it on `notifications/cancelled`), but every other call in turn: a slow one makes the project's other OpenCode sessions wait.
 
 ## Role agents and rules
 

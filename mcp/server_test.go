@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +34,7 @@ func call(t *testing.T, s *Server, id any, method, params string) map[string]any
 	if params != "" {
 		req.Params = json.RawMessage(params)
 	}
-	s.handle(req)
+	s.handle(context.Background(), req)
 	if out.Len() == 0 {
 		return nil
 	}
@@ -196,7 +197,7 @@ func TestNullID_IsAnInvalidRequest(t *testing.T) {
 	s := newTestServer()
 	var out bytes.Buffer
 	s.writer = &out
-	s.handleLine([]byte(`{"jsonrpc":"2.0","id":null,"method":"ping"}`))
+	s.handleLine(context.Background(), []byte(`{"jsonrpc":"2.0","id":null,"method":"ping"}`))
 	var resp map[string]any
 	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
 		t.Fatalf("no JSON response to a null id: %v (%q)", err, out.String())
@@ -211,7 +212,7 @@ func TestNotificationLine_GetsNoResponse(t *testing.T) {
 	s := newTestServer()
 	var out bytes.Buffer
 	s.writer = &out
-	s.handleLine([]byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{}}`))
+	s.handleLine(context.Background(), []byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{}}`))
 	if out.Len() != 0 {
 		t.Fatalf("a notification was answered: %q", out.String())
 	}
