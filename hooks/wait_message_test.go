@@ -357,6 +357,25 @@ func TestWaitMessage_EmptyAnswerPausesAndGivesUp(t *testing.T) {
 	}
 }
 
+// A healthy server answers a poll before the client's limit: one that lets the limit pass does
+// not respond, and would not end an older wait either.
+func TestWaitMessage_ClientTimeoutEndsWait(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		requests.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	t.Cleanup(server.Close)
+	d, pauses := runWait(t, NewCommsClient(server.URL, 100*time.Millisecond), stopEvent, interactive(&fakeClock{}))
+	if !d.Continue || pauses != 0 || requests.Load() != 1 {
+		t.Errorf("decision %+v after %d pauses and %d requests, want allow after 0 and 1", d, pauses, requests.Load())
+	}
+}
+
 // The wait ends at its limit also while a poll is held.
 func TestWaitMessage_EndsAtItsLimit(t *testing.T) {
 	cancelled := make(chan bool, 1)

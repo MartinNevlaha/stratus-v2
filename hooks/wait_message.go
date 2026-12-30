@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -97,8 +98,13 @@ func waitMessage(event HookEvent, client *CommsClient, env waitEnv) Decision {
 		}
 		asked := env.now()
 		err := client.postContext(ctx, path, nil, &out)
+		var netErr net.Error
 		switch {
 		case errors.Is(err, errNotFound), err != nil && ctx.Err() != nil:
+			return allow
+		case errors.As(err, &netErr) && netErr.Timeout():
+			// A server answers a poll after waitPollSeconds, before the client's limit. One
+			// that lets the limit pass does not respond, and ends no older wait either.
 			return allow
 		case err == nil && len(out.Messages) > 0:
 			return Decision{Reason: FormatInbox(out.Messages)}
@@ -108,7 +114,7 @@ func waitMessage(event HookEvent, client *CommsClient, env waitEnv) Decision {
 			failingSince = time.Time{}
 		default:
 			// No answer, or one that says nothing and would be asked for again at once. A
-			// request that was held before it failed had reached the server, so the time
+			// connection that broke after it had been held reached a server, so the time
 			// starts again with it.
 			if now := env.now(); failingSince.IsZero() || now.Sub(asked) > waitRetryPause {
 				failingSince = now
