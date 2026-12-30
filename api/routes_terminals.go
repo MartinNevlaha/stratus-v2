@@ -427,6 +427,11 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	if opts.Kind == terminal.KindOpenCode {
 		warnings = s.joinComms(id)
+		// onTerminalExit runs in its own goroutine: for a tab that died at once it may have
+		// run before the peer was there to end.
+		if !slices.ContainsFunc(s.terminals.List(), func(in terminal.Info) bool { return in.ID == id }) {
+			s.leaveComms(id)
+		}
 	}
 	s.hub.BroadcastJSON("terminals_changed", map[string]string{"id": id})
 	if warnings == nil {

@@ -32,6 +32,8 @@ type fakeTerminals struct {
 	created   []terminal.CreateOptions
 	createdID []string
 	closed    []string
+	// diesAtOnce makes a created terminal be gone before anyone lists it.
+	diesAtOnce bool
 
 	// writeMu guards writes: a handler writes from its own goroutine. onWrite, when set, runs
 	// after each write with the number of writes so far and the data.
@@ -61,6 +63,9 @@ func (f *fakeTerminals) written() []string {
 func (f *fakeTerminals) CreateWith(id string, opts terminal.CreateOptions) (*terminal.Session, error) {
 	f.createdID = append(f.createdID, id)
 	f.created = append(f.created, opts)
+	if f.diesAtOnce {
+		return nil, nil
+	}
 	f.infos = append(f.infos, terminal.Info{ID: id, Kind: opts.Kind, Label: opts.Label, PermissionMode: opts.PermissionMode,
 		FlowID: opts.FlowID, Model: opts.Model, Effort: opts.Effort})
 	return nil, nil
@@ -1059,5 +1064,22 @@ func TestOnTerminalExit_EndsOpenCodePeer(t *testing.T) {
 	s.onTerminalExit("opencode-1798625521004-ffff") // a tab whose registration failed has no peer
 	if n := peerUpdates(); n != 0 {
 		t.Fatalf("exit without a peer: %d peer updates", n)
+	}
+}
+
+// The exit of a terminal is handled in its own goroutine: it may have run before the peer of
+// the tab was registered, so the handler looks whether the terminal is still there.
+func TestCreateTerminal_OpenCodeGoneAtOnceEndsItsPeer(t *testing.T) {
+	s, fake := newTerminalsServer(t, openCodeProject(t))
+	fake.diesAtOnce = true
+
+	out := createOpenCode(t, s)
+
+	p, err := s.db.GetPeerBySession(db.OpenCodeKeyPrefix + openCodeSessionID(out.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Active || p.EndedAt == nil {
+		t.Fatalf("peer of a tab that is gone: active = %v, ended = %v", p.Active, p.EndedAt)
 	}
 }
