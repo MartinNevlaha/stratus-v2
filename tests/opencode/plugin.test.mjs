@@ -61,7 +61,7 @@ async function stratus(t, { waits = [], lists = [], peers = [], registers = [], 
     port: server.address().port,
     requests,
     failLists: (...answers) => lists.push(...answers),
-    stopPoll: () => polling.shift()(200, { messages: [], timed_out: false, stopped: true, text: "" }),
+    endPoll: (fields) => polling.shift()(200, answer(fields).body),
     release: () => held.splice(0).forEach((register) => register()),
     lists: () => requests.filter((r) => r.method === "GET"),
     registrations: () => requests.filter((r) => r.method === "POST" && r.path === "/api/peers"),
@@ -501,6 +501,17 @@ test("lets go of a session that moves away", async (t) => {
   assert.equal(server.polls().length, 1) // no new poll: it would stop the waiter of the new location
 })
 
+test("a session given up stays so, however often the user wrote", async (t) => {
+  const { server, opencode } = await setup(t, {}, { synthetic: () => Promise.reject(new Error("refused")) })
+  await opencode.prompt("ses_a")
+  await opencode.prompt("ses_a")
+  await until(() => server.polls().length === 1, "the poll")
+  server.endPoll({ text: "one" })
+  await until(() => opencode.delivered.length === 3, "the last try")
+  await sleep(quiet)
+  assert.equal(server.polls().length, 1) // another poll would claim and lose the next message
+})
+
 const elsewhere = { sessions: { ses_m: { id: "ses_m", location: { directory: "/elsewhere" } } } }
 
 test("takes over a moved peer once Stratus answers again", async (t) => {
@@ -532,7 +543,7 @@ test("waits again for a session that comes back at once", async (t) => {
   opencode.move("ses_m", dir)
   await until(() => server.lists().length >= 2, "the takeover")
   await sleep(quiet)
-  server.stopPoll() // the waiter of the other location took its place meanwhile
+  server.endPoll({ stopped: true }) // the waiter of the other location took its place meanwhile
   await until(() => server.polls().length === 2, "a new poll")
 })
 

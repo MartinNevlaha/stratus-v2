@@ -106,12 +106,7 @@ export default {
     }
 
     function startWaiter(sessionID: string) {
-      if (closing.signal.aborted) return
-      if (waiting.has(sessionID)) {
-        // The waiter of another location may be ending this one, when a session comes back at once.
-        again.add(sessionID)
-        return
-      }
+      if (closing.signal.aborted || waiting.has(sessionID)) return
       waiting.add(sessionID)
       void wait(sessionID).finally(() => {
         waiting.delete(sessionID)
@@ -181,10 +176,13 @@ export default {
     // adopt takes over a session that moved here, if it is a peer. It asks until Stratus answers:
     // the location the session left does not wait for it any more.
     async function adopt(sessionID: string) {
+      // It came back at once: the waiter of the other location may be ending the one here.
+      if (waiting.has(sessionID)) again.add(sessionID)
       while (!closing.signal.aborted && !left.has(sessionID)) {
         const peers = await activePeers()
         if (peers) {
-          if (!peers.some((peer) => peer.session_key === KEY_PREFIX + sessionID)) return
+          const known = peers.some((peer) => peer.session_key === KEY_PREFIX + sessionID)
+          if (!known || left.has(sessionID)) return
           const status = await register(sessionID, false).catch(() => 0)
           if (status && status < 500) return // taken over, or refused for good
         }
