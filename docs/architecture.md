@@ -121,6 +121,10 @@ Sessions of one project message each other: Claude Code, Codex and OpenCode (run
 
 **OpenCode plugin.** `.opencode/plugins/stratus/index.ts`, one file without dependencies. `init` and `refresh` install it when OpenCode is on the machine (or it is there already) and leave a changed copy alone. It takes the port from `.stratus.json`, because OpenCode runs plugins in a shared background service that gets no terminal variables. It registers the session of a prompt of the user as a peer (a subagent session is none), adds the MCP server `stratus` (`mcp-serve --runtime opencode`), puts the comms intro into the system text and holds the waking wait, delivering through `ctx.session.synthetic`. Stratus adds nothing to the project's `opencode.json`; `refresh` only removes the entries earlier versions wrote there, among them `mcp.stratus` (also one added by hand), and deletes the file when nothing but `$schema` is left.
 
+**OpenCode in worktrees.** OpenCode looks for plugins in the folder of a session and those above it, so a git worktree elsewhere (OpenCode makes its own under `~/.local/share/opencode/worktree`) lacks the plugin unless git tracks it. `init` and `refresh` therefore also install a loader in OpenCode's own configuration, `~/.config/opencode/plugins/stratus-worktree/index.ts`: in a folder without the plugin it runs the one of the main checkout, anywhere else it does nothing. All projects share it, so it has no asset hash; a file that differs is left alone. When a session moves (`session.moved`), the plugin of its new location takes over the peer and its wait, and the one of the old location lets go.
+
+**A session that does not listen.** OpenCode unloads a project after 60 minutes without activity (`experimental.location_idle_timeout`), and the plugin with it. `POST /api/messages` therefore checks that each OpenCode recipient holds a waking wait; for one that does not it asks the background service of OpenCode to load the folder of the session (`opencode api get`, `api/opencode_load.go`), whose plugin then takes the waits up again. It never starts a stopped service. A recipient that still does not listen after 6 seconds is named in `not_listening` and in the `note` the sender reads.
+
 **OpenCode terminal.** Terminal kind `opencode` runs `opencode --session <id>` with an id derived from the terminal id, so the server registers the peer when the tab opens; OpenCode creates that session with the first prompt. Closing the tab ends the peer.
 
 **Known limits.**
@@ -133,7 +137,7 @@ Sessions of one project message each other: Claude Code, Codex and OpenCode (run
 - An OpenCode started outside Stratus stays listed and reachable for 6 hours from its last activity, also after it was closed.
 - The Claude Code waiter ends after 2 minutes without a server; the next turn starts a new one. The OpenCode plugin keeps retrying.
 - The Claude Code waiter also ends after 24 hours; a session idle for longer is not woken before its next turn.
-- After `opencode serve` was restarted, messages wait until OpenCode has loaded the project again, as a prompt or a client's request for the project's MCP servers does; a request that only reads a session does not.
+- A session of an `opencode serve` you run yourself (not the background service) cannot be loaded again: after an hour without activity, or a restart, its messages wait until its next prompt. The sender is told.
 - OpenCode runs one `stratus mcp-serve` per project. It runs `message_wait` beside the other calls (and ends it on `notifications/cancelled`), but every other call in turn: a slow one makes the project's other OpenCode sessions wait.
 
 ## Role agents and rules

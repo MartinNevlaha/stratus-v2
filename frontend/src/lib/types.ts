@@ -557,6 +557,7 @@ export interface PeersState {
 export interface SendMessageResult {
   message: CommsMessage
   recipients: number
+  not_listening?: string[] // handles of OpenCode sessions nobody waits for messages in
 }
 
 // GET /api/retrieve/status, vexor_index (api.VexorIndexStatus); also the vexor_index WebSocket event

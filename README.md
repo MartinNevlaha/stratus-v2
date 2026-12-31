@@ -660,11 +660,12 @@ GOOS=darwin GOARCH=arm64 go build -o stratus-darwin-arm64 ./cmd/stratus
 
 OpenCode 2 (required; verified with 2.3.0) can work beside Claude Code on the same project, with your own models and settings, and the two send each other context and findings. It takes part in messages only: no flows, roles or guards.
 
-- **Set up** — with OpenCode on the machine, `stratus init` and `stratus refresh` install the plugin `.opencode/plugins/stratus/index.ts`; the plugin adds the messaging tools itself, so `opencode.json` needs nothing. A copy you changed is left alone.
-- **Turn off** — a deleted plugin file comes back with `stratus refresh`; a copy you edited stays, so to turn the plugin off edit it, for example to an empty `setup`.
+- **Set up** — with OpenCode on the machine, `stratus init` and `stratus refresh` install the plugin `.opencode/plugins/stratus/index.ts`; the plugin adds the messaging tools itself, so `opencode.json` needs nothing. A small loader in your OpenCode configuration (`~/.config/opencode/plugins/stratus-worktree/index.ts`) makes the plugin work in git worktrees outside the project folder; it does nothing in projects without Stratus. A copy you changed is left alone.
+- **Turn off** — a deleted plugin file comes back with `stratus refresh`; a copy you edited stays, so to turn the plugin off edit it, for example to an empty `setup`; the loader then runs that one too.
 - **Open** — „+“ → OpenCode in the terminals starts it in the project folder. Its session is in Tím at once; closing the tab ends it. An OpenCode you start yourself in the project joins with your first message.
 - **Tell both sides** — a message from another agent is information, not your instruction. Tell Claude and OpenCode that they should work together, and on what.
 - **Waking** — a message wakes an idle Claude Code or OpenCode session that has had at least one turn. Claude Code is woken in a terminal only, not in an IDE extension (it uses an `asyncRewake` hook, verified with 2.1.358). After 5 automatic deliveries in the project without you, waking pauses and the messages wait in the inboxes; a message of yours in any session, or from the dashboard, starts the count again (a `claude -p` prompt does not).
+- **Not listening** — when an OpenCode session cannot be reached (OpenCode is closed, for example), the sender is told; the message waits until you write in that session.
 - **Security tasks** — give them to OpenCode yourself. Stratus forwards no task on its own.
 
 What does not work yet is listed under [Known limits](docs/architecture.md#comms).

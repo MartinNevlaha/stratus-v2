@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -714,5 +715,125 @@ func TestCommsIntro_ListsHandlesInOrder(t *testing.T) {
 		if err != nil || !strings.HasSuffix(intro, want) {
 			t.Errorf("after %s was seen: intro %q, %v; want it to end with %q", seen, intro, err, want)
 		}
+	}
+}
+
+// openCodeLoads records the sessions the server asks OpenCode to load and runs load for each.
+func openCodeLoads(s *Server, load func(id string) error) func() []string {
+	var mu sync.Mutex
+	var ids []string
+	s.loadOpenCode = func(_ context.Context, id string) error {
+		mu.Lock()
+		ids = append(ids, id)
+		mu.Unlock()
+		return load(id)
+	}
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string{}, ids...)
+	}
+}
+
+func TestSendMessage_LoadsOpenCodeSessionThatDoesNotListen(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "c1", "claude-code")
+	oc := registerTestPeer(t, s, "opencode:ses_a", "opencode")
+	var wait *wakeCall
+	loads := openCodeLoads(s, func(string) error {
+		wait = startWake(t, s, "opencode:ses_a", 5) // the plugin is loaded and waits
+		return nil
+	})
+
+	out := sendTest(t, s, "c1", oc.Handle, "hello")
+	if got := loads(); len(got) != 1 || got[0] != "ses_a" {
+		t.Fatalf("loaded sessions = %v, want ses_a once", got)
+	}
+	if out["note"] != nil || out["not_listening"] != nil {
+		t.Errorf("answer = %v, want no note: the session listens again", out)
+	}
+	if r := wait.reply(t); len(r.Messages) != 1 {
+		t.Errorf("the loaded session got %d messages, want 1", len(r.Messages))
+	}
+	// Its client delivers the message and waits again: no reason to load anything.
+	sendTest(t, s, "c1", oc.Handle, "right after")
+	if got := loads(); len(got) != 1 {
+		t.Errorf("loaded sessions = %v, want no load between two waits", got)
+	}
+}
+
+func TestSendMessage_ListeningSessionIsNotLoaded(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "c1", "claude-code")
+	registerTestPeer(t, s, "c2", "claude-code")
+	oc := registerTestPeer(t, s, "opencode:ses_a", "opencode")
+	loads := openCodeLoads(s, func(string) error { return nil })
+	startWake(t, s, "opencode:ses_a", 5)
+
+	for _, to := range []string{oc.Handle, "claude-code", "*"} {
+		if out := sendTest(t, s, "c1", to, "hello"); out["not_listening"] != nil {
+			t.Errorf("to %s: not_listening = %v, want none", to, out["not_listening"])
+		}
+	}
+	if got := loads(); len(got) != 0 {
+		t.Errorf("loaded sessions = %v, want none", got)
+	}
+}
+
+func TestSendMessage_TellsWhoDoesNotListen(t *testing.T) {
+	for name, tc := range map[string]struct {
+		load func(string) error
+		last time.Duration // since the last activity
+		want int           // loads
+	}{
+		"cannot be loaded":      {func(string) error { return errors.New("stopped") }, 0, 1},
+		"loaded without plugin": {func(string) error { return nil }, 0, 1},
+		"no loader":             {nil, 0, 0},
+		"idle for too long":     {func(string) error { return nil }, db.PeerActiveWindow + time.Minute, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := wakeTestServer(t)
+			s.listenLimit = 50 * time.Millisecond
+			registerTestPeer(t, s, "c1", "claude-code")
+			oc := registerTestPeer(t, s, "opencode:ses_a", "opencode")
+			loads := func() []string { return nil }
+			if tc.load != nil {
+				loads = openCodeLoads(s, tc.load)
+			}
+			if tc.last > 0 {
+				ageLastSeen(t, s, "opencode:ses_a", tc.last)
+			}
+			out := sendTest(t, s, "c1", oc.Handle, "hello")
+			note, _ := out["note"].(string)
+			if !strings.Contains(note, oc.Handle+" is not listening") {
+				t.Errorf("note = %q, want it to name %s", note, oc.Handle)
+			}
+			if got, _ := out["not_listening"].([]any); len(got) != 1 || got[0] != oc.Handle {
+				t.Errorf("not_listening = %v, want %s", out["not_listening"], oc.Handle)
+			}
+			if got := loads(); len(got) != tc.want {
+				t.Errorf("loads = %v, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSendMessage_AbandonedWaitIsNotListening(t *testing.T) {
+	s := wakeTestServer(t)
+	s.listenLimit = 50 * time.Millisecond
+	registerTestPeer(t, s, "c1", "claude-code")
+	oc := registerTestPeer(t, s, "opencode:ses_a", "opencode")
+	loads := openCodeLoads(s, func(string) error { return nil })
+	sendTest(t, s, db.UserKey, oc.Handle, "one")
+	if got := loads(); len(got) != 1 {
+		t.Fatalf("loads = %v, want one", got)
+	}
+	startWake(t, s, "opencode:ses_a", 5).reply(t) // it delivers and waits again
+	w := startWake(t, s, "opencode:ses_a", 5)
+	w.cancel() // OpenCode unloaded the project
+	<-w.done
+	sendTest(t, s, "c1", oc.Handle, "two")
+	if got := loads(); len(got) != 2 {
+		t.Errorf("loads = %v, want another one", got)
 	}
 }

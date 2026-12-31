@@ -4,7 +4,9 @@
 // install this file; refresh leaves a copy you changed alone.
 //
 // OpenCode runs plugins in a shared background service, so the variables of a terminal do not
-// reach this file: the port comes from .stratus.json.
+// reach this file: the port comes from .stratus.json. A worktree outside the project gets this
+// file through the loader in OpenCode's own configuration (plugins/stratus-worktree). OpenCode
+// unloads an idle project after an hour; the server then has it loaded again for a message.
 import { existsSync, readFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -39,12 +41,14 @@ export default {
   id: "stratus",
   async setup(ctx: any) {
     const directory: string = ctx.location.directory
-    const port = projectPort(directory)
+    // A worktree elsewhere has no .stratus.json when git does not track it: ask the main checkout.
+    const port = projectPort(directory) ?? projectPort(ctx.location.project.canonical)
     if (port === undefined) return
     const retryMs: number = ctx.options?.retryMs ?? RETRY_MS
     const closing = new AbortController() // aborted when the plugin unloads
     const intros = new Map<string, string>() // by session id
     const waiting = new Set<string>() // sessions that have a waiter
+    const left = new Set<string>() // sessions that moved to another location
 
     // request asks the Stratus server; the answer is read whole, so no connection stays open.
     async function request(path: string, limitMs: number, init?: object) {
@@ -72,7 +76,7 @@ export default {
     async function wait(sessionID: string) {
       const peer = encodeURIComponent(KEY_PREFIX + sessionID)
       const path = `/api/peers/${peer}/inbox/wait?wake=1&timeout_s=${POLL_SECONDS}`
-      while (!closing.signal.aborted) {
+      while (!closing.signal.aborted && !left.has(sessionID)) {
         let answer: any
         try {
           // No body: the server then notices a client that went away.
@@ -106,10 +110,8 @@ export default {
       void wait(sessionID).finally(() => waiting.delete(sessionID))
     }
 
-    // register makes the session of a prompt of the user a peer; a subagent session is none.
-    async function register(sessionID: string) {
-      const session = await ctx.session.get({ sessionID })
-      if (session.parentID) return
+    // register makes a session a peer or updates its folder; userPrompt says the user wrote.
+    async function register(sessionID: string, userPrompt: boolean) {
       const response = await request("/api/peers", REGISTER_LIMIT_MS, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -118,12 +120,18 @@ export default {
           runtime: "opencode",
           project: basename(directory),
           project_root: directory,
-          user_prompt: true,
+          user_prompt: userPrompt,
         }),
       })
       if (!response.ok) return
       intros.set(sessionID, JSON.parse(response.body).intro)
       startWaiter(sessionID)
+    }
+
+    // prompted makes the session of a prompt of the user a peer; a subagent session is none.
+    async function prompted(sessionID: string) {
+      const session = await ctx.session.get({ sessionID })
+      if (!session.parentID) await register(sessionID, true)
     }
 
     async function activePeers(): Promise<any[] | undefined> {
@@ -155,6 +163,23 @@ export default {
       }
     }
 
+    // follow takes over the peers that move to this location, for example into a new worktree. The
+    // location one leaves hears of the move too and lets go of it, or the two waiters would keep
+    // stopping each other.
+    async function follow() {
+      const moves = ctx.event.subscribe({ types: ["session.moved"], signal: closing.signal })
+      for await (const { data } of moves) {
+        const sessionID: string = data.sessionID
+        if (data.location.directory !== directory) {
+          left.add(sessionID)
+          continue
+        }
+        left.delete(sessionID)
+        const known = (await activePeers())?.some((peer) => peer.session_key === KEY_PREFIX + sessionID)
+        if (known) await register(sessionID, false).catch(() => {})
+      }
+    }
+
     await ctx.mcp.transform((editor: any) => {
       editor.set("stratus", {
         type: "local",
@@ -167,7 +192,7 @@ export default {
       const done = new AbortController()
       // Without Stratus the prompt goes on as if this plugin were not there.
       await Promise.race([
-        register(event.sessionID).catch(() => {}),
+        prompted(event.sessionID).catch(() => {}),
         sleep(PROMPT_LIMIT_MS, undefined, { signal: done.signal }).catch(() => {}),
       ])
       done.abort()
@@ -179,6 +204,7 @@ export default {
     })
 
     void resume().catch(() => {}) // not awaited: the server must not hold OpenCode up
+    void follow().catch(() => {})
 
     return () => closing.abort()
   },

@@ -19,10 +19,18 @@ const (
 	pluginKey = "opencode-assets/stratus/index.ts"
 )
 
-// TestMain keeps the OpenCode of this machine out of the tests of init and refresh.
+// TestMain keeps the OpenCode of this machine and its configuration out of the tests of init
+// and refresh.
 func TestMain(m *testing.M) {
 	findOpenCode = func() (string, error) { return "", errors.New("no OpenCode in tests") }
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "stratus-oc-config")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("OPENCODE_CONFIG_DIR", dir) // not the user's: init and refresh write there
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func withOpenCode(t *testing.T) {
@@ -319,4 +327,82 @@ func TestFindOpenCode_FallsBackToHome(t *testing.T) {
 	find(install(filepath.Join(home, ".local", "bin"), 0o755))
 	find(install(filepath.Join(home, ".opencode", "bin"), 0o755))
 	find(install(onPath, 0o755))
+}
+
+const loaderRel = "plugins/stratus-worktree/index.ts"
+
+func TestOpenCodeLoader_InstalledWithPlugin(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("OPENCODE_CONFIG_DIR", configDir)
+	root := t.TempDir()
+	if _, err := installOpenCodePlugin(root, nil, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "plugins")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("without OpenCode: %v, want no loader", err)
+	}
+
+	withOpenCode(t)
+	hashes := map[string]string{}
+	skipped, err := installOpenCodePlugin(root, nil, hashes)
+	if err != nil || len(skipped) != 0 {
+		t.Fatalf("installOpenCodePlugin = %v, %v", skipped, err)
+	}
+	if got := readFile(t, configDir, loaderRel); got != openCodeLoader {
+		t.Errorf("the loader differs from the shipped one:\n%s", got)
+	}
+	if len(hashes) != 1 { // the loader is shared by projects, so it is none of their assets
+		t.Errorf("hashes = %v, want only the plugin", hashes)
+	}
+}
+
+func TestOpenCodeLoader_KeepsChangedFile(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("OPENCODE_CONFIG_DIR", configDir)
+	withOpenCode(t)
+	file := filepath.Join(configDir, loaderRel)
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("// mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installOpenCodePlugin(t.TempDir(), nil, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, configDir, loaderRel); got != "// mine\n" {
+		t.Errorf("a changed loader was overwritten: %q", got)
+	}
+}
+
+// A loader that cannot be written costs only the worktrees, never the plugin of the project.
+func TestOpenCodeLoader_UnwritableConfig(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENCODE_CONFIG_DIR", blocked)
+	withOpenCode(t)
+	root := t.TempDir()
+	if _, err := installOpenCodePlugin(root, nil, map[string]string{}); err != nil {
+		t.Errorf("installOpenCodePlugin: %v, want only a warning", err)
+	}
+	if got := readFile(t, root, pluginRel); got != shippedPlugin(t) {
+		t.Error("the plugin of the project was not installed")
+	}
+}
+
+func TestOpenCodeConfigDir(t *testing.T) {
+	for _, tc := range []struct{ dir, xdg, want string }{
+		{"/c", "/x", "/c"},
+		{"", "/x", "/x/opencode"},
+		{"", "", "/home/u/.config/opencode"},
+	} {
+		t.Setenv("OPENCODE_CONFIG_DIR", tc.dir)
+		t.Setenv("XDG_CONFIG_HOME", tc.xdg)
+		t.Setenv("HOME", "/home/u")
+		if got, err := openCodeConfigDir(); err != nil || got != tc.want {
+			t.Errorf("openCodeConfigDir() with %q, %q = %q, %v; want %q", tc.dir, tc.xdg, got, err, tc.want)
+		}
+	}
 }

@@ -22,6 +22,10 @@ const (
 	// user before waking pauses, so agents cannot keep each other working.
 	autoWakeLimit = 5
 
+	// waitGap is how long after an answered waking wait its client still counts as listening:
+	// it puts the messages into the session and asks again.
+	waitGap = 2 * time.Second
+
 	pausedNote = "automatic delivery is paused after 5 messages without the user; the message waits until the user writes in a session"
 )
 
@@ -31,11 +35,12 @@ type wakeControl struct {
 	// claim makes checking the limit, claiming and counting one step across waits. It is
 	// taken before mu and is held over database calls.
 	claim sync.Mutex
-	// mu guards waiters, plain and used. It is never held over a database call or a sleep.
-	mu      sync.Mutex
-	waiters map[string]chan struct{} // by session key; closed to stop the wait
-	plain   map[string]int           // waits without wake=1 held, by session key
-	used    int
+	// mu guards the fields below. It is never held over a database call or a sleep.
+	mu       sync.Mutex
+	waiters  map[string]chan struct{} // by session key; closed to stop the wait
+	answered map[string]time.Time     // when a waking wait last got messages or timed out, by session key
+	plain    map[string]int           // waits without wake=1 held, by session key
+	used     int
 }
 
 // enterPlain notes a wait without wake=1, as message_wait does, until the returned function is
@@ -78,6 +83,30 @@ func (c *wakeControl) leave(key string, stop chan struct{}) {
 	if c.waiters[key] == stop {
 		delete(c.waiters, key)
 	}
+}
+
+// answer notes that a waking wait returns to a client that will ask again.
+func (c *wakeControl) answer(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.answered == nil {
+		c.answered = map[string]time.Time{}
+	}
+	c.answered[key] = time.Now()
+}
+
+// abandon notes that the client of a waking wait went away, so it will not ask again.
+func (c *wakeControl) abandon(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.answered, key)
+}
+
+// listening says whether a client holds a waking wait of the session or is between two.
+func (c *wakeControl) listening(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.waiters[key] != nil || time.Since(c.answered[key]) < waitGap
 }
 
 // cancel stops the session's wait, if it has one.
@@ -198,6 +227,9 @@ func (s *Server) wakeWait(w http.ResponseWriter, r *http.Request, f db.InboxFilt
 	defer tick.Stop()
 
 	reply := func(msgs []db.Message, timedOut, stopped bool) {
+		if !stopped {
+			s.wake.answer(key)
+		}
 		if msgs == nil {
 			msgs = []db.Message{}
 		}
@@ -216,6 +248,7 @@ func (s *Server) wakeWait(w http.ResponseWriter, r *http.Request, f db.InboxFilt
 	for {
 		msgs, stopped, err := s.claimWake(r.Context(), key, f, stop)
 		if r.Context().Err() != nil {
+			s.wake.abandon(key)
 			return
 		}
 		if err != nil {
@@ -228,6 +261,7 @@ func (s *Server) wakeWait(w http.ResponseWriter, r *http.Request, f db.InboxFilt
 		}
 		select {
 		case <-r.Context().Done():
+			s.wake.abandon(key)
 			return
 		case <-stop:
 			reply(nil, false, true)

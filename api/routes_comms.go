@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -71,7 +72,8 @@ func (s *Server) handleRegisterPeer(w http.ResponseWriter, r *http.Request) {
 		Runtime     string `json:"runtime"`
 		Project     string `json:"project"`
 		ProjectRoot string `json:"project_root"`
-		// UserPrompt says the registration comes with a prompt of the user.
+		// UserPrompt says the registration comes with a prompt of the user; without it, the
+		// session only moved to another folder.
 		UserPrompt bool `json:"user_prompt"`
 	}
 	if err := decodeBody(r, &body); err != nil {
@@ -98,11 +100,9 @@ func (s *Server) handleRegisterPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.BroadcastJSON("peer_updated", p)
-	if !body.UserPrompt {
-		json200(w, p)
-		return
+	if body.UserPrompt {
+		s.noteUserPrompt()
 	}
-	s.noteUserPrompt()
 	intro, err := s.commsIntro(p)
 	if err != nil {
 		s.commsError(w, "register peer", err)
@@ -197,13 +197,26 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		s.noteUserPrompt()
 	}
 	out := map[string]any{"message": m, "recipients": len(recipients)}
+	ended := false
 	if len(recipients) == 1 {
 		if p, err := s.db.GetPeer(recipients[0]); err == nil && p.EndedAt != nil {
+			ended = true
 			out["note"] = "recipient session " + p.Handle + " has ended; the message waits in its inbox in case the session resumes"
 		}
 	}
-	if _, ended := out["note"]; !ended && len(recipients) > 0 && s.wake.paused() {
-		out["note"] = pausedNote
+	if !ended && len(recipients) > 0 {
+		var notes []string
+		if s.wake.paused() {
+			notes = append(notes, pausedNote)
+		}
+		// Not bound to the request: a sender that gives up must not leave the session unloaded.
+		if silent := s.silentOpenCode(context.WithoutCancel(r.Context()), recipients); len(silent) > 0 {
+			out["not_listening"] = silent
+			notes = append(notes, strings.Join(silent, ", ")+notListeningNote)
+		}
+		if len(notes) > 0 {
+			out["note"] = strings.Join(notes, "; ")
+		}
 	}
 	json200(w, out)
 }

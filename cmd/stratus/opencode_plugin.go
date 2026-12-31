@@ -1,9 +1,11 @@
 package main
 
 import (
+	_ "embed"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,7 +16,14 @@ import (
 	"github.com/MartinNevlaha/stratus-v2/config"
 )
 
+// openCodeLoader runs the plugin of the main checkout in the worktrees that lack it.
+//
+//go:embed opencode-worktree/index.ts
+var openCodeLoader string
+
 const (
+	openCodeLoaderFile = "plugins/stratus-worktree/index.ts" // in OpenCode's configuration folder
+
 	opencodeRoot       = "opencode-assets" // the embedded tree, a key of assetRoots
 	opencodePluginKey  = opencodeRoot + "/stratus/index.ts"
 	opencodePluginFile = ".opencode/plugins/stratus/index.ts"
@@ -42,7 +51,53 @@ func installOpenCodePlugin(root string, stored, hashes map[string]string) (skipp
 	if err != nil {
 		return res.skipped, fmt.Errorf("install the OpenCode plugin: %w", err)
 	}
+	if err := installOpenCodeLoader(); err != nil {
+		log.Printf("warning: OpenCode sessions in git worktrees get no messages: %v", err)
+	}
 	return res.skipped, nil
+}
+
+// installOpenCodeLoader writes the loader into the user's OpenCode configuration. All projects
+// share it, so it is no asset of one: a file that differs from the shipped one is left alone. A
+// release that changes the loader has to recognise the copies of the earlier ones.
+func installOpenCodeLoader() error {
+	dir, err := openCodeConfigDir()
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(dir, openCodeLoaderFile)
+	switch have, err := os.ReadFile(file); {
+	case err == nil && string(have) == openCodeLoader:
+		return nil
+	case err == nil:
+		fmt.Printf("  ⚠ skipped: %s keeps your changes\n", file)
+		return nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(file, []byte(openCodeLoader), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("OpenCode loader for git worktrees written to %s\n", file)
+	return nil
+}
+
+// openCodeConfigDir is where OpenCode keeps the user's configuration, on every system.
+func openCodeConfigDir() (string, error) {
+	if dir := os.Getenv("OPENCODE_CONFIG_DIR"); dir != "" {
+		return dir, nil
+	}
+	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
+		return filepath.Join(dir, "opencode"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "opencode"), nil
 }
 
 // refreshOpenCodePlugin updates an installed plugin for `refresh --target codex`, which does

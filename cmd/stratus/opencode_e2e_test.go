@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,6 +87,89 @@ func TestOpenCodeE2E_MessageWakesIdleSession(t *testing.T) {
 	time.Sleep(3 * time.Second) // the absence of a delivery can only be waited out
 	if _, ok := model.find("e2e-after-end", ""); ok {
 		t.Error("a message reached the model after the session ended")
+	}
+}
+
+// TestOpenCodeE2E_WorktreeAndUnloadedProject uses the background service of OpenCode, as its
+// terminal does: a session in a git worktree elsewhere gets messages, so does one that moves
+// there, and one whose project OpenCode has unloaded, as it does after an hour without activity.
+func TestOpenCodeE2E_WorktreeAndUnloadedProject(t *testing.T) {
+	model := &fakeModel{}
+	f := newOpenCodeE2E(t, model)
+	f.password = "" // of `opencode serve`; the service has its own
+	f.command(t, f.opencode, "service", "set", "port", freeE2EPort(t))
+	f.command(t, f.opencode, "service", "start")
+	t.Cleanup(func() { _ = f.process(f.opencode, "service", "stop").Run() })
+
+	worktree := filepath.Join(f.dir, "elsewhere")
+	f.command(t, "git", "-c", "user.name=u", "-c", "user.email=u@example.com", "commit", "-q", "--allow-empty", "-m", "x")
+	f.command(t, "git", "worktree", "add", "-q", worktree) // has neither the plugin nor .stratus.json
+
+	const sender = "claude-code:e2e-sender"
+	f.api(t, "POST", "/api/peers", map[string]any{"session_key": sender, "runtime": "claude-code",
+		"project": "shop", "project_root": f.project}, nil)
+	const inMain, inWorktree = "ses_stratuse2e0000000000000000000011", "ses_stratuse2e0000000000000000000012"
+	// prompt is what the user writes; it also starts the limit of automatic deliveries again.
+	prompt := func(session, dir, text string) {
+		t.Helper()
+		cmd := f.process(f.opencode, "run", "--session", session, "--format", "json", text)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("opencode run: %v\n%s", err, out)
+		}
+	}
+	unload := func(dir string) {
+		t.Helper()
+		f.command(t, f.opencode, "api", "delete", "/api/debug/location?"+url.Values{"location[directory]": {dir}}.Encode())
+		time.Sleep(200 * time.Millisecond) // Stratus notices the end of the wait
+	}
+	// send fails unless the message reaches the model and the sender hears of no problem.
+	send := func(session, body string) {
+		t.Helper()
+		var out struct {
+			Note         string   `json:"note"`
+			NotListening []string `json:"not_listening"`
+		}
+		f.api(t, "POST", "/api/messages", map[string]any{"from": sender,
+			"to": f.peer(t, "opencode:"+session).Handle, "body": body}, &out)
+		if out.Note != "" || len(out.NotListening) != 0 {
+			t.Errorf("%s: the sender was told %q, not listening %v", body, out.Note, out.NotListening)
+		}
+		model.await(t, 10*time.Second, "  | "+body, "Stratus comms: you are")
+	}
+
+	prompt(inWorktree, worktree, "hello from the worktree")
+	first, ok := model.find("hello from the worktree", "Stratus comms: you are")
+	if !ok || !strings.Contains(first.system, "tools.stratus.message_send(") {
+		t.Fatal("the session in the worktree has no comms intro or no message tools")
+	}
+	send(inWorktree, "e2e-worktree")
+	unload(worktree)
+	send(inWorktree, "e2e-worktree-unloaded")
+
+	prompt(inMain, f.project, "hello from the main folder")
+	unload(f.project)
+	send(inMain, "e2e-main-unloaded")
+
+	// The worktree is loaded already, so nothing but the move tells its plugin of the session.
+	f.command(t, f.opencode, "api", "post", "/api/session/"+inMain+"/move", "--data", `{"directory":"`+worktree+`"}`)
+	send(inMain, "e2e-moved")
+	unload(f.project)
+	send(inMain, "e2e-moved-old-folder-unloaded")
+
+	// Without a service there is nothing to load, and Stratus does not start one.
+	f.command(t, f.opencode, "service", "stop")
+	var out struct {
+		NotListening []string `json:"not_listening"`
+	}
+	handle := f.peer(t, "opencode:"+inMain).Handle
+	time.Sleep(3 * time.Second) // a session counts as listening for a moment after its last wait
+	f.api(t, "POST", "/api/messages", map[string]any{"from": sender, "to": handle, "body": "e2e-stopped"}, &out)
+	if len(out.NotListening) != 1 || out.NotListening[0] != handle {
+		t.Errorf("not_listening with a stopped service = %v, want %s", out.NotListening, handle)
+	}
+	if got := strings.TrimSpace(string(f.command(t, f.opencode, "service", "status"))); got != "stopped" {
+		t.Errorf("the service is %q after the message, want it stopped", got)
 	}
 }
 

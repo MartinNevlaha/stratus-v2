@@ -72,6 +72,12 @@ type Server struct {
 	wake           wakeControl
 	inboxPollEvery time.Duration
 
+	// loadOpenCode makes OpenCode load the project of a session, whose plugin then waits for
+	// messages again; nil loads nothing. listenLimit is how long a sender waits for that, 0 means
+	// openCodeListenLimit (a test seam).
+	loadOpenCode func(ctx context.Context, sessionID string) error
+	listenLimit  time.Duration
+
 	// roleLaunches are the newest allowed launches of role agents, oldest first.
 	roleLaunchesMu sync.Mutex
 	roleLaunches   []RoleLaunch
@@ -180,6 +186,7 @@ func NewServer(
 		vaultSync:     newVaultSyncForConfig(cfg, database),
 		lookClaude:    defaultLookClaude,
 		lookOpenCode:  FindOpenCode,
+		loadOpenCode:  loadOpenCodeSession,
 		executable:    os.Executable,
 	}
 	if home, err := os.UserHomeDir(); err == nil {

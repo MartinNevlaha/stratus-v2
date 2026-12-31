@@ -1,7 +1,7 @@
 // Tests of the Stratus comms plugin for OpenCode 2: a fake plugin context and a local HTTP
 // server in place of Stratus. Run with `node --test tests/opencode/plugin.test.mjs`.
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
@@ -9,6 +9,7 @@ import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import plugin from "../../cmd/stratus/opencode-assets/stratus/index.ts"
+import loader from "../../cmd/stratus/opencode-worktree/index.ts"
 
 const quiet = 80 // long enough for many retries of retryMs
 
@@ -72,13 +73,28 @@ function project(t, config) {
 const answer = (fields) => ({ body: { messages: [], timed_out: false, stopped: false, text: "", ...fields } })
 
 // load runs setup of the plugin in a fake context of OpenCode.
-async function load(t, directory, { sessions, synthetic, retryMs = 5 } = {}) {
+async function load(t, directory, { sessions, synthetic, retryMs = 5, canonical = directory, entry = plugin } = {}) {
   const hooks = {}
+  const moves = [] // resolvers of the event stream, or events nobody took yet
+  const takers = []
   const servers = new Map()
   const delivered = []
   const ctx = {
-    location: { directory },
+    location: { directory, project: { id: "p", directory, canonical } },
     options: { retryMs },
+    event: {
+      subscribe: async function* ({ types, signal }) {
+        assert.deepEqual(types, ["session.moved"])
+        while (!signal.aborted) {
+          const event = moves.shift() ?? (await new Promise((resolve) => {
+            takers.push(resolve)
+            signal.addEventListener("abort", () => resolve(undefined), { once: true })
+          }))
+          if (!event) return
+          yield event
+        }
+      },
+    },
     mcp: { transform: async (edit) => edit({ set: (name, config) => servers.set(name, config) }) },
     session: {
       get: async ({ sessionID }) => {
@@ -93,13 +109,18 @@ async function load(t, directory, { sessions, synthetic, retryMs = 5 } = {}) {
       hook: async (name, callback) => (hooks[name] = callback),
     },
   }
-  const cleanup = await plugin.setup(ctx)
+  const cleanup = await entry.setup(ctx)
   t.after(() => cleanup?.())
   return {
     hooks,
     servers,
     delivered,
     cleanup,
+    move: (sessionID, to) => {
+      const event = { type: "session.moved", data: { sessionID, location: { directory: to } } }
+      const taker = takers.shift()
+      taker ? taker(event) : moves.push(event)
+    },
     prompt: (sessionID) => hooks.prompt({ sessionID, prompt: { text: "hello" } }),
     system: (sessionID) => {
       const event = { sessionID, system: [] }
@@ -424,4 +445,88 @@ test("makes a last try when unloaded between two tries", async (t) => {
       for (const call of log.mock.calls) assert.doesNotMatch(call.arguments.join(" "), /secret/)
     })
   }
+})
+
+const peer = (sessionID) => ({ session_key: `opencode:${sessionID}`, runtime: "opencode" })
+
+test("takes the port from the main checkout when a worktree has no .stratus.json", async (t) => {
+  const server = await stratus(t)
+  const main = project(t, JSON.stringify({ port: server.port }))
+  const worktree = project(t)
+  const opencode = await load(t, worktree, { canonical: main })
+  await opencode.prompt("ses_w")
+  assert.equal(JSON.parse(server.registrations()[0].body).project_root, worktree)
+  assert.equal(opencode.servers.get("stratus").environment.STRATUS_PORT, String(server.port))
+})
+
+test("takes over a peer that moves here", async (t) => {
+  const { server, dir, opencode } = await setup(t, { peers: [peer("ses_m")] }, { sessions: { ses_m: { id: "ses_m", location: { directory: "/elsewhere" } } } })
+  await until(() => server.lists().length === 1, "the resume")
+  await sleep(quiet)
+  assert.equal(server.polls().length, 0)
+  opencode.move("ses_m", dir)
+  await until(() => server.polls().length === 1, "the waiter of the moved session")
+  assert.equal(server.polls()[0].path, "/api/peers/opencode%3Ases_m/inbox/wait")
+  const body = JSON.parse(server.registrations()[0].body)
+  assert.equal(body.project_root, dir)
+  assert.equal(body.user_prompt, false) // a move is no prompt of the user
+  assert.deepEqual(opencode.system("ses_m").map((part) => part.text), ["intro for opencode:ses_m"])
+})
+
+test("makes no peer of an unknown session that moves here", async (t) => {
+  const { server, dir, opencode } = await setup(t)
+  await until(() => server.lists().length === 1, "the resume")
+  opencode.move("ses_x", dir)
+  await until(() => server.lists().length === 2, "the lookup")
+  await sleep(quiet)
+  assert.equal(server.registrations().length, 0)
+  assert.equal(server.polls().length, 0)
+})
+
+test("lets go of a session that moves away", async (t) => {
+  let finish
+  const { server, opencode } = await setup(t, { waits: [answer({ text: "one" })] }, { synthetic: () => new Promise((resolve) => (finish = resolve)) })
+  await opencode.prompt("ses_a")
+  await until(() => finish, "the delivery")
+  opencode.move("ses_a", "/elsewhere")
+  await sleep(quiet)
+  finish()
+  await sleep(quiet)
+  assert.equal(server.polls().length, 1) // no new poll: it would stop the waiter of the new location
+})
+
+// checkout is a main folder with the plugin and a worktree elsewhere without it.
+function checkout(t, port) {
+  const main = project(t, JSON.stringify({ port }))
+  mkdirSync(join(main, ".opencode/plugins/stratus"), { recursive: true })
+  cpSync("cmd/stratus/opencode-assets/stratus/index.ts", join(main, ".opencode/plugins/stratus/index.ts"))
+  return { main, worktree: project(t) }
+}
+
+test("the loader runs the plugin of the main checkout in a worktree", async (t) => {
+  const server = await stratus(t)
+  const { main, worktree } = checkout(t, server.port)
+  const opencode = await load(t, worktree, { canonical: main, entry: loader })
+  assert.notEqual(loader.id, plugin.id) // OpenCode reports a second plugin of one id as failed
+  await opencode.prompt("ses_w")
+  await until(() => server.polls().length === 1, "the waiter")
+  opencode.cleanup()
+  await until(() => server.polls()[0].closed, "the end of the waiter")
+})
+
+test("the loader stands aside where OpenCode finds the plugin itself", async (t) => {
+  const server = await stratus(t)
+  const { main } = checkout(t, server.port)
+  mkdirSync(join(main, "sub"))
+  for (const directory of [main, join(main, "sub")]) {
+    const opencode = await load(t, directory, { canonical: main, entry: loader })
+    assert.deepEqual(Object.keys(opencode.hooks), [])
+  }
+})
+
+test("the loader does nothing in a project without the plugin", async (t) => {
+  const directory = project(t)
+  const opencode = await load(t, directory, { canonical: project(t), entry: loader })
+  assert.deepEqual(Object.keys(opencode.hooks), [])
+  assert.equal(opencode.servers.size, 0)
 })

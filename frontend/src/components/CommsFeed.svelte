@@ -18,13 +18,14 @@
   let body = $state('')
   let sending = $state(false)
   let error = $state<string | null>(null)
+  let silent = $state<string[]>([])
   let options = $derived(toOptions(peers))
 
   async function send() {
     if (!body.trim() || sending) return
     sending = true
     try {
-      await sendCommsMessage(to, kind, body)
+      silent = (await sendCommsMessage(to, kind, body)).not_listening ?? []
       body = ''
       error = null
       onsent()
@@ -59,6 +60,9 @@
     {/each}
   </ul>
   {#if error}<div class="err" role="alert">{error}</div>{/if}
+  {#if silent.length}
+    <div class="warn" role="status">{silent.join(', ')} teraz nepočúva: OpenCode tam nebeží alebo nenačítal plugin Stratusu. Správa počká, kým do tej relácie napíšeš.</div>
+  {/if}
   <form onsubmit={(e) => { e.preventDefault(); send() }}>
     <div class="line">
       <select aria-label="To" bind:value={to}>{#each options as o}<option value={o}>{o}</option>{/each}</select>
@@ -95,5 +99,6 @@
   .send { padding: 5px 14px; background: #238636; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; }
   .send:hover:not(:disabled) { background: #2ea043; }
   .send:disabled { opacity: 0.5; cursor: default; }
+  .warn { margin-top: 8px; padding: 6px 10px; background: rgba(210,153,34,0.1); border: 1px solid #d29922; border-radius: 6px; color: #d29922; font-size: 12px; }
   .err { margin-top: 8px; padding: 6px 10px; background: rgba(248,81,73,0.1); border: 1px solid #f85149; border-radius: 6px; color: #f85149; font-size: 12px; }
 </style>
