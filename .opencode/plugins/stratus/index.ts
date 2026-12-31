@@ -48,6 +48,7 @@ export default {
     const closing = new AbortController() // aborted when the plugin unloads
     const intros = new Map<string, string>() // by session id
     const waiting = new Set<string>() // sessions that have a waiter
+    const again = new Set<string>() // those that need a new one when it ends
     const left = new Set<string>() // sessions that moved to another location
 
     // request asks the Stratus server; the answer is read whole, so no connection stays open.
@@ -105,13 +106,22 @@ export default {
     }
 
     function startWaiter(sessionID: string) {
-      if (closing.signal.aborted || waiting.has(sessionID)) return
+      if (closing.signal.aborted) return
+      if (waiting.has(sessionID)) {
+        // The waiter of another location may be ending this one, when a session comes back at once.
+        again.add(sessionID)
+        return
+      }
       waiting.add(sessionID)
-      void wait(sessionID).finally(() => waiting.delete(sessionID))
+      void wait(sessionID).finally(() => {
+        waiting.delete(sessionID)
+        if (again.delete(sessionID) && !left.has(sessionID)) startWaiter(sessionID)
+      })
     }
 
-    // register makes a session a peer or updates its folder; userPrompt says the user wrote.
-    async function register(sessionID: string, userPrompt: boolean) {
+    // register makes a session a peer or updates its folder; userPrompt says the user wrote. It
+    // returns the status of the answer.
+    async function register(sessionID: string, userPrompt: boolean): Promise<number> {
       const response = await request("/api/peers", REGISTER_LIMIT_MS, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -123,9 +133,11 @@ export default {
           user_prompt: userPrompt,
         }),
       })
-      if (!response.ok) return
-      intros.set(sessionID, JSON.parse(response.body).intro)
-      startWaiter(sessionID)
+      if (response.ok) {
+        intros.set(sessionID, JSON.parse(response.body).intro)
+        startWaiter(sessionID)
+      }
+      return response.status
     }
 
     // prompted makes the session of a prompt of the user a peer; a subagent session is none.
@@ -156,27 +168,41 @@ export default {
         const sessionID = peer.session_key.slice(KEY_PREFIX.length)
         try {
           const session = await ctx.session.get({ sessionID })
-          if (session.location?.directory === directory) startWaiter(sessionID)
+          if (session.location?.directory !== directory) continue
+          startWaiter(sessionID)
+          // It moved here before this plugin was loaded, as into a new worktree.
+          if (peer.project_root && peer.project_root !== directory) await register(sessionID, false)
         } catch {
           // OpenCode has no such session, or not yet
         }
       }
     }
 
-    // follow takes over the peers that move to this location, for example into a new worktree. The
-    // location one leaves hears of the move too and lets go of it, or the two waiters would keep
-    // stopping each other.
+    // adopt takes over a session that moved here, if it is a peer. It asks until Stratus answers:
+    // the location the session left does not wait for it any more.
+    async function adopt(sessionID: string) {
+      while (!closing.signal.aborted && !left.has(sessionID)) {
+        const peers = await activePeers()
+        if (peers) {
+          if (!peers.some((peer) => peer.session_key === KEY_PREFIX + sessionID)) return
+          const status = await register(sessionID, false).catch(() => 0)
+          if (status && status < 500) return // taken over, or refused for good
+        }
+        await pause()
+      }
+    }
+
+    // follow hears of the sessions that move here, for example into a new worktree, and of those
+    // that leave: both locations are told, and two waiters would keep stopping each other.
     async function follow() {
       const moves = ctx.event.subscribe({ types: ["session.moved"], signal: closing.signal })
       for await (const { data } of moves) {
-        const sessionID: string = data.sessionID
         if (data.location.directory !== directory) {
-          left.add(sessionID)
+          left.add(data.sessionID)
           continue
         }
-        left.delete(sessionID)
-        const known = (await activePeers())?.some((peer) => peer.session_key === KEY_PREFIX + sessionID)
-        if (known) await register(sessionID, false).catch(() => {})
+        left.delete(data.sessionID)
+        void adopt(data.sessionID).catch(() => {}) // pause rejects when the plugin unloads
       }
     }
 

@@ -14,7 +14,7 @@ go build -C "$repo" -o "$work/bin/stratus" ./cmd/stratus
 (
 	cd "$work/project"
 	echo '{"port": 1}' >.stratus.json
-	STRATUS_DATA_DIR="$work/data" "$work/bin/stratus" refresh --target claude-code >/dev/null
+	STRATUS_DATA_DIR="$work/data" OPENCODE_CONFIG_DIR="$work/opencode" "$work/bin/stratus" refresh --target claude-code >/dev/null
 )
 
 project="$work/project/.claude"

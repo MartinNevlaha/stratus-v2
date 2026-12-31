@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -92,6 +93,7 @@ func (c *wakeControl) answer(key string) {
 	if c.answered == nil {
 		c.answered = map[string]time.Time{}
 	}
+	maps.DeleteFunc(c.answered, func(_ string, at time.Time) bool { return time.Since(at) >= waitGap })
 	c.answered[key] = time.Now()
 }
 
@@ -102,11 +104,12 @@ func (c *wakeControl) abandon(key string) {
 	delete(c.answered, key)
 }
 
-// listening says whether a client holds a waking wait of the session or is between two.
+// listening says whether a message reaches the session now: a client holds a wait of it, or is
+// between two waking ones.
 func (c *wakeControl) listening(key string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.waiters[key] != nil || time.Since(c.answered[key]) < waitGap
+	return c.waiters[key] != nil || c.plain[key] > 0 || time.Since(c.answered[key]) < waitGap
 }
 
 // cancel stops the session's wait, if it has one.

@@ -780,6 +780,18 @@ func TestSendMessage_ListeningSessionIsNotLoaded(t *testing.T) {
 	}
 }
 
+// A session in its own message_wait gets the message there, with or without a waking wait.
+func TestSendMessage_SessionInItsOwnWaitListens(t *testing.T) {
+	s := wakeTestServer(t)
+	registerTestPeer(t, s, "c1", "claude-code")
+	oc := registerTestPeer(t, s, "opencode:ses_a", "opencode")
+	loads := openCodeLoads(s, func(string) error { return errors.New("stopped") })
+	startPlain(t, s, "opencode:ses_a", "")
+	if out := sendTest(t, s, "c1", oc.Handle, "hello"); out["not_listening"] != nil || len(loads()) != 0 {
+		t.Errorf("answer = %v, loads = %v, want neither", out, loads())
+	}
+}
+
 func TestSendMessage_TellsWhoDoesNotListen(t *testing.T) {
 	for name, tc := range map[string]struct {
 		load func(string) error

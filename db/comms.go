@@ -408,6 +408,10 @@ func (d *DB) SendMessage(fromKey, to, kind, body string) (*Message, []string, er
 		return nil, nil, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	// Changes nothing, but the tx starts with a write: see ClaimPending.
+	if _, err := tx.Exec(`UPDATE peers SET last_seen_at = last_seen_at WHERE session_key = ?`, fromKey); err != nil {
+		return nil, nil, fmt.Errorf("lock for the message: %w", err)
+	}
 	m, recips, err := sendMessage(tx, fromKey, to, kind, body)
 	if err != nil {
 		return nil, nil, err
@@ -416,6 +420,16 @@ func (d *DB) SendMessage(fromKey, to, kind, body string) (*Message, []string, er
 		return nil, nil, fmt.Errorf("commit message: %w", err)
 	}
 	return m, recips, nil
+}
+
+// MessageDelivered says whether a recipient has got a message.
+func (d *DB) MessageDelivered(id int64, key string) (bool, error) {
+	var delivered bool
+	err := d.sql.QueryRow(`SELECT EXISTS(SELECT 1 FROM message_recipients WHERE message_id = ? AND session_key = ? AND delivered_at IS NOT NULL)`, id, key).Scan(&delivered)
+	if err != nil {
+		return false, fmt.Errorf("read delivery: %w", err)
+	}
+	return delivered, nil
 }
 
 const messageSelect = `SELECT m.id, m.from_key, COALESCE(p.handle, m.from_key), COALESCE(p.runtime, ''), COALESCE((SELECT handle FROM peers WHERE session_key = m.to_spec), m.to_spec), m.kind, m.body, m.created_at,

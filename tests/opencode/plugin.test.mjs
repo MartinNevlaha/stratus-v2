@@ -21,9 +21,10 @@ async function until(condition, what) {
 
 // stratus is the server: waits answers the waking waits in order and then holds them, lists
 // answers the peer lists in order before they succeed, and release answers a held registration.
-async function stratus(t, { waits = [], lists = [], peers = [], holdRegister = false } = {}) {
+async function stratus(t, { waits = [], lists = [], peers = [], registers = [], holdRegister = false } = {}) {
   const requests = []
   const held = []
+  const polling = [] // the answers of the held waits
   const server = createServer(async (req, res) => {
     let body = ""
     for await (const chunk of req) body += chunk
@@ -37,6 +38,7 @@ async function stratus(t, { waits = [], lists = [], peers = [], holdRegister = f
       const next = waits.shift()
       if (next === "drop") req.socket.destroy()
       else if (next) send(next.status ?? 200, next.body ?? {})
+      else polling.push(send)
       return
     }
     if (request.method === "GET") {
@@ -44,6 +46,8 @@ async function stratus(t, { waits = [], lists = [], peers = [], holdRegister = f
       if (next === "drop") return req.socket.destroy()
       return next ? send(next.status ?? 200, next.body ?? {}) : send(200, { peers })
     }
+    const refused = registers.shift()
+    if (refused) return send(refused.status, {})
     const register = () => send(200, { intro: `intro for ${JSON.parse(body).session_key}` })
     if (holdRegister) return held.push(register)
     register()
@@ -56,6 +60,8 @@ async function stratus(t, { waits = [], lists = [], peers = [], holdRegister = f
   return {
     port: server.address().port,
     requests,
+    failLists: (...answers) => lists.push(...answers),
+    stopPoll: () => polling.shift()(200, { messages: [], timed_out: false, stopped: true, text: "" }),
     release: () => held.splice(0).forEach((register) => register()),
     lists: () => requests.filter((r) => r.method === "GET"),
     registrations: () => requests.filter((r) => r.method === "POST" && r.path === "/api/peers"),
@@ -447,7 +453,7 @@ test("makes a last try when unloaded between two tries", async (t) => {
   }
 })
 
-const peer = (sessionID) => ({ session_key: `opencode:${sessionID}`, runtime: "opencode" })
+const peer = (sessionID, project_root) => ({ session_key: `opencode:${sessionID}`, runtime: "opencode", project_root })
 
 test("takes the port from the main checkout when a worktree has no .stratus.json", async (t) => {
   const server = await stratus(t)
@@ -493,6 +499,52 @@ test("lets go of a session that moves away", async (t) => {
   finish()
   await sleep(quiet)
   assert.equal(server.polls().length, 1) // no new poll: it would stop the waiter of the new location
+})
+
+const elsewhere = { sessions: { ses_m: { id: "ses_m", location: { directory: "/elsewhere" } } } }
+
+test("takes over a moved peer once Stratus answers again", async (t) => {
+  const { server, dir, opencode } = await setup(t, { peers: [peer("ses_m")], registers: [{ status: 500 }] }, elsewhere)
+  await until(() => server.lists().length === 1, "the resume")
+  const lists = server.lists().length
+  server.failLists("drop", { status: 503 })
+  opencode.move("ses_m", dir)
+  await until(() => server.polls().length === 1, "the waiter after the outage")
+  assert.equal(server.lists().length - lists, 4) // two failed, then one before each registration
+  assert.equal(server.registrations().length, 2)
+})
+
+test("does not repeat a refused takeover", async (t) => {
+  const { server, dir, opencode } = await setup(t, { peers: [peer("ses_m")], registers: [{ status: 403 }] }, elsewhere)
+  await until(() => server.lists().length === 1, "the resume")
+  opencode.move("ses_m", dir)
+  await until(() => server.registrations().length === 1, "the registration")
+  await sleep(quiet)
+  assert.equal(server.registrations().length, 1)
+  assert.equal(server.polls().length, 0)
+})
+
+test("waits again for a session that comes back at once", async (t) => {
+  const { server, dir, opencode } = await setup(t, { peers: [peer("ses_m")] }, elsewhere)
+  await opencode.prompt("ses_m")
+  await until(() => server.polls().length === 1, "the first poll")
+  opencode.move("ses_m", "/elsewhere")
+  opencode.move("ses_m", dir)
+  await until(() => server.lists().length >= 2, "the takeover")
+  await sleep(quiet)
+  server.stopPoll() // the waiter of the other location took its place meanwhile
+  await until(() => server.polls().length === 2, "a new poll")
+})
+
+test("resuming a session that moved here updates its folder and introduces it", async (t) => {
+  const server = await stratus(t, { peers: [peer("ses_n", "/main"), peer("ses_o", "/main")] })
+  const dir = project(t, JSON.stringify({ port: server.port }))
+  const opencode = await load(t, dir, {
+    sessions: { ses_n: { id: "ses_n", location: { directory: dir } }, ses_o: { id: "ses_o", location: { directory: "/main" } } },
+  })
+  await until(() => server.polls().length === 1, "the waiter")
+  assert.deepEqual(server.registrations().map((r) => JSON.parse(r.body).project_root), [dir])
+  assert.deepEqual(opencode.system("ses_n").map((part) => part.text), ["intro for opencode:ses_n"])
 })
 
 // checkout is a main folder with the plugin and a worktree elsewhere without it.

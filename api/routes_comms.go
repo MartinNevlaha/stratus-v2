@@ -210,7 +210,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			notes = append(notes, pausedNote)
 		}
 		// Not bound to the request: a sender that gives up must not leave the session unloaded.
-		if silent := s.silentOpenCode(context.WithoutCancel(r.Context()), recipients); len(silent) > 0 {
+		if silent := s.silentOpenCode(context.WithoutCancel(r.Context()), m.ID, recipients); len(silent) > 0 {
 			out["not_listening"] = silent
 			notes = append(notes, strings.Join(silent, ", ")+notListeningNote)
 		}

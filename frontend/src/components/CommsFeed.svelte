@@ -61,7 +61,7 @@
   </ul>
   {#if error}<div class="err" role="alert">{error}</div>{/if}
   {#if silent.length}
-    <div class="warn" role="status">{silent.join(', ')} teraz nepočúva: OpenCode tam nebeží alebo nenačítal plugin Stratusu. Správa počká, kým do tej relácie napíšeš.</div>
+    <div class="warn" role="status">{silent.join(', ')} teraz nepočúva: OpenCode tam nebeží, nenačítal plugin Stratusu alebo si do tej relácie ešte nenapísal. Správa počká, kým do tej relácie napíšeš.</div>
   {/if}
   <form onsubmit={(e) => { e.preventDefault(); send() }}>
     <div class="line">
