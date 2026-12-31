@@ -553,7 +553,8 @@ test("resuming a session that moved here updates its folder and introduces it", 
   const opencode = await load(t, dir, {
     sessions: { ses_n: { id: "ses_n", location: { directory: dir } }, ses_o: { id: "ses_o", location: { directory: "/main" } } },
   })
-  await until(() => server.polls().length === 1, "the waiter")
+  await until(() => opencode.system("ses_n").length === 1, "the intro") // it follows the start of the waiter
+  assert.equal(server.polls().length, 1)
   assert.deepEqual(server.registrations().map((r) => JSON.parse(r.body).project_root), [dir])
   assert.deepEqual(opencode.system("ses_n").map((part) => part.text), ["intro for opencode:ses_n"])
 })
